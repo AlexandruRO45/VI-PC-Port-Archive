@@ -8,10 +8,25 @@ generated gradient. It is not an official product.
 
 ## Starting it
 
-- Windows: double-click `Launcher.bat` at the repository root (it finds Python 3.12 or newer, like `Mods.bat`).
+- Windows: double-click `Launcher.bat` at the repository root. It looks for Python 3.12 or newer **with Tcl/Tk**
+  (the window needs it): the `py` launcher's versions, `python` on PATH, then the per-user installs under
+  `%LOCALAPPDATA%\Programs\Python`. Without one it asks, then installs Python 3.12 for your user account only (no
+  admin): winget if present, else the python.org installer pinned and checked against its SHA-256, the same one
+  `Build.bat` uses, with Tcl/Tk. `LEONIDA_PY_INSTALL_DRYRUN=1` prints those commands and runs nothing.
 - Linux: `python3 tools/leonida_launcher.py` (needs Tkinter: the `python3-tk` package).
 
-Standard library only (`tools/leonida_launcher.py`).
+Standard library only (`tools/leonida_launcher.py`). The window tells Windows it draws at the screen's own scale, so
+its text is sharp at 125-200 %; sizes in pixels follow that scale. The newest screenshot behind PLAY is looked for
+off the window's thread, and one over 12 MB or not a PNG is skipped, so a big screenshots folder cannot hold the
+window white while it opens. An error in a button's code is written into the output box instead of being lost.
+
+## Languages
+
+English, French, Spanish, Portuguese and German. The launcher follows Windows' display language
+(`GetUserDefaultUILanguage`; on Linux the `LANG`-style variables) and falls back to English; **Language** in
+Settings overrides it. The translations are `tools/launcher_i18n/<code>.json`, each mapping the English text in
+`tools/leonida_launcher.py` to its translation: a text without one shows in English. A new text in the launcher
+needs its line in every file, which `tests/test_leonida_launcher.py` checks (same keys, same `{fields}`).
 
 ## Pages
 
@@ -21,10 +36,32 @@ Standard library only (`tools/leonida_launcher.py`).
   own messages: Starting, Building the runtime, Preparing shaders, Running, Exited with code N (a guess from the text;
   the log is the truth). Only one thing runs at a time: while it runs PLAY is replaced by Stop, which, after a
   confirmation, ends the process and everything it started (`taskkill /T /F`; on Linux the process group).
-- **Settings**: the game folder (a picker, and a check that `game_scarlett_master.exe` is in it), the data folder
-  (empty = the script's default), the mods folder, and the options of `play-d3d12.ps1`: DLSS (off is `-NoDlss`),
-  `-RayTracing`, `-SmoothMotion`, shader preparation (off is `-NoPrecompile`), precompiling every pipeline (`-PrecompileAll`, which needs the shader preparation on: its box ticks it), `-SeriesX`, `-Quality`, `-Resolution`
-  (default = none), `-Capture`, `-Log`. On Linux only the game folder and Series X are used.
+- **Settings**: sections with switches and choices, saved with **Save** (or when the window closes):
+  - *Game*: the game folder (a picker, and a check that `game_scarlett_master.exe` is in it), the data folder
+    (empty = the script's default) and the mods folder.
+  - *Picture*: the console profile (Series X, the script's default, or `-SeriesS`), DLSS (off is `-NoDlss`), the
+    DLSS mode (`-Dlss quality|balanced|performance|ultra`, Auto = none), the rendered height (`-Resolution`, left
+    out with a DLSS mode) and `-Quality`.
+  - *Frame generation*: Off (`-NoFrameGen`), Auto (nothing passed: the runtime's own choice, 2x on RTX 40 and 50
+    with NVIDIA's files) or `-FrameGen 2` to `6`; `-SmoothMotion`.
+  - *Ray tracing*: Off, Software (`-RayTracing`) or Hardware (`-HardwareRT`, a trial).
+  - *Shaders*: shader preparation (off is `-NoPrecompile`) and precompiling every pipeline (`-PrecompileAll`,
+    which needs the preparation on and turns it on), with the note on NVIDIA's shader cache size.
+  - *General*: the language and the update check.
+  - *Diagnostics and advanced*: `-Log`, crash tracing (`LEONIDA_D3D12_DRED=1`), `-Capture`, and **Advanced
+    options**: `LEONIDA_*` variables as `NAME=value` separated by `;`, for when someone asks you to try one. A part
+    that is not such a pair is shown in red and not passed. With variables to pass, PLAY starts the script with
+    `powershell -Command "& '...\play-d3d12.ps1' ... -More @{NAME='value'}"`, since `-File` cannot hand over a
+    hashtable (`play-nvidia.ps1` clears inherited `LEONIDA_*` variables, so `-More` is the way in); every argument
+    is single-quoted, a quote doubled.
+
+  On Linux only the game folder and Series X are used.
+- **Run in diagnostic mode** (Play, Settings and Tools): PLAY with `-Log` and `LEONIDA_D3D12_DRED=1`; when the game
+  ends the logs folder opens, for the newest file to go with a report.
+- **Copy my info** (the same three places): puts on the clipboard what a report needs and shows it first: the
+  Leonida commit and its date, each graphics card with its driver (NVIDIA's own number, 621.47, from the Windows one,
+  32.0.16.2147), Python, Tk and Windows versions, the switches and variables PLAY passes, and whether the game folder
+  holds the game. No folder names: they can carry the user's name.
 - **Mods**: the `mods\*\mod.json` of the mods folder (this repository's `mods` unless changed), with the enabled flag
   written back as the mod manager does it (`tools/leonida_mods.py`); a button opens that manager.
 - **Saves**: the D3D12 runtime's saves under the data folder, `<data>\data\7952987A\saves\<user id>\<configuration>\<Name>~<FNV-1a 64
@@ -52,8 +89,9 @@ window. Unknown or mistyped keys are ignored.
 ## Tests
 
 `python -I tests/test_leonida_saves.py` does the same for the Saves page on fake save trees. `python -I tests/test_leonida_launcher.py` covers the parts without a window: reading and writing the settings, the
-command line each option produces (checked against the switch names in `scripts/play-d3d12.ps1`), the mod list and
-the newest-picture search.
+command line each option produces (checked against the switch names in `scripts/play-d3d12.ps1`), the advanced
+options and their quoting, the translations (every text of the window in every language), the language choice, the
+driver number, Copy my info, the mod list, the newest-picture search and the Python offer of `Launcher.bat`.
 
 ## Saves: what the bytes are, and what is not edited
 

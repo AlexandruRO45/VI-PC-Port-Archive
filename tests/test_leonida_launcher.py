@@ -234,7 +234,7 @@ class UpdateTests(unittest.TestCase):
             status = launcher.update_status(self.repo(tmp), git)
         self.assertEqual((status["kind"], status["behind"]), ("behind", 3))
         self.assertIn(("fetch", "--quiet"), git.calls)
-        self.assertIn("3 new commits", launcher.update_note(status))
+        self.assertIn("3 new commit", launcher.update_note(status))
         self.assertEqual(launcher.update_note({"kind": "current", "behind": 0}), "")
 
     def test_a_failed_fetch_or_no_upstream_is_said_not_raised(self):
@@ -280,6 +280,175 @@ class NvidiaCacheNoteTests(unittest.TestCase):
         note = launcher.NVIDIA_CACHE_NOTE
         for words in ("Shader Cache Size", "Unlimited", "Global Settings", "not per program"):
             self.assertIn(words, note)
+
+
+class AdvancedOptionTests(unittest.TestCase):
+    def test_pairs_are_read_and_the_rest_is_reported(self):
+        values, wrong = launcher.parse_advanced(
+            "LEONIDA_SUBMIT_SENDER=1; LEONIDA_TIMELINE='420+480,20,t.txt'\nPATH=C:\\x;nothing; lower_case=1;"
+            'LEONIDA_Q="a"b"')
+        self.assertEqual(values, {"LEONIDA_SUBMIT_SENDER": "1", "LEONIDA_TIMELINE": "420+480,20,t.txt"})
+        self.assertEqual(wrong, ["PATH=C:\\x", "nothing", "lower_case=1", 'LEONIDA_Q="a"b"'])
+        self.assertEqual(launcher.parse_advanced(""), ({}, []))
+
+    def test_variables_go_to_more_through_command(self):
+        s = settings(game_dir=r"C:\it's here", advanced="LEONIDA_X=o'k", dred=True)
+        command = launcher.play_command(s, repo="R", windows=True, chosen=["Log"], extra={"LEONIDA_Y": "2"})
+        self.assertEqual(command[:5], ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"])
+        self.assertEqual(len(command), 6)
+        script = os.path.join("R", "scripts", "play-d3d12.ps1")
+        self.assertEqual(command[5], "& " + launcher.ps_quote(script) + " -Game 'C:\\it''s here' -Chosen 'Log' "
+                         "-More @{LEONIDA_X='o''k'; LEONIDA_D3D12_DRED='1'; LEONIDA_Y='2'}; exit $LASTEXITCODE")
+        # Nothing to pass: the plain -File command, as before.
+        self.assertIn("-File", launcher.play_command(settings(advanced="junk"), repo="R", windows=True))
+
+    def test_the_script_takes_more_as_a_table(self):
+        text = (ROOT / "scripts" / "play-d3d12.ps1").read_text(encoding="utf-8")
+        self.assertIn("[hashtable]$More", text)
+        self.assertIn("$NoFrameGen", text)
+
+    def test_frame_generation_off(self):
+        self.assertEqual(launcher.switch_args(settings(no_frame_gen=True)), ["-NoFrameGen"])
+        self.assertEqual(launcher.switch_args(settings(no_frame_gen=True, frame_gen=2)), ["-FrameGen", "2"])
+
+    def test_new_settings_are_checked(self):
+        got = launcher.normalise({"language": "xx", "dred": "yes", "advanced": 3, "no_frame_gen": 1})
+        self.assertEqual((got["language"], got["dred"], got["advanced"], got["no_frame_gen"]), ("", False, "", False))
+        kept = launcher.normalise({"language": "fr", "dred": True, "advanced": "LEONIDA_A=1"})
+        self.assertEqual((kept["language"], kept["dred"], kept["advanced"]), ("fr", True, "LEONIDA_A=1"))
+
+
+class LanguageTests(unittest.TestCase):
+    def texts(self):
+        """Every text the window translates: the literal first argument of each t() call, and the texts passed to
+        t() by name (the cache note, About, the states)."""
+        import ast
+        tree = ast.parse((ROOT / "tools" / "leonida_launcher.py").read_text(encoding="utf-8"))
+        found, named = set(), {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "t" and node.args:
+                arg = node.args[0]
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    found.add(arg.value)
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                named[node.targets[0].id] = node.value
+        found |= {ast.literal_eval(named["NVIDIA_CACHE_NOTE"]), ast.literal_eval(named["ABOUT"])}
+        found |= set(ast.literal_eval(named["STATE_TEXTS"]))
+        return found
+
+    def test_every_language_translates_every_text(self):
+        import string
+
+        def fields(text):
+            return sorted(f for _, f, _, _ in string.Formatter().parse(text) if f)
+        texts = self.texts()
+        self.assertGreater(len(texts), 100)
+        for code in launcher.LANGUAGE_NAMES:
+            if code == "en":
+                continue
+            path = ROOT / "tools" / "launcher_i18n" / f"{code}.json"
+            raw = path.read_bytes()
+            data = json.loads(raw.decode("utf-8"))
+            self.assertEqual(set(data), texts, f"{code}: missing {sorted(texts - set(data))[:3]}, "
+                                               f"stale {sorted(set(data) - texts)[:3]}")
+            for english, translated in data.items():
+                self.assertEqual(fields(english), fields(translated), f"{code}: {english!r}")
+                self.assertTrue(translated.strip(), f"{code}: {english!r}")
+            self.assertTrue(raw.endswith(b"}\n"))
+            self.assertNotIn(b"\r", raw)
+
+    def test_pick_and_load(self):
+        self.assertEqual(launcher.pick_language("de", "fr"), "de")
+        self.assertEqual(launcher.pick_language("", "fr"), "fr")
+        self.assertEqual(launcher.pick_language("", "ja"), "en")
+        self.assertEqual(launcher.load_strings("en"), {})
+        self.assertEqual(launcher.load_strings("zz"), {})
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "fr.json").write_text('{"Play": "Jouer", "Bad": 3, "Empty": ""}', encoding="utf-8")
+            self.assertEqual(launcher.load_strings("fr", tmp), {"Play": "Jouer"})
+            Path(tmp, "de.json").write_text("[1]", encoding="utf-8")
+            self.assertEqual(launcher.load_strings("de", tmp), {})
+
+    def test_t_falls_back_to_english_and_fills_fields(self):
+        saved = dict(launcher.STRINGS)
+        try:
+            launcher.STRINGS.clear()
+            self.assertEqual(launcher.t("Found {exe}.", exe="a.exe"), "Found a.exe.")
+            launcher.STRINGS["Found {exe}."] = "Trouvé : {exe}."
+            self.assertEqual(launcher.t("Found {exe}.", exe="a.exe"), "Trouvé : a.exe.")
+            self.assertEqual(launcher.t("Untranslated"), "Untranslated")
+        finally:
+            launcher.STRINGS.clear()
+            launcher.STRINGS.update(saved)
+
+    def test_locale_variables_name_the_language(self):
+        saved = {k: os.environ.get(k) for k in ("LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE")}
+        try:
+            for k in saved:
+                os.environ.pop(k, None)
+            os.environ["LANG"] = "pt_BR.UTF-8"
+            self.assertEqual(launcher.system_language(windows=False), "pt")
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+
+class HelpInfoTests(unittest.TestCase):
+    def test_nvidia_driver_number(self):
+        self.assertEqual(launcher.nvidia_driver("32.0.16.2147"), "621.47")
+        self.assertEqual(launcher.nvidia_driver("32.0.15.6094"), "560.94")
+        self.assertEqual(launcher.nvidia_driver("1.2"), "")
+        self.assertEqual(launcher.nvidia_driver("a.b.c.d"), "")
+
+    def test_info_names_no_folder(self):
+        s = settings(game_dir=r"C:\Users\someone\GTA", frame_gen=2, advanced="LEONIDA_A=1")
+        text = launcher.info_text(s, "abc1234 2026-12-02", [("NVIDIA GeForce RTX 4070", "32.0.16.2147"),
+                                                            ("Intel(R) Arc(TM) B580", "32.0.101.6979")],
+                                  "3.12.10 (64bit)", "8.6", "Windows 11")
+        self.assertIn("Leonida: abc1234 2026-12-02", text)
+        self.assertIn("GPU: NVIDIA GeForce RTX 4070, driver 621.47 (32.0.16.2147)", text)
+        self.assertIn("GPU: Intel(R) Arc(TM) B580, driver 32.0.101.6979", text)
+        self.assertIn("-FrameGen 2", text)
+        self.assertIn("LEONIDA_A=1", text)
+        self.assertNotIn("someone", text)
+        self.assertIn("Game folder found: no", text)
+
+    def test_version_of_a_zip_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(launcher.leonida_version(tmp), "zip copy")
+
+
+class HeroTests(unittest.TestCase):
+    def test_big_or_broken_pictures_are_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            good = Path(tmp, "good.png")
+            good.write_bytes(launcher.PNG_SIGNATURE + b"x" * 10)
+            os.utime(good, (1000, 1000))
+            broken = Path(tmp, "broken.png")
+            broken.write_bytes(b"not a png")
+            os.utime(broken, (2000, 2000))
+            big = Path(tmp, "big.png")
+            big.write_bytes(launcher.PNG_SIGNATURE + b"x" * 100)
+            os.utime(big, (3000, 3000))
+            self.assertEqual(launcher.hero_candidate([tmp], max_bytes=50), str(good))
+            self.assertEqual(launcher.hero_candidate([tmp], max_bytes=500), str(big))
+            self.assertIsNone(launcher.hero_candidate([os.path.join(tmp, "none")]))
+
+
+class LauncherBatTests(unittest.TestCase):
+    def test_it_looks_for_tk_and_offers_the_same_python_as_build(self):
+        launcher_bat = (ROOT / "Launcher.bat").read_text(encoding="ascii").splitlines()
+        build_bat = (ROOT / "Build.bat").read_text(encoding="ascii").splitlines()
+        self.assertTrue(any("import tkinter" in line for line in launcher_bat))
+        pinned = [line for line in build_bat if line.startswith(('set "PYURL=', 'set "PYSHA='))]
+        self.assertEqual(len(pinned), 2)
+        for line in pinned:
+            self.assertIn(line, launcher_bat)
+        self.assertTrue(any("Include_tcltk=1" in line for line in launcher_bat))
+        self.assertTrue(any("LEONIDA_PY_INSTALL_DRYRUN" in line for line in launcher_bat))
 
 
 if __name__ == "__main__":

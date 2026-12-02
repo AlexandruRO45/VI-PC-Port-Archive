@@ -62,17 +62,23 @@ DEFAULTS: dict = {
     "log": False,            # -Log
     "series_s": False,       # -SeriesS (the script's default is Series X)
     "dlss_mode": "",         # -Dlss <mode>, empty = the profile's own path
-    "frame_gen": 0,          # -FrameGen <n>, 0 = off
+    "frame_gen": 0,          # -FrameGen <n>, 0 = the script's own choice (2x on RTX 40 and 50 with NVIDIA's files)
+    "no_frame_gen": False,   # -NoFrameGen: none at all (with frame_gen 0)
     "aspect": "",            # -Aspect <shape>, empty = 16:9
     "present_scale": "",     # -PresentScale, with -Aspect; empty = the script's default (fit)
     "adapter": "",           # -Adapter <part of the card's name, or #index>
     "last_switches": "",     # switch_args at the last PLAY, as JSON: only the ones changed since are -Chosen
     "background": "",        # the picture behind PLAY in launcher/; "" = background.* in config_dir()
     "check_updates": True,   # at start: is the clone behind its upstream (git fetch)
+    "language": "",          # the window's language, "" = the system's (system_language)
+    "dred": False,           # crash tracing: LEONIDA_D3D12_DRED=1 (names what the card was doing when it stopped)
+    "advanced": "",          # LEONIDA_* variables for -More, "NAME=value" separated by ; or new lines
 }
+# The languages the window is translated into (tools/launcher_i18n/<code>.json); "" follows the system.
+LANGUAGES = ("", "en", "fr", "es", "pt", "de")
 # The options with a fixed set of values, and the others whose text has to match a pattern.
 CHOICES: dict = {"resolution": RESOLUTIONS, "dlss_mode": DLSS_MODES, "frame_gen": FRAME_GEN,
-                 "present_scale": PRESENT_SCALES}
+                 "present_scale": PRESENT_SCALES, "language": LANGUAGES}
 PATTERNS: dict = {"aspect": ASPECT, "adapter": ADAPTER}
 
 
@@ -147,6 +153,8 @@ def switch_args(settings: dict) -> list[str]:
         args += ["-Dlss", settings["dlss_mode"]]
     if settings["frame_gen"]:
         args += ["-FrameGen", str(settings["frame_gen"])]
+    elif settings.get("no_frame_gen"):
+        args.append("-NoFrameGen")
     if settings.get("hardware_rt"):
         args.append("-HardwareRT")
     elif settings["ray_tracing"]:
@@ -200,20 +208,68 @@ def chosen_switches(args: list[str], last: str) -> list[str]:
     return sorted(k for k in now.keys() | then.keys() if now.get(k) != then.get(k))
 
 
-def play_command(settings: dict, repo: str = REPO, windows: bool = WINDOWS, chosen: list[str] | None = None) -> list[str]:
+ADVANCED_NAME = re.compile(r"^LEONIDA_[A-Z0-9_]{1,64}$")
+
+
+def parse_advanced(text: str) -> tuple[dict, list[str]]:
+    """The advanced options of the Settings page: `NAME=value` pairs separated by `;` or new lines, each NAME a
+    LEONIDA_* variable. Returns them in order, and the parts that are not such a pair (to show, not to pass)."""
+    values: dict = {}
+    wrong: list[str] = []
+    for part in re.split(r"[;\r\n]+", text or ""):
+        part = part.strip()
+        if not part:
+            continue
+        name, sep, value = part.partition("=")
+        name, value = name.strip(), value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        # A double quote would end the -Command argument Windows hands PowerShell: such a value is not passed.
+        if not sep or not ADVANCED_NAME.match(name) or any(c in value for c in "\"\x00"):
+            wrong.append(part)
+            continue
+        values[name] = value
+    return values, wrong
+
+
+def extra_variables(settings: dict, extra: dict | None = None) -> dict:
+    """What PLAY passes to -More: the advanced options, crash tracing when it is on, then `extra` (the diagnostic
+    start's) over them."""
+    values = parse_advanced(settings.get("advanced", ""))[0]
+    if settings.get("dred"):
+        values["LEONIDA_D3D12_DRED"] = "1"
+    values.update(extra or {})
+    return values
+
+
+def ps_quote(text: str) -> str:
+    """`text` as a single-quoted PowerShell string (a quote inside is doubled)."""
+    return "'" + text.replace("'", "''") + "'"
+
+
+def play_command(settings: dict, repo: str = REPO, windows: bool = WINDOWS, chosen: list[str] | None = None,
+                 extra: dict | None = None) -> list[str]:
     """The command PLAY runs. Raises ValueError when the game folder is not set. With `chosen`, only those switches
-    count as typed for the F1 menu (-Chosen; `none` for none)."""
+    count as typed for the F1 menu (-Chosen; `none` for none). With variables to pass (extra_variables), the script
+    is started with -Command, since -More takes a hashtable that -File cannot hand over."""
     game = settings["game_dir"].strip()
     if not game:
         raise ValueError("Choose the game folder in Settings first.")
     if windows:
-        command = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-                   os.path.join(repo, "scripts", "play-d3d12.ps1"), "-Game", game]
+        script = os.path.join(repo, "scripts", "play-d3d12.ps1")
+        args = ["-Game", game]
         if settings["data_dir"].strip():
-            command += ["-Data", settings["data_dir"].strip()]
+            args += ["-Data", settings["data_dir"].strip()]
         if chosen is not None:
-            command += ["-Chosen", ",".join(chosen) or "none"]
-        return command + switch_args(settings)
+            args += ["-Chosen", ",".join(chosen) or "none"]
+        args += switch_args(settings)
+        more = extra_variables(settings, extra)
+        if not more:
+            return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script] + args
+        words = [a if re.fullmatch(r"-[A-Za-z]+", a) else ps_quote(a) for a in args]
+        table = "@{" + "; ".join(f"{k}={ps_quote(v)}" for k, v in more.items()) + "}"
+        return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+                "& " + ps_quote(script) + " " + " ".join(words) + " -More " + table + "; exit $LASTEXITCODE"]
     # scripts/play-linux.sh takes the executable and --series-x; the other options are Windows launcher switches.
     command = ["sh", os.path.join(repo, "scripts", "play-linux.sh"), os.path.join(game, EXPECTED_EXE)]
     if settings["series_x"]:
@@ -289,14 +345,14 @@ def update_note(status: dict) -> str:
     """The line the launcher shows for an update status ("" when there is nothing to say)."""
     kind = status.get("kind")
     if kind == "behind":
-        n = status["behind"]
-        return f"Update available: {n} new commit{'s' if n != 1 else ''}: the Update button, or Tools > Update Leonida."
+        return t("Update available: {n} new commit(s): the Update button, or Tools > Update Leonida.",
+                 n=status["behind"])
     if kind == "zip":
-        return "This copy was downloaded as a zip: to update from the launcher, use a git clone (docs/launcher.md)."
+        return t("This copy was downloaded as a zip: to update from the launcher, use a git clone (docs/launcher.md).")
     if kind == "nogit":
-        return "Git is not installed: the launcher cannot check for updates."
+        return t("Git is not installed: the launcher cannot check for updates.")
     if kind == "error":
-        return "Could not check for updates: " + (status.get("detail") or "git failed")
+        return t("Could not check for updates: {detail}", detail=status.get("detail") or "git failed")
     return ""
 
 
@@ -377,6 +433,181 @@ def newest_picture(folders: list[str], limit: int = 2000) -> str | None:
                 if stamp > best_time:
                     best, best_time = path, stamp
     return best
+
+
+# A screenshot larger than this is not decoded for the picture behind PLAY: Tk reads it on the window's own thread.
+HERO_MAX_BYTES = 12 * 1024 * 1024
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+def hero_candidate(folders: list[str], limit: int = 2000, max_bytes: int = HERO_MAX_BYTES) -> str | None:
+    """The newest PNG under `folders` that is small enough to show and starts as a PNG does; None if there is none.
+    Run off the window's thread: the folders can hold thousands of files."""
+    found: list[tuple[float, str]] = []
+    seen = 0
+    for folder in folders:
+        for root, _dirs, files in os.walk(folder):
+            for name in files:
+                if not name.lower().endswith(".png"):
+                    continue
+                seen += 1
+                if seen > limit:
+                    break
+                path = os.path.join(root, name)
+                try:
+                    info = os.stat(path)
+                except OSError:
+                    continue
+                if 0 < info.st_size <= max_bytes:
+                    found.append((info.st_mtime, path))
+    for _stamp, path in sorted(found, reverse=True)[:8]:
+        try:
+            with open(path, "rb") as f:
+                if f.read(8) == PNG_SIGNATURE:
+                    return path
+        except OSError:
+            continue
+    return None
+
+
+# ---------------------------------------------------------------- languages
+
+I18N_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "launcher_i18n")
+# The names the language menu shows, each in its own language; English is the text in this file.
+LANGUAGE_NAMES = {"en": "English", "fr": "Français", "es": "Español", "pt": "Português", "de": "Deutsch"}
+# Windows' primary language identifiers (the low 10 bits of a LANGID) of the languages above.
+WINDOWS_LANGUAGES = {0x09: "en", 0x0C: "fr", 0x0A: "es", 0x16: "pt", 0x07: "de"}
+STRINGS: dict = {}   # English text -> the chosen language's (load_strings); empty = English
+
+
+def t(text: str, **values) -> str:
+    """`text` in the window's language (STRINGS), English when it has no translation, with {names} filled in."""
+    text = STRINGS.get(text) or text
+    return text.format(**values) if values else text
+
+
+def system_language(windows: bool = WINDOWS) -> str:
+    """The user's language as a two-letter code: Windows' display language, else the locale variables; "" when
+    neither says."""
+    if windows:
+        try:
+            import ctypes
+            primary = ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF
+            if primary in WINDOWS_LANGUAGES:
+                return WINDOWS_LANGUAGES[primary]
+        except (OSError, AttributeError, ImportError):
+            pass
+    for name in ("LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"):
+        value = os.environ.get(name, "")
+        if value and value not in ("C", "POSIX"):
+            return value.split(":")[0][:2].lower()
+    try:
+        import locale
+        code = locale.getlocale()[0] or ""
+    except (ValueError, TypeError):
+        code = ""
+    return code[:2].lower()
+
+
+def pick_language(setting: str, system: str) -> str:
+    """The language to show: the setting when it names one, else the system's when it is translated, else English."""
+    if setting in LANGUAGE_NAMES:
+        return setting
+    return system if system in LANGUAGE_NAMES else "en"
+
+
+def load_strings(language: str, folder: str = I18N_DIR) -> dict:
+    """tools/launcher_i18n/<language>.json: English text -> translation. {} for English or a file that does not read;
+    a value that is not text is left out (that text stays English)."""
+    if language == "en":
+        return {}
+    try:
+        with open(os.path.join(folder, language + ".json"), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str) and v}
+
+
+# ---------------------------------------------------------------- what to send when asking for help
+
+def nvidia_driver(version: str) -> str:
+    """NVIDIA's own driver number (621.47) from the Windows one (32.0.16.2147): the last five digits of its last two
+    fields. "" when `version` is not of that form."""
+    parts = version.strip().split(".")
+    if len(parts) != 4 or not all(p.isdigit() for p in parts):
+        return ""
+    digits = (parts[2] + parts[3])[-5:]
+    if len(digits) < 5:
+        return ""
+    return f"{int(digits[:3])}.{digits[3:]}"
+
+
+def graphics_cards(windows: bool = WINDOWS) -> list[tuple[str, str]]:
+    """Each graphics card's name and Windows driver version (WMI). Slow (about a second): not on the window's thread."""
+    if not windows:
+        return []
+    command = ["powershell", "-NoProfile", "-Command",
+               "Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name + '|' + $_.DriverVersion }"]
+    try:
+        out = subprocess.run(command, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL,
+                             creationflags=subprocess.CREATE_NO_WINDOW, check=False).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    cards = []
+    for line in out.splitlines():
+        name, _sep, version = line.strip().partition("|")
+        if name:
+            cards.append((name.strip(), version.strip()))
+    return cards
+
+
+def leonida_version(repo: str = REPO, git=_git) -> str:
+    """The commit this copy is at, with its date ("zip copy" without .git)."""
+    if not os.path.exists(os.path.join(repo, ".git")):
+        return "zip copy"
+    try:
+        done = git(repo, "log", "-1", "--format=%h %cs")
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown (git did not run)"
+    return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else "unknown"
+
+
+def info_text(settings: dict, version: str, cards: list[tuple[str, str]], python: str, tk_version: str,
+              system: str) -> str:
+    """What "Copy my info" puts on the clipboard, to paste when asking for help: the Leonida commit, the cards and
+    drivers, Python, Windows and the options PLAY passes. No folder names: they can carry the user's name."""
+    lines = ["Leonida launcher info", f"Leonida: {version}"]
+    for name, driver in cards or [("unknown", "")]:
+        shown = driver
+        if "nvidia" in name.lower() and nvidia_driver(driver):
+            shown = f"{nvidia_driver(driver)} ({driver})"
+        lines.append(f"GPU: {name}" + (f", driver {shown}" if shown else ""))
+    lines.append(f"System: {system}")
+    lines.append(f"Python: {python}, Tk {tk_version}")
+    lines.append("Options: " + (" ".join(switch_args(settings)) or "(defaults)"))
+    extra = extra_variables(settings)
+    if extra:
+        lines.append("Variables: " + "; ".join(f"{k}={v}" for k, v in extra.items()))
+    lines.append("Game folder found: " + ("yes" if game_exe_present(settings.get("game_dir", "")) else "no"))
+    return "\n".join(lines) + "\n"
+
+
+def enable_dpi_awareness(windows: bool = WINDOWS) -> None:
+    """Tells Windows the window draws at the screen's own scale, so its text is not a blurred, stretched bitmap.
+    System-wide awareness: Tk does not follow a window moved to a monitor of another scale."""
+    if not windows:
+        return
+    try:
+        import ctypes
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except (OSError, AttributeError):
+            ctypes.windll.user32.SetProcessDPIAware()
+    except (OSError, AttributeError, ImportError):
+        pass
 
 
 # ---------------------------------------------------------------- mods
@@ -479,14 +710,15 @@ TEXT = "#e6e9ee"
 MUTED = "#8a94a3"
 ACCENT = "#22c3b0"
 ACCENT_DARK = "#159a8b"
+ON_ACCENT = "#04201c"
 DANGER = "#d9534f"
 
 ABOUT = """Leonida is a compatibility runtime that runs your own copy of the Xbox Series build of GTA VI on a PC: a \
 loader that maps the game's executable and a Direct3D 12 layer that draws its frames on your graphics card. It is an \
 unofficial, independent project. It is not made, endorsed or supported by the game's publisher, and it contains none of \
-the game: you build it from a copy you own, and nothing goes online.
+the game: you build it from a copy you own, and nothing goes online."""
 
-Built on the work of others (full credits in d3d12/README.md):
+CREDITS = """Built on the work of others (full credits in d3d12/README.md):
   - VIctory by Marvisak and its contributors: the loader, the runtime services, the Direct3D 12 back end, the shader \
 recompiler
   - avatarmanz/VIctory-7900XTX, the fork this one started from
@@ -495,6 +727,10 @@ and the people named in d3d12/README.md
   - NVIDIA's DLSS and Streamline, which you fetch yourself under NVIDIA's own licences
 
 Licence: GPL-3.0-or-later (the LICENSE file in the repository). The launcher is part of it."""
+
+# The states the bar under PLAY shows (state_for_line and the buttons), translated when shown.
+STATE_TEXTS = ("Ready", "Starting", "Running", "Preparing shaders", "Building the runtime", "Updating",
+               "Fetching the DLSS files", "Rebuilding the runtime", "Could not start")
 
 
 def run_gui() -> int:
@@ -505,47 +741,142 @@ def run_gui() -> int:
         print("Tkinter is not installed; on Windows install Python from python.org with Tcl/Tk, "
               "on Linux the python3-tk package.", file=sys.stderr)
         return 1
+    import platform
+    import traceback
+
+    class Toggle(tk.Canvas):
+        """An on/off switch bound to a BooleanVar: a click or the space bar turns it over."""
+
+        def __init__(self, parent, var, k, bg=PANEL):
+            self.w, self.h = int(42 * k), int(22 * k)
+            super().__init__(parent, width=self.w, height=self.h, bg=bg, highlightthickness=0, cursor="hand2",
+                             takefocus=1)
+            self.var = var
+            self.focused = False
+            self.bind("<Button-1>", lambda _e: self.flip())
+            self.bind("<space>", lambda _e: self.flip())
+            self.bind("<FocusIn>", lambda _e: self.set_focus(True))
+            self.bind("<FocusOut>", lambda _e: self.set_focus(False))
+            var.trace_add("write", lambda *_: self.draw())
+            self.draw()
+
+        def set_focus(self, inside):
+            self.focused = inside
+            self.draw()
+
+        def flip(self):
+            self.focus_set()
+            self.var.set(not self.var.get())
+
+        def draw(self):
+            self.delete("all")
+            on = bool(self.var.get())
+            w, h = self.w, self.h
+            fill = ACCENT if on else LINE
+            outline = TEXT if self.focused else fill
+            self.create_oval(0, 0, h - 1, h - 1, fill=fill, outline=outline)
+            self.create_oval(w - h, 0, w - 1, h - 1, fill=fill, outline=outline)
+            self.create_rectangle(h // 2, 0, w - h // 2, h - 1, fill=fill, outline="")
+            if self.focused:
+                self.create_line(h // 2, 0, w - h // 2, 0, fill=outline)
+                self.create_line(h // 2, h - 1, w - h // 2, h - 1, fill=outline)
+            pad = max(3, h // 6)
+            x = w - h + pad if on else pad
+            self.create_oval(x, pad, x + h - 2 * pad, h - pad, fill=ON_ACCENT if on else MUTED, outline="")
+
+    class Segmented(tk.Frame):
+        """One choice among a few, as a row of buttons bound to a StringVar; `options` are (value, label)."""
+
+        def __init__(self, parent, var, options, k):
+            super().__init__(parent, bg=LINE)
+            self.var = var
+            self.labels: dict = {}
+            for index, (value, text) in enumerate(options):
+                label = tk.Label(self, text=text, bg=NAV, fg=TEXT, font=("Segoe UI", 10), padx=int(11 * k),
+                                 pady=int(4 * k), cursor="hand2")
+                label.pack(side="left", padx=(1 if index == 0 else 0, 1), pady=1)
+                label.bind("<Button-1>", lambda _e, v=value: var.set(v))
+                self.labels[value] = label
+            var.trace_add("write", lambda *_: self.draw())
+            self.draw()
+
+        def draw(self):
+            current = self.var.get()
+            for value, label in self.labels.items():
+                chosen = value == current
+                label.configure(bg=ACCENT if chosen else NAV, fg=ON_ACCENT if chosen else TEXT)
 
     class Launcher:
         PAGES = ("Play", "Settings", "Mods", "Saves", "Tools", "About")
 
-        def __init__(self, root):
+        def __init__(self, root, settings):
             self.root = root
-            self.settings = load_settings()
+            self.settings = settings
             self.process: subprocess.Popen | None = None
-            self.what = ""
+            self.kind = ""          # what runs: "game", "update" or "tool"
+            self.what = ""          # the same, as the dialogs name it (translated)
+            self.diagnostic = False
             self.lines: queue.Queue = queue.Queue()
             self.state = "Ready"
             self.hero_image = None
-            self.vars: dict = {}
-            self.current = ""
-            self.nav_buttons: dict = {}
+            self.hero_seq = 0
+            self.update_seen: dict | None = None
+            # Tk sizes fonts in points, which follow the screen's scale; sizes in pixels go through px().
+            self.k = max(1.0, root.winfo_fpixels("1i") / 96.0)
             root.title("Leonida Launcher")
             root.configure(bg=BG)
-            root.geometry("1100x700")
-            root.minsize(900, 600)
+            width, height = self.px(1120), self.px(740)
+            width = min(width, int(root.winfo_screenwidth() * 0.94))
+            height = min(height, int(root.winfo_screenheight() * 0.88))
+            root.geometry(f"{width}x{height}")
+            root.minsize(min(self.px(900), width), min(self.px(600), height))
             root.protocol("WM_DELETE_WINDOW", self.close)
-            self.style()
+            root.report_callback_exception = self.callback_failed
             root.columnconfigure(1, weight=1)
             root.rowconfigure(0, weight=1)
+            self.build_all("Play")
+            self.pump()
+            if self.settings["check_updates"]:
+                self.check_updates()
+
+        def px(self, n):
+            return int(n * self.k)
+
+        def callback_failed(self, kind, value, tb):
+            """An error in a button's code is shown in the output, not lost in a console nobody sees."""
+            text = "".join(traceback.format_exception(kind, value, tb))
+            print(text, file=sys.stderr)
+            try:
+                self.append("\n" + t("The launcher hit an error (please report it):") + "\n" + text)
+            except tk.TclError:
+                pass
+
+        def build_all(self, page):
+            """Builds every page (again after a language change: the texts are read when a page is built)."""
+            for child in self.root.winfo_children():
+                child.destroy()
+            self.language_shown = self.settings["language"]
+            self.vars: dict = {}
+            self.nav_buttons: dict = {}
+            self.current = ""
+            self.style()
             self.build_nav()
-            self.content = tk.Frame(root, bg=BG)
+            self.content = tk.Frame(self.root, bg=BG)
             self.content.grid(row=0, column=1, sticky="nsew")
             self.content.columnconfigure(0, weight=1)
             self.content.rowconfigure(0, weight=1)
             self.pages = {name: tk.Frame(self.content, bg=BG) for name in self.PAGES}
-            for page in self.pages.values():
-                page.grid(row=0, column=0, sticky="nsew")
+            for frame in self.pages.values():
+                frame.grid(row=0, column=0, sticky="nsew")
             self.build_play()
             self.build_settings()
             self.build_mods()
             self.build_saves()
             self.build_tools()
             self.build_about()
-            self.show("Play")
-            self.pump()
-            if self.settings["check_updates"]:
-                self.check_updates()
+            if self.update_seen is not None:
+                self.show_update(self.update_seen)
+            self.show(page)
 
         # ---- look
         def style(self):
@@ -554,48 +885,55 @@ def run_gui() -> int:
                 s.theme_use("clam")
             except tk.TclError:
                 pass
-            s.configure(".", background=BG, foreground=TEXT, fieldbackground=PANEL, bordercolor=LINE,
+            px = self.px
+            s.configure(".", background=BG, foreground=TEXT, fieldbackground=NAV, bordercolor=LINE,
                         lightcolor=PANEL, darkcolor=PANEL, troughcolor=PANEL, font=("Segoe UI", 10))
             s.configure("TFrame", background=BG)
             s.configure("TLabel", background=BG, foreground=TEXT)
             s.configure("Muted.TLabel", foreground=MUTED)
-            s.configure("TCheckbutton", background=BG, foreground=TEXT)
-            s.map("TCheckbutton", background=[("active", BG)], foreground=[("disabled", MUTED)])
-            s.configure("TButton", background=PANEL, foreground=TEXT, padding=(14, 7), borderwidth=1)
+            s.configure("TButton", background=PANEL, foreground=TEXT, padding=(px(14), px(7)), borderwidth=1)
             s.map("TButton", background=[("active", LINE), ("disabled", NAV)], foreground=[("disabled", MUTED)])
-            s.configure("TEntry", insertcolor=TEXT, padding=5)
-            s.configure("TCombobox", arrowcolor=TEXT, padding=4)
-            s.map("TCombobox", fieldbackground=[("readonly", PANEL)], foreground=[("readonly", TEXT)])
-            s.configure("Treeview", background=PANEL, fieldbackground=PANEL, foreground=TEXT, rowheight=28,
+            s.configure("Accent.TButton", background=ACCENT, foreground=ON_ACCENT, font=("Segoe UI", 10, "bold"))
+            s.map("Accent.TButton", background=[("active", "#3ad8c5"), ("disabled", LINE)])
+            s.configure("TEntry", insertcolor=TEXT, padding=px(5))
+            s.configure("TCombobox", arrowcolor=TEXT, padding=px(4))
+            s.map("TCombobox", fieldbackground=[("readonly", NAV)], foreground=[("readonly", TEXT)],
+                  selectbackground=[("readonly", NAV)], selectforeground=[("readonly", TEXT)])
+            s.configure("Treeview", background=PANEL, fieldbackground=PANEL, foreground=TEXT, rowheight=px(28),
                         borderwidth=0)
             s.configure("Treeview.Heading", background=NAV, foreground=MUTED, relief="flat")
             s.map("Treeview", background=[("selected", ACCENT_DARK)])
-            s.configure("Play.TButton", background=ACCENT, foreground="#04201c", font=("Segoe UI", 18, "bold"),
-                        padding=(52, 14))
+            s.configure("Play.TButton", background=ACCENT, foreground=ON_ACCENT, font=("Segoe UI", 18, "bold"),
+                        padding=(px(52), px(14)))
             s.map("Play.TButton", background=[("active", "#3ad8c5"), ("disabled", LINE)],
                   foreground=[("disabled", MUTED)])
             s.configure("Stop.TButton", background=DANGER, foreground="white", font=("Segoe UI", 12, "bold"),
-                        padding=(24, 10))
+                        padding=(px(24), px(10)))
             s.map("Stop.TButton", background=[("active", "#e2706c")])
+            s.configure("Vertical.TScrollbar", background=PANEL, arrowcolor=MUTED)
 
         def build_nav(self):
-            nav = tk.Frame(self.root, bg=NAV, width=190)
+            nav = tk.Frame(self.root, bg=NAV, width=self.px(190))
             nav.grid(row=0, column=0, sticky="ns")
             nav.grid_propagate(False)
+            nav.pack_propagate(False)
             tk.Label(nav, text="LEONIDA", bg=NAV, fg=ACCENT, font=("Segoe UI", 17, "bold"),
-                     anchor="w").pack(fill="x", padx=22, pady=(26, 0))
-            tk.Label(nav, text="Launcher", bg=NAV, fg=MUTED, font=("Segoe UI", 10),
-                     anchor="w").pack(fill="x", padx=22, pady=(0, 24))
+                     anchor="w").pack(fill="x", padx=self.px(22), pady=(self.px(26), 0))
+            tk.Label(nav, text=t("Launcher"), bg=NAV, fg=MUTED, font=("Segoe UI", 10),
+                     anchor="w").pack(fill="x", padx=self.px(22), pady=(0, self.px(24)))
+            names = {"Play": t("Play"), "Settings": t("Settings"), "Mods": t("Mods"), "Saves": t("Saves"),
+                     "Tools": t("Tools"), "About": t("About")}
             for name in self.PAGES:
-                label = tk.Label(nav, text=name, bg=NAV, fg=MUTED, font=("Segoe UI", 12), anchor="w",
-                                 padx=22, pady=11, cursor="hand2")
+                label = tk.Label(nav, text=names[name], bg=NAV, fg=MUTED, font=("Segoe UI", 12), anchor="w",
+                                 padx=self.px(22), pady=self.px(10), cursor="hand2")
                 label.pack(fill="x")
                 label.bind("<Button-1>", lambda _e, n=name: self.show(n))
                 label.bind("<Enter>", lambda _e, n=name: self.nav_hover(n, True))
                 label.bind("<Leave>", lambda _e, n=name: self.nav_hover(n, False))
                 self.nav_buttons[name] = label
-            tk.Label(nav, text="Unofficial. Runs your own copy.", bg=NAV, fg=MUTED, font=("Segoe UI", 8),
-                     anchor="w", wraplength=160, justify="left").pack(side="bottom", fill="x", padx=22, pady=16)
+            tk.Label(nav, text=t("Unofficial. Runs your own copy."), bg=NAV, fg=MUTED, font=("Segoe UI", 8),
+                     anchor="w", wraplength=self.px(150), justify="left").pack(side="bottom", fill="x",
+                                                                               padx=self.px(22), pady=self.px(16))
 
         def nav_hover(self, name, inside):
             if name != self.current:
@@ -613,61 +951,94 @@ def run_gui() -> int:
             if name == "Play":
                 self.refresh_hero()
 
+        def title(self, parent, text, row=0, note=None):
+            ttk.Label(parent, text=text, font=("Segoe UI", 20, "bold")).grid(row=row, column=0, columnspan=3,
+                                                                              sticky="w")
+            if note:
+                ttk.Label(parent, text=note, style="Muted.TLabel", wraplength=self.px(760), justify="left").grid(
+                    row=row + 1, column=0, columnspan=3, sticky="w", pady=(self.px(2), 0))
+
         # ---- Play
         def build_play(self):
+            px = self.px
             page = self.pages["Play"]
             page.columnconfigure(0, weight=1)
             page.rowconfigure(1, weight=1)
-            self.hero = tk.Canvas(page, height=300, bg=NAV, highlightthickness=0)
+            self.hero = tk.Canvas(page, height=px(300), bg=NAV, highlightthickness=0)
             self.hero.grid(row=0, column=0, sticky="ew")
             self.hero.bind("<Configure>", lambda _e: self.draw_hero())
-            self.play_button = ttk.Button(page, text="PLAY", style="Play.TButton", command=self.play)
-            self.stop_button = ttk.Button(page, text="Stop", style="Stop.TButton", command=self.stop)
-            self.hero_window = self.hero.create_window(40, 250, window=self.play_button, anchor="sw")
+            self.play_button = ttk.Button(page, text=t("PLAY"), style="Play.TButton", command=self.play)
+            self.stop_button = ttk.Button(page, text=t("Stop"), style="Stop.TButton", command=self.stop)
+            self.hero_window = self.hero.create_window(px(40), px(250), window=self.play_button, anchor="sw")
+            if self.process is not None:
+                self.play_button.state(["disabled"])
+                self.hero.itemconfigure(self.hero_window, window=self.stop_button)
             # Beside PLAY, only when the clone is behind its upstream: how many new commits, and the Update button.
             self.update_box = tk.Frame(self.hero, bg=NAV, highlightthickness=1, highlightbackground=ACCENT)
             self.update_title = tk.StringVar()
             tk.Label(self.update_box, textvariable=self.update_title, bg=NAV, fg=ACCENT,
-                     font=("Segoe UI", 12, "bold"), anchor="w").pack(side="left", padx=(14, 10), pady=10)
-            ttk.Button(self.update_box, text="Update", command=self.update).pack(side="left", padx=(0, 10), pady=8)
-            self.update_item = self.hero.create_window(330, 236, window=self.update_box, anchor="sw",
+                     font=("Segoe UI", 12, "bold"), anchor="w").pack(side="left", padx=(px(14), px(10)), pady=px(10))
+            ttk.Button(self.update_box, text=t("Update"), command=self.update).pack(side="left", padx=(0, px(10)),
+                                                                                    pady=px(8))
+            self.update_item = self.hero.create_window(px(340), px(236), window=self.update_box, anchor="sw",
                                                        state="hidden")
-            self.status_var = tk.StringVar(value="Ready")
+            self.status_var = tk.StringVar(value=t(self.state))
             bar = tk.Frame(page, bg=PANEL)
             bar.grid(row=2, column=0, sticky="ew")
             tk.Label(bar, textvariable=self.status_var, bg=PANEL, fg=TEXT, font=("Segoe UI", 10, "bold"),
-                     anchor="w").pack(side="left", padx=18, pady=9)
+                     anchor="w").pack(side="left", padx=px(18), pady=px(9))
             self.hint_var = tk.StringVar()
-            tk.Label(bar, textvariable=self.hint_var, bg=PANEL, fg=MUTED, anchor="e").pack(side="right", padx=18)
+            tk.Label(bar, textvariable=self.hint_var, bg=PANEL, fg=MUTED, anchor="e").pack(side="right", padx=px(18))
             # What the update check found when there is no update to offer (update_note: a zip copy, no git, a
             # failed check), in the bar; an update itself is shown beside PLAY.
             self.update_var = tk.StringVar()
             tk.Label(bar, textvariable=self.update_var, bg=PANEL, fg=MUTED, anchor="w",
-                     wraplength=520, justify="left").pack(side="left", padx=(0, 8))
+                     wraplength=px(520), justify="left").pack(side="left", padx=(0, px(8)))
             box = tk.Frame(page, bg=BG)
-            box.grid(row=1, column=0, sticky="nsew", padx=24, pady=(16, 12))
+            box.grid(row=1, column=0, sticky="nsew", padx=px(24), pady=(px(16), px(12)))
             box.columnconfigure(0, weight=1)
             box.rowconfigure(1, weight=1)
-            ttk.Label(box, text="Output", style="Muted.TLabel").grid(row=0, column=0, sticky="w")
+            head = tk.Frame(box, bg=BG)
+            head.grid(row=0, column=0, columnspan=2, sticky="ew")
+            ttk.Label(head, text=t("Output"), style="Muted.TLabel").pack(side="left")
+            ttk.Button(head, text=t("Copy my info"), command=self.copy_info).pack(side="right")
+            ttk.Button(head, text=t("Run in diagnostic mode"),
+                       command=self.play_diagnostic).pack(side="right", padx=(0, px(8)))
             self.log = tk.Text(box, bg=NAV, fg=TEXT, insertbackground=TEXT, relief="flat", wrap="word",
                                font=("Consolas" if WINDOWS else "monospace", 9), state="disabled", height=8,
                                highlightthickness=1, highlightbackground=LINE)
             scroll = ttk.Scrollbar(box, orient="vertical", command=self.log.yview)
             self.log.configure(yscrollcommand=scroll.set)
-            self.log.grid(row=1, column=0, sticky="nsew", pady=(4, 0))
-            scroll.grid(row=1, column=1, sticky="ns", pady=(4, 0))
+            self.log.grid(row=1, column=0, sticky="nsew", pady=(px(6), 0))
+            scroll.grid(row=1, column=1, sticky="ns", pady=(px(6), 0))
             self.refresh_hint()
 
         def refresh_hero(self):
-            self.hero_image = None
-            path = newest_picture(screenshot_dirs())
+            """Looks for the newest screenshot off the window's thread; set_hero shows it when found."""
+            self.hero_seq += 1
+            seq = self.hero_seq
+
+            def work():
+                try:
+                    path = hero_candidate(screenshot_dirs())
+                except Exception:   # a folder that cannot be read leaves the gradient
+                    path = None
+                self.lines.put(("hero", seq, path))
+            threading.Thread(target=work, daemon=True).start()
+
+        def set_hero(self, seq, path):
+            if seq != self.hero_seq:
+                return
+            image = None
             if path:
                 try:
                     image = tk.PhotoImage(file=path)
-                    factor = max(1, image.width() // max(1, self.hero.winfo_width() or 1100))
-                    self.hero_image = image.subsample(factor, factor) if factor > 1 else image
-                except tk.TclError:
-                    self.hero_image = None
+                    factor = max(1, image.width() // max(1, self.hero.winfo_width() or self.px(1100)))
+                    if factor > 1:
+                        image = image.subsample(factor, factor)
+                except Exception:   # a picture Tk cannot read leaves the gradient
+                    image = None
+            self.hero_image = image
             self.draw_hero()
 
         def draw_hero(self):
@@ -681,20 +1052,20 @@ def run_gui() -> int:
             else:
                 top, bottom = (0x0a, 0x2a, 0x33), (0x0e, 0x11, 0x16)
                 for y in range(0, height, 3):
-                    t = y / height
-                    colour = "#%02x%02x%02x" % tuple(int(a + (b - a) * t) for a, b in zip(top, bottom))
+                    f = y / height
+                    colour = "#%02x%02x%02x" % tuple(int(a + (b - a) * f) for a, b in zip(top, bottom))
                     canvas.create_rectangle(0, y, width, y + 3, fill=colour, outline="", tags="art")
-            canvas.create_text(40, 56, text="GTA VI", fill=TEXT, anchor="w", font=("Segoe UI", 44, "bold"),
-                               tags="art")
-            canvas.create_text(42, 112, text="on Leonida, an unofficial compatibility runtime", fill=MUTED,
-                               anchor="w", font=("Segoe UI", 12), tags="art")
+            canvas.create_text(self.px(40), self.px(56), text="GTA VI", fill=TEXT, anchor="w",
+                               font=("Segoe UI", 44, "bold"), tags="art")
+            canvas.create_text(self.px(42), self.px(112), text=t("on Leonida, an unofficial compatibility runtime"),
+                               fill=MUTED, anchor="w", font=("Segoe UI", 12), tags="art")
             canvas.tag_lower("art")
 
         def refresh_hint(self):
             if self.process is not None:
                 self.hint_var.set("")
             elif not game_exe_present(self.settings["game_dir"]):
-                self.hint_var.set("Choose your game folder in Settings")
+                self.hint_var.set(t("Choose your game folder in Settings"))
             else:
                 self.hint_var.set(self.settings["game_dir"])
 
@@ -706,36 +1077,51 @@ def run_gui() -> int:
 
         def set_state(self, state):
             self.state = state
-            self.status_var.set(state)
+            self.status_var.set(t(state))
 
-        def play(self):
+        def play_diagnostic(self):
+            if self.process is not None:
+                return
+            if messagebox.askokcancel(t("Run in diagnostic mode"), t(
+                    "This starts the game with a log file and crash tracing (DRED), a little slower. When the game "
+                    "closes or stops, the logs folder opens: send the newest file with your report.")):
+                self.play(diagnostic=True)
+
+        def play(self, diagnostic=False):
             if self.process is not None:
                 return
             self.collect_settings()
             if not game_exe_present(self.settings["game_dir"]):
-                messagebox.showwarning("Game folder", f"{EXPECTED_EXE} is not in the game folder.\n"
-                                       "Choose the folder of your own copy in Settings.")
+                messagebox.showwarning(t("Game folder"), t(
+                    "{exe} is not in the game folder.\nChoose the folder of your own copy in Settings.",
+                    exe=EXPECTED_EXE))
                 self.show("Settings")
                 return
-            args = switch_args(self.settings)
+            settings, extra = dict(self.settings), None
+            if diagnostic:
+                settings["log"] = True
+                extra = {"LEONIDA_D3D12_DRED": "1"}
+            args = switch_args(settings)
             try:
-                command = play_command(self.settings, chosen=chosen_switches(args, self.settings["last_switches"]))
+                command = play_command(settings, chosen=chosen_switches(args, self.settings["last_switches"]),
+                                       extra=extra)
             except ValueError as exc:
-                messagebox.showwarning("Play", str(exc))
+                messagebox.showwarning(t("Play"), str(exc))
                 return
-            self.run(command, "the game", "Starting")
+            self.run(command, "game", t("the game"), "Starting")
             # The options this start passed, for the next one to tell a changed option from one passed again; only
             # once it started, so a start that failed leaves a change to count as one the next time.
             if self.process is not None:
+                self.diagnostic = diagnostic
                 self.settings["last_switches"] = json.dumps(args)
                 try:
                     save_settings(self.settings)
                 except OSError:
                     pass
 
-        def run(self, command, what, state):
+        def run(self, command, kind, what, state):
             if self.process is not None:
-                messagebox.showinfo("Leonida", "Something is already running. Stop it first.")
+                messagebox.showinfo("Leonida", t("Something is already running. Stop it first."))
                 return
             self.log.configure(state="normal")
             self.log.delete("1.0", "end")
@@ -744,10 +1130,11 @@ def run_gui() -> int:
             try:
                 self.process = spawn(command, REPO)
             except OSError as exc:
-                self.append(f"Could not start: {exc}\n")
+                self.append(t("Could not start: {error}", error=exc) + "\n")
                 self.set_state("Could not start")
                 return
-            self.what = what
+            self.kind, self.what = kind, what
+            self.diagnostic = False
             self.set_state(state)
             self.play_button.state(["disabled"])
             self.hero.itemconfigure(self.hero_window, window=self.stop_button)
@@ -768,25 +1155,65 @@ def run_gui() -> int:
                     if kind == "update":
                         self.show_update(value)
                         continue
+                    if kind == "hero":
+                        self.set_hero(process, value)
+                        continue
+                    if kind == "info":
+                        self.show_info(value)
+                        continue
                     if process is not self.process:
                         continue
                     if kind == "line":
                         self.append(value)
-                        if self.what == "the game":
+                        if self.kind == "game":
                             self.set_state(state_for_line(self.state, value))
                     else:
-                        self.append(f"\nExited with code {value}.\n")
-                        self.set_state(f"Exited with code {value}")
-                        if self.what == "the update":
-                            self.check_updates(fetch=False)
-                        self.process = None
-                        self.play_button.state(["!disabled"])
-                        self.hero.itemconfigure(self.hero_window, window=self.play_button)
-                        self.refresh_hint()
-                        self.refresh_hero()
+                        self.finished(value)
             except queue.Empty:
                 pass
             self.root.after(100, self.pump)
+
+        def finished(self, code):
+            self.append("\n" + t("Exited with code {code}.", code=code) + "\n")
+            self.state = "Ready"
+            self.status_var.set(t("Exited with code {code}.", code=code))
+            if self.kind == "update":
+                self.check_updates(fetch=False)
+            if self.diagnostic:
+                self.append(t("Diagnostic run over: the logs folder is {folder}", folder=logs_dir()) + "\n")
+                self.open(logs_dir())
+            self.process = None
+            self.diagnostic = False
+            self.play_button.state(["!disabled"])
+            self.hero.itemconfigure(self.hero_window, window=self.play_button)
+            self.refresh_hint()
+            self.refresh_hero()
+
+        # ---- what to send when asking for help
+        def copy_info(self):
+            self.collect_settings()
+            settings = dict(self.settings)
+            tk_version = str(tk.TkVersion)
+
+            def work():
+                try:
+                    text = info_text(settings, leonida_version(), graphics_cards(),
+                                     f"{platform.python_version()} ({platform.architecture()[0]})", tk_version,
+                                     f"{platform.system()} {platform.release()} ({platform.version()})")
+                except Exception as exc:
+                    text = f"Leonida launcher info\n(could not be read: {exc})\n"
+                self.lines.put(("info", None, text))
+            self.set_status_note(t("Reading the graphics card ..."))
+            threading.Thread(target=work, daemon=True).start()
+
+        def set_status_note(self, text):
+            self.status_var.set(text)
+
+        def show_info(self, text):
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+            self.status_var.set(t(self.state))
+            messagebox.showinfo(t("Copy my info"), t("Copied. Paste it with your report:") + "\n\n" + text)
 
         # ---- updates
         def check_updates(self, fetch=True):
@@ -799,114 +1226,254 @@ def run_gui() -> int:
             threading.Thread(target=work, daemon=True).start()
 
         def show_update(self, status):
+            self.update_seen = status
             behind = status.get("kind") == "behind"
             if behind:
-                n = status["behind"]
-                self.update_title.set(f"Update available: {n} new commit{'s' if n != 1 else ''}")
+                self.update_title.set(t("Update available: {n} new commit(s)", n=status["behind"]))
             self.hero.itemconfigure(self.update_item, state="normal" if behind else "hidden")
             self.update_var.set("" if behind else update_note(status))
 
         def update(self):
-            if not messagebox.askokcancel("Update Leonida", "This runs git pull in the launcher's folder, then "
-                                          "rebuilds the runtime if it changed (a few minutes).\n\nContinue?"):
+            if not messagebox.askokcancel(t("Update Leonida"), t(
+                    "This runs git pull in the launcher's folder, then rebuilds the runtime if it changed (a few "
+                    "minutes).\n\nContinue?")):
                 return
             self.show("Play")
-            self.run(update_command(), "the update", "Updating")
+            self.run(update_command(), "update", t("the update"), "Updating")
 
         def stop(self):
             if self.process is None:
                 return
-            if messagebox.askyesno("Stop", f"Stop {self.what}? Everything it started is ended."):
+            if messagebox.askyesno(t("Stop"), t("Stop {what}? Everything it started is ended.", what=self.what)):
                 stop_tree(self.process)
-                self.append("\nStopping ...\n")
+                self.append("\n" + t("Stopping ...") + "\n")
 
         def close(self):
             if self.process is not None:
-                if not messagebox.askyesno("Leonida", f"{self.what.capitalize()} is still running. "
-                                           "Stop it and close the launcher?"):
+                if not messagebox.askyesno("Leonida", t("{what} is still running. Stop it and close the launcher?",
+                                                        what=self.what)):
                     return
                 stop_tree(self.process)
             self.collect_settings()
             self.root.destroy()
 
         # ---- Settings
-        def folder_row(self, parent, row, title, key, note):
-            ttk.Label(parent, text=title).grid(row=row, column=0, sticky="w", pady=(10, 0))
+        def scrolled(self, page):
+            """A frame in `page` that scrolls with the wheel when it is taller than the window."""
+            canvas = tk.Canvas(page, bg=BG, highlightthickness=0)
+            bar = ttk.Scrollbar(page, orient="vertical", command=canvas.yview)
+            canvas.configure(yscrollcommand=bar.set)
+            canvas.grid(row=0, column=0, sticky="nsew")
+            bar.grid(row=0, column=1, sticky="ns")
+            inner = tk.Frame(canvas, bg=BG)
+            item = canvas.create_window(0, 0, window=inner, anchor="nw")
+            inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+            canvas.bind("<Configure>", lambda e: canvas.itemconfigure(item, width=e.width))
+
+            # The wheel scrolls the page wherever the pointer is on it (over a card too): bound for the whole
+            # window, it acts only while this page is shown.
+            def wheel(event):
+                if self.current != "Settings" or canvas.yview() == (0.0, 1.0):
+                    return
+                if getattr(event, "num", 0) in (4, 5):
+                    canvas.yview_scroll(-1 if event.num == 4 else 1, "units")
+                elif event.delta:
+                    canvas.yview_scroll(int(-event.delta / 120) or (-1 if event.delta > 0 else 1), "units")
+            for name in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                self.root.bind_all(name, wheel)
+            return inner
+
+        def card(self, parent, row, title, note=None):
+            """A section of the Settings page: a panel with a title, its rows in column 0 (text) and 1 (control)."""
+            px = self.px
+            frame = tk.Frame(parent, bg=PANEL, highlightthickness=1, highlightbackground=LINE)
+            frame.grid(row=row, column=0, sticky="ew", padx=px(28), pady=(0, px(14)))
+            frame.columnconfigure(0, weight=1)
+            tk.Label(frame, text=title, bg=PANEL, fg=TEXT, font=("Segoe UI", 13, "bold"), anchor="w").grid(
+                row=0, column=0, columnspan=2, sticky="w", padx=px(18), pady=(px(14), 0 if note else px(6)))
+            if note:
+                tk.Label(frame, text=note, bg=PANEL, fg=MUTED, anchor="w", justify="left",
+                         wraplength=px(700)).grid(row=1, column=0, columnspan=2, sticky="w", padx=px(18),
+                                                  pady=(px(2), px(6)))
+            frame.next_row = 2
+            return frame
+
+        def option(self, card, label, note, make):
+            """A row of a card: its name and a short note on the left, the control `make(card)` builds on the
+            right."""
+            px = self.px
+            row = card.next_row
+            card.next_row += 1
+            text = tk.Frame(card, bg=PANEL)
+            text.grid(row=row, column=0, sticky="ew", padx=(px(18), px(12)), pady=px(7))
+            tk.Label(text, text=label, bg=PANEL, fg=TEXT, font=("Segoe UI", 10, "bold"), anchor="w").pack(fill="x")
+            if note:
+                # Wrapped to the room the control leaves, whatever the window's width and the text's language.
+                small = tk.Label(text, text=note, bg=PANEL, fg=MUTED, anchor="w", justify="left",
+                                 wraplength=px(260))
+                small.pack(fill="x")
+                small.bind("<Configure>", lambda e: e.widget.configure(wraplength=max(px(160), e.width - 4)))
+            control = make(card)
+            control.grid(row=row, column=1, sticky="e", padx=(0, px(18)), pady=px(7))
+            return control
+
+        def toggle(self, card, key, label, note):
+            var = tk.BooleanVar(value=self.settings[key])
+            self.vars[key] = var
+            return self.option(card, label, note, lambda parent: Toggle(parent, var, self.k))
+
+        def segmented(self, card, key, value, label, note, options):
+            var = tk.StringVar(value=value)
+            self.vars[key] = var
+            return self.option(card, label, note, lambda parent: Segmented(parent, var, options, self.k))
+
+        def folder(self, card, key, label, note):
             var = tk.StringVar(value=self.settings[key])
             self.vars[key] = var
-            ttk.Entry(parent, textvariable=var).grid(row=row, column=1, sticky="ew", padx=8, pady=(10, 0))
-            ttk.Button(parent, text="Browse ...",
-                       command=lambda: self.browse(var)).grid(row=row, column=2, pady=(10, 0))
-            ttk.Label(parent, text=note, style="Muted.TLabel", wraplength=640).grid(
-                row=row + 1, column=1, sticky="w", padx=8)
+
+            def make(parent):
+                box = tk.Frame(parent, bg=PANEL)
+                ttk.Entry(box, textvariable=var, width=36).pack(side="left")
+                ttk.Button(box, text=t("Browse ..."), command=lambda: self.browse(var)).pack(side="left",
+                                                                                           padx=(self.px(8), 0))
+                return box
+            self.option(card, label, note, make)
+            return var
 
         def build_settings(self):
+            px = self.px
             page = self.pages["Settings"]
             page.columnconfigure(0, weight=1)
-            inner = ttk.Frame(page, padding=(28, 22))
-            inner.grid(row=0, column=0, sticky="nsew")
-            inner.columnconfigure(1, weight=1)
-            ttk.Label(inner, text="Settings", font=("Segoe UI", 20, "bold")).grid(row=0, column=0, columnspan=3,
-                                                                                    sticky="w")
-            self.folder_row(inner, 1, "Game folder", "game_dir",
-                            f"The folder of your own copy, the one with {EXPECTED_EXE}.")
+            page.rowconfigure(0, weight=1)
+            inner = self.scrolled(page)
+            inner.columnconfigure(0, weight=1)
+            head = tk.Frame(inner, bg=BG)
+            head.grid(row=0, column=0, sticky="ew", padx=px(28), pady=(px(22), px(14)))
+            self.title(head, t("Settings"), note=t(
+                "Kept for the next PLAY. An option you change here wins over the same one in the game's F1 menu."))
+            s = self.settings
+
+            game = self.card(inner, 1, t("Game"))
+            self.folder(game, "game_dir", t("Game folder"),
+                        t("The folder of your own copy, the one with {exe}.", exe=EXPECTED_EXE))
             self.game_check = tk.StringVar()
-            ttk.Label(inner, textvariable=self.game_check).grid(row=3, column=1, sticky="w", padx=8)
+            self.game_check_label = tk.Label(game, textvariable=self.game_check, bg=PANEL, fg=ACCENT, anchor="w")
+            self.game_check_label.grid(
+                row=game.next_row, column=0, columnspan=2, sticky="w", padx=px(18))
+            game.next_row += 1
             self.vars["game_dir"].trace_add("write", lambda *_: self.check_game())
-            self.folder_row(inner, 4, "Data folder", "data_dir",
-                            "Shader caches and saves. Empty: the default (%LOCALAPPDATA%\\Leonida\\d3d12).")
-            self.folder_row(inner, 6, "Mods folder", "mods_dir", "Empty: the mods folder of this repository.")
-            options = ttk.LabelFrame(inner, text="Options (the switches of scripts\\play-d3d12.ps1)", padding=12)
-            options.grid(row=8, column=0, columnspan=3, sticky="ew", pady=(20, 0))
-            options.columnconfigure(0, weight=1)
-            options.columnconfigure(1, weight=1)
-            checks = (("dlss", "DLSS (off = -NoDlss: the picture is stretched)"),
-                      ("ray_tracing", "Ray tracing (-RayTracing, slower)"),
-                      ("hardware_rt", "Hardware ray tracing (-HardwareRT, a trial)"),
-                      ("smooth_motion", "Smooth Motion (-SmoothMotion, RTX 40 and 50)"),
-                      ("precompile", "Prepare shaders before starting (off = -NoPrecompile)"),
-                      ("series_x", "Series X profile (-SeriesX, much slower)"),
-                      ("quality", "Quality (-Quality, slower)"),
-                      ("capture", "Capture: F9 saves a frame (-Capture)"),
-                      ("log", "Log to a file (-Log)"),
-                      ("precompile_all", "Precompile every pipeline (-PrecompileAll, with Prepare shaders; very long the first time)"),
-                      ("check_updates", "Check for updates at start (git fetch)"))
-            for index, (key, text) in enumerate(checks):
-                var = tk.BooleanVar(value=self.settings[key])
-                self.vars[key] = var
-                ttk.Checkbutton(options, text=text, variable=var).grid(row=index // 2, column=index % 2,
-                                                                       sticky="w", pady=3)
-            # -PrecompileAll is only passed with the shader preparation on (switch_args): ticking it ticks that
-            # too, and turning the preparation off turns it off, so the two boxes never say what does not run.
-            def precompile_all_ticked(*_):
+            self.folder(game, "data_dir", t("Data folder"),
+                        t("Shader caches and saves. Empty: the default (%LOCALAPPDATA%\\Leonida\\d3d12)."))
+            self.folder(game, "mods_dir", t("Mods folder"), t("Empty: the mods folder of this repository."))
+            tk.Frame(game, bg=PANEL, height=px(8)).grid(row=game.next_row, column=0)
+
+            picture = self.card(inner, 2, t("Picture"))
+            self.segmented(picture, "profile", "s" if s["series_s"] else "x", t("Console profile"),
+                           t("Series X: 1080 to 1440 lines, the default. Series S: lighter, 720 lines taken to 1080 "
+                             "by DLSS."), [("x", t("Series X")), ("s", t("Series S"))])
+            self.toggle(picture, "dlss", t("DLSS"),
+                        t("NVIDIA's upscaler (its files come from Tools). Off: the picture is stretched instead."))
+            self.segmented(picture, "dlss_mode", s["dlss_mode"], t("DLSS mode"),
+                           t("Auto: the profile's own path. A mode sets the rendered size itself."),
+                           [("", t("Auto")), ("quality", t("Quality")), ("balanced", t("Balanced")),
+                            ("performance", t("Performance")), ("ultra", t("Ultra performance"))])
+
+            def resolution(parent):
+                var = tk.StringVar(value=s["resolution"] or t("Auto"))
+                self.vars["resolution"] = var
+                return ttk.Combobox(parent, textvariable=var, state="readonly", width=10,
+                                    values=[t("Auto")] + [r for r in RESOLUTIONS if r])
+            self.option(picture, t("Rendered height"), t("Lines the game renders. Left out with a DLSS mode."),
+                        resolution)
+            self.toggle(picture, "quality", t("Higher quality"), t("The game's higher settings; slower."))
+            tk.Frame(picture, bg=PANEL, height=px(8)).grid(row=picture.next_row, column=0)
+
+            frames = self.card(inner, 3, t("Frame generation"))
+            fg_value = str(s["frame_gen"]) if s["frame_gen"] else ("off" if s["no_frame_gen"] else "0")
+            self.segmented(frames, "frame_gen", fg_value, t("DLSS frame generation"),
+                           t("Auto: 2x on RTX 40 and 50 when NVIDIA's files are there, with the frame-rate cap set "
+                             "by itself. Off: only the frames the game renders. 3x and more: RTX 50."),
+                           [("off", t("Off")), ("0", t("Auto"))] + [(str(n), f"{n}x") for n in FRAME_GEN if n])
+            self.toggle(frames, "smooth_motion", t("Smooth Motion"),
+                        t("NVIDIA's driver doubles the frames shown (RTX 40 and 50). A trial."))
+            tk.Frame(frames, bg=PANEL, height=px(8)).grid(row=frames.next_row, column=0)
+
+            rays = self.card(inner, 4, t("Ray tracing"))
+            rt_value = "hw" if s["hardware_rt"] else ("sw" if s["ray_tracing"] else "off")
+            self.segmented(rays, "rt", rt_value, t("Ray tracing"),
+                           t("Slower. Hardware ray tracing is a trial and needs a card that has it."),
+                           [("off", t("Off")), ("sw", t("Software")), ("hw", t("Hardware (trial)"))])
+            tk.Frame(rays, bg=PANEL, height=px(8)).grid(row=rays.next_row, column=0)
+
+            shaders = self.card(inner, 5, t("Shaders"))
+            self.toggle(shaders, "precompile", t("Prepare shaders before starting"),
+                        t("Compiles what the game needs first, so it stutters less. Off: -NoPrecompile."))
+            self.toggle(shaders, "precompile_all", t("Precompile every pipeline"),
+                        t("Every pipeline, once: very long the first time. Needs Prepare shaders, which it turns on."))
+            tk.Label(shaders, text=t(NVIDIA_CACHE_NOTE), bg=PANEL, fg=ACCENT, font=("Segoe UI", 10, "bold"),
+                     anchor="w", justify="left", wraplength=px(700)).grid(
+                row=shaders.next_row, column=0, columnspan=2, sticky="w", padx=px(18), pady=(px(4), px(14)))
+
+            # -PrecompileAll is only passed with the shader preparation on (switch_args): turning it on turns that
+            # on too, and turning the preparation off turns it off, so the two never say what does not run.
+            def precompile_all_changed(*_):
                 if self.vars["precompile_all"].get():
                     self.vars["precompile"].set(True)
-                    messagebox.showinfo("Precompile every pipeline", NVIDIA_CACHE_NOTE)
-            self.vars["precompile_all"].trace_add("write", precompile_all_ticked)
+                    messagebox.showinfo(t("Precompile every pipeline"), t(NVIDIA_CACHE_NOTE))
+            self.vars["precompile_all"].trace_add("write", precompile_all_changed)
             self.vars["precompile"].trace_add(
                 "write", lambda *_: self.vars["precompile"].get() or self.vars["precompile_all"].set(False))
-            ttk.Label(options, text="Resolution (-Resolution)").grid(row=len(checks) // 2 + 1, column=0, sticky="w", pady=(10, 0))
-            res = tk.StringVar(value=self.settings["resolution"] or "default")
-            self.vars["resolution"] = res
-            ttk.Combobox(options, textvariable=res, state="readonly", width=12,
-                         values=["default"] + [r for r in RESOLUTIONS if r]).grid(row=len(checks) // 2 + 1, column=1, sticky="w",
-                                                                                  pady=(10, 0))
-            ttk.Label(options, text="Precompile every pipeline needs Prepare shaders before starting ticked too: "
-                      "without it nothing is precompiled.", style="Muted.TLabel",
-                      wraplength=720).grid(row=len(checks) // 2 + 2, column=0, columnspan=2, sticky="w", pady=(10, 0))
-            tk.Label(options, text=NVIDIA_CACHE_NOTE, bg=BG, fg=ACCENT, font=("Segoe UI", 10, "bold"), anchor="w",
-                     justify="left", wraplength=720).grid(row=len(checks) // 2 + 3, column=0, columnspan=2, sticky="w", pady=(6, 0))
+
+            general = self.card(inner, 6, t("General"))
+
+            def language(parent):
+                names = [t("Automatic (the system's)")] + list(LANGUAGE_NAMES.values())
+                current = LANGUAGE_NAMES.get(s["language"], names[0])
+                var = tk.StringVar(value=current)
+                self.vars["language"] = var
+                return ttk.Combobox(parent, textvariable=var, state="readonly", width=24, values=names)
+            self.option(general, t("Language"), t("The launcher's language. Automatic follows Windows."), language)
+            self.toggle(general, "check_updates", t("Check for updates at start"),
+                        t("Asks git whether this copy is behind (git fetch)."))
+            tk.Frame(general, bg=PANEL, height=px(8)).grid(row=general.next_row, column=0)
+
+            diag = self.card(inner, 7, t("Diagnostics and advanced"),
+                             t("For a report: these make the game a little slower. Copy my info puts your card, "
+                               "driver and options on the clipboard."))
+            self.toggle(diag, "log", t("Log to a file"), t("Writes the game's output to the logs folder (-Log)."))
+            self.toggle(diag, "dred", t("Crash tracing (DRED)"),
+                        t("When the graphics card stops the game, the log says what it was doing."))
+            self.toggle(diag, "capture", t("Capture"), t("F9 saves a frame (-Capture)."))
+
+            def advanced(parent):
+                var = tk.StringVar(value=s["advanced"])
+                self.vars["advanced"] = var
+                return ttk.Entry(parent, textvariable=var, width=44)
+            self.option(diag, t("Advanced options"),
+                        t("LEONIDA_* variables for the runtime, as NAME=value separated by ;. Only when someone "
+                          "asks you to."), advanced)
+            self.advanced_check = tk.StringVar()
+            tk.Label(diag, textvariable=self.advanced_check, bg=PANEL, fg=DANGER, anchor="w", justify="left",
+                     wraplength=px(700)).grid(row=diag.next_row, column=0, columnspan=2, sticky="w", padx=px(18),
+                                              pady=(0, px(12)))
+            self.vars["advanced"].trace_add("write", lambda *_: self.check_advanced())
+
             if not WINDOWS:
-                ttk.Label(inner, text="On Linux the launcher starts scripts/play-linux.sh, which takes the "
-                          "game folder and the Series X profile; the other options are for Windows.",
-                          style="Muted.TLabel", wraplength=720).grid(row=9, column=0, columnspan=3, sticky="w",
-                                                                     pady=(10, 0))
-            buttons = ttk.Frame(inner)
-            buttons.grid(row=10, column=0, columnspan=3, sticky="w", pady=(18, 0))
-            ttk.Button(buttons, text="Save", command=self.save).pack(side="left")
+                ttk.Label(inner, text=t("On Linux the launcher starts scripts/play-linux.sh, which takes the game "
+                                        "folder and the Series X profile; the other options are for Windows."),
+                          style="Muted.TLabel", wraplength=px(720)).grid(row=8, column=0, sticky="w", padx=px(28))
+
+            foot = tk.Frame(page, bg=PANEL)
+            foot.grid(row=1, column=0, columnspan=2, sticky="ew")
+            ttk.Button(foot, text=t("Save"), style="Accent.TButton", command=self.save).pack(
+                side="left", padx=(px(28), px(8)), pady=px(10))
+            ttk.Button(foot, text=t("Copy my info"), command=self.copy_info).pack(side="left", padx=(0, px(8)))
+            ttk.Button(foot, text=t("Run in diagnostic mode"), command=self.play_diagnostic).pack(side="left")
             self.saved_var = tk.StringVar()
-            ttk.Label(buttons, textvariable=self.saved_var, style="Muted.TLabel").pack(side="left", padx=12)
+            tk.Label(foot, textvariable=self.saved_var, bg=PANEL, fg=MUTED, anchor="w").pack(side="left",
+                                                                                              padx=px(12))
             self.check_game()
+            self.check_advanced()
 
         def browse(self, var):
             chosen = filedialog.askdirectory(initialdir=var.get() or os.path.expanduser("~"))
@@ -918,53 +1485,82 @@ def run_gui() -> int:
             if not folder:
                 self.game_check.set("")
             elif game_exe_present(folder):
-                self.game_check.set(f"Found {EXPECTED_EXE}.")
+                self.game_check.set(t("Found {exe}.", exe=EXPECTED_EXE))
+                self.game_check_label.configure(fg=ACCENT)
             else:
-                self.game_check.set(f"{EXPECTED_EXE} is not in this folder.")
+                self.game_check.set(t("{exe} is not in this folder.", exe=EXPECTED_EXE))
+                self.game_check_label.configure(fg=DANGER)
+
+        def check_advanced(self):
+            wrong = parse_advanced(self.vars["advanced"].get())[1]
+            self.advanced_check.set(t("Not passed (not NAME=value with a LEONIDA_ name): {parts}",
+                                      parts="; ".join(wrong)) if wrong else "")
 
         def collect_settings(self):
+            names = {v: k for k, v in LANGUAGE_NAMES.items()}
             for key, var in self.vars.items():
                 value = var.get()
                 if key == "resolution":
-                    value = "" if value == "default" else value
-                self.settings[key] = value.strip() if isinstance(value, str) else value
+                    self.settings[key] = "" if value == t("Auto") else value
+                elif key == "profile":
+                    self.settings["series_s"] = value == "s"
+                    if value == "s":
+                        self.settings["series_x"] = False
+                elif key == "frame_gen":
+                    self.settings["frame_gen"] = int(value) if value.isdigit() else 0
+                    self.settings["no_frame_gen"] = value == "off"
+                elif key == "rt":
+                    self.settings["ray_tracing"] = value == "sw"
+                    self.settings["hardware_rt"] = value == "hw"
+                elif key == "language":
+                    self.settings[key] = names.get(value, "")
+                else:
+                    self.settings[key] = value.strip() if isinstance(value, str) else value
             self.settings = normalise(self.settings)
 
         def save(self):
             self.collect_settings()
             try:
                 save_settings(self.settings)
-                self.saved_var.set("Saved to " + config_path())
+                self.saved_var.set(t("Saved to {path}", path=config_path()))
             except OSError as exc:
-                self.saved_var.set(f"Could not save: {exc}")
+                self.saved_var.set(t("Could not save: {error}", error=exc))
             self.refresh_hint()
+            if self.settings["language"] != self.language_shown:
+                STRINGS.clear()
+                STRINGS.update(load_strings(pick_language(self.settings["language"], system_language())))
+                if self.process is None:
+                    self.build_all("Settings")
+                else:
+                    messagebox.showinfo(t("Language"), t("The new language shows at the next start of the launcher."))
 
         # ---- Mods
         def build_mods(self):
+            px = self.px
             page = self.pages["Mods"]
             page.columnconfigure(0, weight=1)
             page.rowconfigure(0, weight=1)
-            inner = ttk.Frame(page, padding=(28, 22))
+            inner = ttk.Frame(page, padding=(px(28), px(22)))
             inner.grid(row=0, column=0, sticky="nsew")
             inner.columnconfigure(0, weight=1)
             inner.rowconfigure(2, weight=1)
-            ttk.Label(inner, text="Mods", font=("Segoe UI", 20, "bold")).grid(row=0, column=0, sticky="w")
+            ttk.Label(inner, text=t("Mods"), font=("Segoe UI", 20, "bold")).grid(row=0, column=0, sticky="w")
             self.mods_note = tk.StringVar()
             ttk.Label(inner, textvariable=self.mods_note, style="Muted.TLabel").grid(row=1, column=0, sticky="w",
-                                                                                      pady=(2, 10))
+                                                                                      pady=(px(2), px(10)))
             self.tree = ttk.Treeview(inner, columns=("on", "folder", "name", "swaps"), show="headings",
                                      selectmode="browse")
-            for column, title, width in (("on", "Enabled", 80), ("folder", "Folder", 200), ("name", "Name", 300),
-                                         ("swaps", "Swaps", 70)):
+            for column, title, width in (("on", t("Enabled"), 80), ("folder", t("Folder"), 200),
+                                         ("name", t("Name"), 300), ("swaps", t("Swaps"), 70)):
                 self.tree.heading(column, text=title)
-                self.tree.column(column, width=width, anchor="w")
+                self.tree.column(column, width=px(width), anchor="w")
             self.tree.grid(row=2, column=0, sticky="nsew")
             self.tree.bind("<Double-1>", lambda _e: self.toggle_mod())
             row = ttk.Frame(inner)
-            row.grid(row=3, column=0, sticky="w", pady=(12, 0))
-            ttk.Button(row, text="Enable / disable", command=self.toggle_mod).pack(side="left")
-            ttk.Button(row, text="Refresh", command=self.refresh_mods).pack(side="left", padx=8)
-            ttk.Button(row, text="Open the mod manager", command=self.open_mod_manager).pack(side="left")
+            row.grid(row=3, column=0, sticky="w", pady=(px(12), 0))
+            ttk.Button(row, text=t("Enable / disable"), command=self.toggle_mod).pack(side="left")
+            ttk.Button(row, text=t("Refresh"), command=self.refresh_mods).pack(side="left", padx=px(8))
+            ttk.Button(row, text=t("Open the mod manager"), command=self.open_mod_manager).pack(side="left")
             self.mod_paths: dict = {}
 
         def refresh_mods(self):
@@ -976,11 +1572,13 @@ def run_gui() -> int:
             except Exception as exc:  # a broken folder is shown, not raised
                 rows, errors = [], [str(exc)]
             for index, mod in enumerate(rows):
-                self.tree.insert("", "end", iid=str(index), values=("yes" if mod["enabled"] else "no",
+                self.tree.insert("", "end", iid=str(index), values=(t("yes") if mod["enabled"] else t("no"),
                                  mod["folder"], mod["name"], mod["swaps"]))
                 self.mod_paths[str(index)] = (mod["path"], mod["enabled"])
-            note = f"{len(rows)} mod(s) in {mods_dir}"
-            self.mods_note.set(note + (f"; {len(errors)} could not be read: " + errors[0] if errors else ""))
+            note = t("{n} mod(s) in {folder}", n=len(rows), folder=mods_dir)
+            if errors:
+                note += "; " + t("{n} could not be read: {error}", n=len(errors), error=errors[0])
+            self.mods_note.set(note)
 
         def toggle_mod(self):
             selected = self.tree.selection()
@@ -990,7 +1588,7 @@ def run_gui() -> int:
             try:
                 set_mod_enabled(path, not enabled)
             except Exception as exc:
-                messagebox.showerror("Mods", str(exc))
+                messagebox.showerror(t("Mods"), str(exc))
             self.refresh_mods()
 
         def open_mod_manager(self):
@@ -999,45 +1597,46 @@ def run_gui() -> int:
             try:
                 subprocess.Popen(command, cwd=REPO)
             except OSError as exc:
-                messagebox.showerror("Mods", f"Could not open the mod manager: {exc}")
+                messagebox.showerror(t("Mods"), t("Could not open the mod manager: {error}", error=exc))
 
         # ---- Saves
         def build_saves(self):
+            px = self.px
             self.saves = _saves_module()
             page = self.pages["Saves"]
             page.columnconfigure(0, weight=1)
             page.rowconfigure(0, weight=1)
-            inner = ttk.Frame(page, padding=(28, 22))
+            inner = ttk.Frame(page, padding=(px(28), px(22)))
             inner.grid(row=0, column=0, sticky="nsew")
             inner.columnconfigure(0, weight=1)
             inner.rowconfigure(2, weight=1)
-            ttk.Label(inner, text="Saves", font=("Segoe UI", 20, "bold")).grid(row=0, column=0, sticky="w")
+            ttk.Label(inner, text=t("Saves"), font=("Segoe UI", 20, "bold")).grid(row=0, column=0, sticky="w")
             self.saves_note = tk.StringVar()
-            ttk.Label(inner, textvariable=self.saves_note, style="Muted.TLabel", wraplength=800).grid(
-                row=1, column=0, sticky="w", pady=(2, 10))
+            ttk.Label(inner, textvariable=self.saves_note, style="Muted.TLabel", wraplength=px(800)).grid(
+                row=1, column=0, sticky="w", pady=(px(2), px(10)))
             self.stree = ttk.Treeview(inner, columns=("size", "modified", "version"), selectmode="browse")
-            self.stree.heading("#0", text="Container / blob")
-            self.stree.column("#0", width=330)
-            for column, title, width in (("size", "Size", 90), ("modified", "Modified", 160),
-                                         ("version", "Version", 70)):
+            self.stree.heading("#0", text=t("Container / blob"))
+            self.stree.column("#0", width=px(330))
+            for column, title, width in (("size", t("Size"), 90), ("modified", t("Modified"), 160),
+                                         ("version", t("Version"), 70)):
                 self.stree.heading(column, text=title)
-                self.stree.column(column, width=width, anchor="w")
+                self.stree.column(column, width=px(width), anchor="w")
             self.stree.grid(row=2, column=0, sticky="nsew")
             self.stree.bind("<<TreeviewSelect>>", lambda _e: self.describe_selection())
             self.save_info = tk.StringVar()
-            ttk.Label(inner, textvariable=self.save_info, style="Muted.TLabel", wraplength=800).grid(
-                row=3, column=0, sticky="w", pady=(8, 0))
-            rows = ((("Back up all", self.save_backup_all), ("Back up selected", self.save_backup_one),
-                     ("Restore ...", self.save_restore), ("Duplicate ...", self.save_duplicate),
-                     ("Delete", self.save_delete)),
-                    (("Export blob ...", self.save_export), ("Import blob ...", self.save_import),
-                     ("View bytes", self.save_view), ("Backups folder", self.save_open_backups),
-                     ("Refresh", self.refresh_saves)))
+            ttk.Label(inner, textvariable=self.save_info, style="Muted.TLabel", wraplength=px(800)).grid(
+                row=3, column=0, sticky="w", pady=(px(8), 0))
+            rows = (((t("Back up all"), self.save_backup_all), (t("Back up selected"), self.save_backup_one),
+                     (t("Restore ..."), self.save_restore), (t("Duplicate ..."), self.save_duplicate),
+                     (t("Delete"), self.save_delete)),
+                    ((t("Export blob ..."), self.save_export), (t("Import blob ..."), self.save_import),
+                     (t("View bytes"), self.save_view), (t("Backups folder"), self.save_open_backups),
+                     (t("Refresh"), self.refresh_saves)))
             for number, buttons in enumerate(rows):
                 row = ttk.Frame(inner)
-                row.grid(row=4 + number, column=0, sticky="w", pady=(10 if number == 0 else 6, 0))
+                row.grid(row=4 + number, column=0, sticky="w", pady=(px(10) if number == 0 else px(6), 0))
                 for text, command in buttons:
-                    ttk.Button(row, text=text, command=command).pack(side="left", padx=(0, 6))
+                    ttk.Button(row, text=text, command=command).pack(side="left", padx=(0, px(6)))
             self.save_items: dict = {}
 
         def saves_paths(self):
@@ -1061,8 +1660,9 @@ def run_gui() -> int:
                     self.stree.insert(iid, "end", iid=bid, text=blob.name,
                                       values=(self.fmt_size(blob.size), self.fmt_time(blob.modified),
                                               f"v{c.version}"))
-            self.saves_note.set(f"{len(containers)} container(s) in {root}" if containers else
-                                f"No saves found in {root}. They appear after the game has saved once.")
+            self.saves_note.set(t("{n} container(s) in {folder}", n=len(containers), folder=root) if containers
+                                else t("No saves found in {folder}. They appear after the game has saved once.",
+                                       folder=root))
             self.save_info.set("")
 
         @staticmethod
@@ -1070,17 +1670,17 @@ def run_gui() -> int:
             return f"{n / 1024:.1f} KB" if n >= 1024 else f"{n} B"
 
         @staticmethod
-        def fmt_time(t):
-            return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)) if t else ""
+        def fmt_time(stamp):
+            return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(stamp)) if stamp else ""
 
         def selected(self, want_blob=False):
             chosen = self.stree.selection()
             if not chosen:
-                messagebox.showinfo("Saves", "Select a container or a blob first.")
+                messagebox.showinfo(t("Saves"), t("Select a container or a blob first."))
                 return None
             container, blob = self.save_items[chosen[0]]
             if want_blob and blob is None:
-                messagebox.showinfo("Saves", "Select a blob (a row under a container).")
+                messagebox.showinfo(t("Saves"), t("Select a blob (a row under a container)."))
                 return None
             return container, blob
 
@@ -1090,8 +1690,9 @@ def run_gui() -> int:
                 return
             container, blob = self.save_items[chosen[0]]
             if blob is None:
-                self.save_info.set(f"{container.name}: {len(container.blobs)} blob(s), newest version "
-                                   f"v{container.version}, folder {container.folder}")
+                self.save_info.set(t("{name}: {n} blob(s), newest version v{version}, folder {folder}",
+                                     name=container.name, n=len(container.blobs), version=container.version,
+                                     folder=container.folder))
                 return
             try:
                 with open(blob.path, "rb") as f:
@@ -1102,18 +1703,18 @@ def run_gui() -> int:
         def guarded(self, action):
             """Runs a save action unless the game (or anything started here) is running."""
             if self.process is not None or game_running():
-                messagebox.showwarning("Saves", "The game is running. Close it before changing saves.")
+                messagebox.showwarning(t("Saves"), t("The game is running. Close it before changing saves."))
                 return
             try:
                 action()
             except (self.saves.SaveError, OSError) as exc:
-                messagebox.showerror("Saves", str(exc))
+                messagebox.showerror(t("Saves"), str(exc))
             self.refresh_saves()
 
         def save_backup_all(self):
             def go():
                 _d, root, backups = self.saves_paths()
-                messagebox.showinfo("Saves", "Backed up to " + self.saves.backup(root, backups))
+                messagebox.showinfo(t("Saves"), t("Backed up to {path}", path=self.saves.backup(root, backups)))
             self.guarded(go)
 
         def save_backup_one(self):
@@ -1121,24 +1722,26 @@ def run_gui() -> int:
                 got = self.selected()
                 if got:
                     _d, root, backups = self.saves_paths()
-                    messagebox.showinfo("Saves", "Backed up to " + self.saves.backup(root, backups, [got[0]]))
+                    messagebox.showinfo(t("Saves"), t("Backed up to {path}",
+                                                      path=self.saves.backup(root, backups, [got[0]])))
             self.guarded(go)
 
         def save_restore(self):
             def go():
                 _d, root, backups = self.saves_paths()
-                zip_path = filedialog.askopenfilename(title="Restore from a backup",
+                zip_path = filedialog.askopenfilename(title=t("Restore from a backup"),
                                                       initialdir=backups if os.path.isdir(backups) else None,
-                                                      filetypes=[("Save backups", "*.zip")])
+                                                      filetypes=[(t("Save backups"), "*.zip")])
                 if not zip_path:
                     return
                 names = sorted(self.saves.zip_containers(zip_path))
-                if not messagebox.askyesno("Restore", f"Restore {len(names)} container(s) from\n{zip_path}?\n\n"
-                                           "The same containers now in your saves are replaced. The current "
-                                           "saves are backed up first."):
+                if not messagebox.askyesno(t("Restore"), t(
+                        "Restore {n} container(s) from\n{path}?\n\nThe same containers now in your saves are "
+                        "replaced. The current saves are backed up first.", n=len(names), path=zip_path)):
                     return
                 before = self.saves.restore(root, backups, zip_path)
-                messagebox.showinfo("Saves", "Restored." + (f"\nPrevious state: {before}" if before else ""))
+                messagebox.showinfo(t("Saves"), t("Restored.") + ("\n" + t("Previous state: {path}", path=before)
+                                                                  if before else ""))
             self.guarded(go)
 
         def save_duplicate(self):
@@ -1147,7 +1750,7 @@ def run_gui() -> int:
                 if not got:
                     return
                 from tkinter import simpledialog
-                name = simpledialog.askstring("Duplicate", "Name of the copy (letters, digits, _ . -):",
+                name = simpledialog.askstring(t("Duplicate"), t("Name of the copy (letters, digits, _ . -):"),
                                               initialvalue=got[0].name + "_copy")
                 if name:
                     self.saves.duplicate(self.saves_paths()[1], got[0], name.strip())
@@ -1156,10 +1759,11 @@ def run_gui() -> int:
         def save_delete(self):
             def go():
                 got = self.selected()
-                if got and messagebox.askyesno(
-                        "Delete", f"Delete {got[0].name}?\n\nIt is moved to the backups folder "
-                        "(save-backups, deleted), not erased."):
-                    messagebox.showinfo("Saves", "Moved to " + self.saves.delete(got[0], self.saves_paths()[2]))
+                if got and messagebox.askyesno(t("Delete"), t(
+                        "Delete {name}?\n\nIt is moved to the backups folder (save-backups, deleted), not erased.",
+                        name=got[0].name)):
+                    messagebox.showinfo(t("Saves"), t("Moved to {path}",
+                                                      path=self.saves.delete(got[0], self.saves_paths()[2])))
             self.guarded(go)
 
         def save_export(self):
@@ -1177,14 +1781,14 @@ def run_gui() -> int:
                 got = self.selected(want_blob=True)
                 if not got:
                     return
-                source = filedialog.askopenfilename(title="Blob file to import")
-                if source and messagebox.askyesno(
-                        "Import", f"Replace '{got[1].name}' of {got[0].name} with this file?\n\nThe container is "
-                        "backed up first and the change is written as a new version. The header blob is not "
-                        "changed: a size that no longer matches it can make the title reject the save."):
+                source = filedialog.askopenfilename(title=t("Blob file to import"))
+                if source and messagebox.askyesno(t("Import"), t(
+                        "Replace '{blob}' of {name} with this file?\n\nThe container is backed up first and the "
+                        "change is written as a new version. The header blob is not changed: a size that no longer "
+                        "matches it can make the title reject the save.", blob=got[1].name, name=got[0].name)):
                     _d, root, backups = self.saves_paths()
                     number, _saved = self.saves.import_blob(root, backups, got[0], got[1], source)
-                    messagebox.showinfo("Saves", f"Written as v{number}.")
+                    messagebox.showinfo(t("Saves"), t("Written as v{n}.", n=number))
             self.guarded(go)
 
         def save_view(self):
@@ -1195,16 +1799,16 @@ def run_gui() -> int:
                 with open(got[1].path, "rb") as f:
                     data = f.read()
             except OSError as exc:
-                messagebox.showerror("Saves", str(exc))
+                messagebox.showerror(t("Saves"), str(exc))
                 return
             window = tk.Toplevel(self.root)
-            window.title(f"{got[0].name} / {got[1].name} (read only)")
+            window.title(t("{name} / {blob} (read only)", name=got[0].name, blob=got[1].name))
             window.configure(bg=BG)
-            window.geometry("820x560")
-            ttk.Label(window, text=self.saves.explain(self.saves.describe(data)), wraplength=780).pack(
-                anchor="w", padx=12, pady=8)
+            window.geometry(f"{self.px(820)}x{self.px(560)}")
+            ttk.Label(window, text=self.saves.explain(self.saves.describe(data)), wraplength=self.px(780)).pack(
+                anchor="w", padx=self.px(12), pady=self.px(8))
             box = tk.Text(window, bg=NAV, fg=TEXT, relief="flat", font=("Consolas" if WINDOWS else "monospace", 9))
-            box.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+            box.pack(fill="both", expand=True, padx=self.px(12), pady=(0, self.px(12)))
             box.insert("end", self.saves.hexdump(data) + "\n\nStrings:\n" + "\n".join(self.saves.strings(data)))
             box.configure(state="disabled")
 
@@ -1213,47 +1817,53 @@ def run_gui() -> int:
 
         # ---- Tools
         def build_tools(self):
+            px = self.px
             page = self.pages["Tools"]
-            inner = ttk.Frame(page, padding=(28, 22))
+            inner = ttk.Frame(page, padding=(px(28), px(22)))
             inner.grid(row=0, column=0, sticky="nsew")
-            ttk.Label(inner, text="Tools", font=("Segoe UI", 20, "bold")).grid(row=0, column=0, columnspan=2,
-                                                                                sticky="w", pady=(0, 10))
-            items = (("Update Leonida", "git pull, then a rebuild if the runtime changed.", self.update),
-                     ("Fetch NVIDIA DLSS files", "Downloads about 70 MB from NVIDIA's GitHub, once.",
+            ttk.Label(inner, text=t("Tools"), font=("Segoe UI", 20, "bold")).grid(row=0, column=0, columnspan=2,
+                                                                                   sticky="w", pady=(0, px(10)))
+            items = ((t("Update Leonida"), t("git pull, then a rebuild if the runtime changed."), self.update),
+                     (t("Fetch NVIDIA DLSS files"), t("Downloads about 70 MB from NVIDIA's GitHub, once."),
                       self.fetch_dlss),
-                     ("Rebuild the runtime", "d3d12\\scripts\\build-nvidia.ps1 (a few minutes).", self.rebuild),
-                     ("Open the logs folder", logs_dir(), lambda: self.open(logs_dir())),
-                     ("Open the screenshots folder", "The F4 menu's screenshots, else the F9 captures.",
+                     (t("Rebuild the runtime"), t("d3d12\\scripts\\build-nvidia.ps1 (a few minutes)."), self.rebuild),
+                     (t("Run in diagnostic mode"), t("PLAY with a log file and crash tracing, then the logs folder."),
+                      self.play_diagnostic),
+                     (t("Copy my info"), t("Your card, driver, Leonida version and options, to paste in a report."),
+                      self.copy_info),
+                     (t("Open the logs folder"), t("The files -Log and the diagnostic mode write."),
+                      lambda: self.open(logs_dir())),
+                     (t("Open the screenshots folder"), t("The F4 menu's screenshots, else the F9 captures."),
                       self.open_screenshots))
             for row, (title, note, command) in enumerate(items, start=1):
-                ttk.Button(inner, text=title, command=command, width=28).grid(row=row, column=0, sticky="w",
-                                                                              pady=6)
-                ttk.Label(inner, text=note, style="Muted.TLabel").grid(row=row, column=1, sticky="w", padx=14)
+                ttk.Button(inner, text=title, command=command, width=30).grid(row=row, column=0, sticky="w",
+                                                                              pady=px(6))
+                ttk.Label(inner, text=note, style="Muted.TLabel").grid(row=row, column=1, sticky="w", padx=px(14))
 
         def fetch_dlss(self):
-            if not messagebox.askokcancel("Fetch NVIDIA DLSS files",
-                                          "This downloads about 70 MB from NVIDIA's GitHub "
-                                          "(DLSS and Streamline, under NVIDIA's own licences).\n\nContinue?"):
+            if not messagebox.askokcancel(t("Fetch NVIDIA DLSS files"), t(
+                    "This downloads about 70 MB from NVIDIA's GitHub (DLSS and Streamline, under NVIDIA's own "
+                    "licences).\n\nContinue?")):
                 return
-            self.run_tool("get_dlss", "the DLSS download")
+            self.run_tool("get_dlss", t("the DLSS download"), "Fetching the DLSS files")
 
         def rebuild(self):
-            self.run_tool("build", "the runtime build")
+            self.run_tool("build", t("the runtime build"), "Rebuilding the runtime")
 
-        def run_tool(self, name, what):
+        def run_tool(self, name, what, state):
             try:
                 command = tool_command(name)
             except ValueError as exc:
-                messagebox.showinfo("Tools", str(exc))
+                messagebox.showinfo(t("Tools"), str(exc))
                 return
             self.show("Play")
-            self.run(command, what, what.capitalize())
+            self.run(command, "tool", what, state)
 
         def open(self, path):
             try:
                 open_folder(path)
             except OSError as exc:
-                messagebox.showerror("Leonida", f"Could not open {path}: {exc}")
+                messagebox.showerror("Leonida", t("Could not open {path}: {error}", path=path, error=exc))
 
         def open_screenshots(self):
             shots = [d for d in screenshot_dirs() if os.path.isdir(d)]
@@ -1261,14 +1871,31 @@ def run_gui() -> int:
 
         # ---- About
         def build_about(self):
+            px = self.px
             page = self.pages["About"]
-            inner = ttk.Frame(page, padding=(28, 22))
+            inner = ttk.Frame(page, padding=(px(28), px(22)))
             inner.grid(row=0, column=0, sticky="nsew")
-            ttk.Label(inner, text="About", font=("Segoe UI", 20, "bold")).pack(anchor="w")
-            ttk.Label(inner, text=ABOUT, wraplength=760, justify="left").pack(anchor="w", pady=(14, 0))
+            ttk.Label(inner, text=t("About"), font=("Segoe UI", 20, "bold")).pack(anchor="w")
+            ttk.Label(inner, text=t(ABOUT), wraplength=px(760), justify="left").pack(anchor="w", pady=(px(14), 0))
+            ttk.Label(inner, text=CREDITS, wraplength=px(760), justify="left",
+                      style="Muted.TLabel").pack(anchor="w", pady=(px(14), 0))
 
+    enable_dpi_awareness()
+    settings = load_settings()
+    STRINGS.clear()
+    STRINGS.update(load_strings(pick_language(settings["language"], system_language())))
     root = tk.Tk()
-    Launcher(root)
+    try:
+        Launcher(root, settings)
+    except Exception:
+        # The window could not be built: say why in a dialog too, since Launcher.bat's console may be hidden.
+        text = traceback.format_exc()
+        print(text, file=sys.stderr)
+        try:
+            messagebox.showerror("Leonida Launcher", "The launcher could not open its window:\n\n" + text[-1500:])
+        except tk.TclError:
+            pass
+        return 1
     root.mainloop()
     return 0
 
