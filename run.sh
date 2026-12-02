@@ -5,6 +5,27 @@ case "$mode" in
   shaders|warm|play) ;;
   *) echo "usage: run.sh shaders|warm|play [VAR=value...]"; exit 1;;
 esac
+if [ ! -d "${GAME:-}" ] && [ ! -f "$root/run.conf" ] && [ -t 0 ]; then
+  # First run: ask where the game dump is and keep the answer in run.conf.
+  echo "No run.conf yet. Where is your game folder (the one with game_scarlett_master.exe)?"
+  while read -r -e -p "Game folder: " answer; do
+    answer=${answer/#\~/$HOME}
+    answer=${answer%/}
+    if [ -f "$answer/game_scarlett_master.exe" ]; then
+      GAME=$(cd "$answer" && pwd)
+      # Based on run.conf.default: its settings come commented out, so nothing
+      # changes until a line is uncommented.
+      {
+        echo "GAME=$GAME"
+        echo
+        sed -E 's/^([A-Za-z0-9_]+=)/#\1/' "$root/run.conf.default" 2>/dev/null
+      } > "$root/run.conf"
+      echo "Saved to $root/run.conf"
+      break
+    fi
+    echo "No game_scarlett_master.exe in '$answer'. Try again (Ctrl+C to quit)."
+  done || exit 1
+fi
 if [ ! -d "${GAME:-}" ]; then echo "no game: write GAME=/path/to/your/dump in $root/run.conf"; exit 1; fi
 if [ -z "${EXE:-}" ]; then
   if [ -f "$root/target/x86_64-pc-windows-msvc/release/victory.exe" ]; then
@@ -25,13 +46,19 @@ for k in $(env | grep -o '^VICTORY_[A-Z0-9_]*'); do unset "$k"; done
 export VICTORY_BVH_BUILDER=1 VICTORY_BVH_IN_PLACE=1
 mkdir -p "$state/cache" "$state/data" "$state/run" "$state/mesa-cache" "$state/vkd3d-cache"
 export WINEDLLOVERRIDES='mmdevapi=b;d3d12,d3d12core,dxgi=n;d3dcompiler_47=n,b;winemenubuilder.exe=d'
+# Word of a pad plugged in during play comes from udev by a socket, which does
+# not reach the network namespace below: SDL is to watch /dev/input instead.
+export SDL_JOYSTICK_DISABLE_UDEV=1
 export VICTORY_GAME_DIR=$(win "$GAME") VICTORY_CACHE_DIR=$(win "$state/cache") VICTORY_DATA_DIR=$(win "$state/data")
 dxc=${VICTORY_WIN_DLLS:-$root/deps}/dxc
 export VICTORY_DXC=$(win "$dxc") VICTORY_DXIL=$(win "$dxc/dxil.dll")
 if [ -f "$root/deps/fsr4/amd_fidelityfx_upscaler_dx12.dll" ]; then
   export VICTORY_FIDELITYFX_DIR=$(win "$root/deps/fsr4") FSR4_UPGRADE=1
 fi
-export DISABLE_LSFGVK=1
+# Quiet: Wine, vkd3d-proton and DXVK log lines are off unless VERBOSE=1.
+if [ "${VERBOSE:-0}" != 1 ]; then
+  export WINEDEBUG=-all VKD3D_DEBUG=none VKD3D_SHADER_DEBUG=none DXVK_LOG_LEVEL=none
+fi
 unset MLFG_UPGRADE FSR_FG_WATERMARK || true
 export RADV_PERFTEST="${RADV_PERFTEST:+$RADV_PERFTEST,}nosam"
 if [ "${MUTE:-0}" = 1 ]; then source "$root/tools/mute.sh"; mute; fi
@@ -42,7 +69,19 @@ if [ -f "$root/run.conf" ]; then
   source "$root/run.conf"
   set +a
 fi
+export VICTORY_MENU_FILE=$(win "$root/local/menu.conf") VICTORY_MENU_DEFS=$(win "$root/run.conf.default")
+if [ -f "$root/local/menu.conf" ]; then
+  # The in-game menu's settings (VICTORY_MENU=1, F1): plain NAME=value lines only.
+  while IFS= read -r line; do
+    [[ $line =~ ^[A-Za-z0-9_]+=[A-Za-z0-9._-]+$ ]] && export "$line"
+  done < "$root/local/menu.conf"
+fi
 for kv in "$@"; do case "$kv" in *=*) export "$kv";; esac; done
+# lsfg-vk (Lossless Scaling frame generation, a Vulkan layer) only when asked for, by naming the profile
+# (lsfg-vk 2.x: LSFGVK_PROFILE=<profile name>) or the entry (lsfg-vk 1.0: LSFG_PROCESS=<exe name>) in the
+# environment, run.conf or as an argument. victory.exe keeps it off in its pipeline workers (run.rs).
+if [ -n "${LSFGVK_PROFILE:-}" ]; then unset DISABLE_LSFGVK; else export DISABLE_LSFGVK=1; fi
+if [ -n "${LSFG_PROCESS:-}" ]; then unset DISABLE_LSFG; else export DISABLE_LSFG=1; fi
 if [ "${VICTORY_NATIVE_COMPUTE:-}" = 1 ] && [ -z "${VICTORY_NATIVE_COMPUTE_ONLY:-}" ]; then
   export VICTORY_NATIVE_COMPUTE_ONLY=$(win "$root/config/native-compute.txt")
 fi
@@ -75,5 +114,30 @@ case "$mode" in
   warm) args=(warm --used);;
   play) args=(run "$(win "$GAME/game_scarlett_master.exe")" --execute --console "${CONSOLE:-series-x}");;
 esac
-exec systemd-run --user --scope --collect -q --unit "um-$mode-$$" -p "MemoryMax=${cap}M" -p MemorySwapMax=2G -- \
+rm -f "$root/local/restart"
+systemd-run --user --scope --collect -q --unit "um-$mode-$$" -p "MemoryMax=${cap}M" -p MemorySwapMax=2G -- \
   unshare -rnm --propagation private "$root/tools/play-wine.sh" "$exe" "${args[@]}"
+code=$?
+if [ -f "$root/local/restart" ]; then
+  # The in-game menu asked for a restart with the settings it saved.
+  rm -f "$root/local/restart"
+  echo "Restarting with the menu's settings..."
+  # Let the old session give its memory back first: the RAM cap of the next
+  # one is taken from what is available now. Wait for its unit to end, then
+  # until available memory has stopped growing (at most 60 s).
+  for _ in $(seq 30); do
+    systemctl --user is-active -q "um-$mode-$$.scope" || break
+    sleep 1
+  done
+  sync
+  prev=0
+  for _ in $(seq 60); do
+    now=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
+    (( prev > 0 && now - prev < 100 )) && break
+    prev=$now
+    sleep 1
+  done
+  sleep 3
+  exec "$0" "$mode" "$@"
+fi
+exit $code
