@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T14:49:09Z",
+  "generated_at": "2026-12-02T14:52:39Z",
   "counts": {
     "total_open_scanned": 956,
     "gate_passing_candidates": 519,
     "needing_tests": 155,
     "ready_to_merge": 83,
     "llm_cached": 155,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -113,6 +113,38 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2349,
+      "title": "Recompiler: keep multi-wave 1-D wave32 compute shaders with wave/quad ops whole",
+      "url": "https://github.com/xcl-dev/xcl/pull/2349",
+      "author": "saintwolf",
+      "base": "main",
+      "head_sha": "790f252f225525578f3c2a5c274ca774491fd26c",
+      "updated_at": "2026-12-02T14:50:51Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the split.rs unit tests, especially multi_wave_1d_wave_ops_decline_split and dispatch_chain_native_wave32_group_shapes_match_whole. Confirm wave-free [128,1,1] shaders still split and validate, while those with live ",
+      "red_flags": [
+        "Guard returns None for any live dx.op.wave*/dx.op.quad* call in multi-wave 1-D shaders, which may cut splitting coverage and chunking for re",
+        "The waveGetLaneIndex exemption depends on the unconsumed check, so a consumed lane index is treated as a blocking wave op; this should be co",
+        "Test wave-op inclusion now depends on include_wave_op, so the [128,1,1] case no longer exercises wave ops across cuts; only the 2-D and sing"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1944,
       "title": "D3D12.X: forward RSSetShadingRate to ID3D12GraphicsCommandList5",
       "url": "https://github.com/xcl-dev/xcl/pull/1944",
@@ -213,36 +245,6 @@
         "Stacked on unmerged #1316 with rebased commits; the diff against main is over 800 lines and hard to review in isolation",
         "Compact table size limit (8192 words) is justified by one driver's observed E_OUTOFMEMORY, so it may not generalize across GPUs",
         "Description is truncated mid-sentence and the diff is cut off, so the full translate_as and backend changes could not be reviewed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2349,
-      "title": "Recompiler: keep multi-wave 1-D wave32 compute shaders with wave/quad ops whole",
-      "url": "https://github.com/xcl-dev/xcl/pull/2349",
-      "author": "saintwolf",
-      "base": "main",
-      "head_sha": "790f252f225525578f3c2a5c274ca774491fd26c",
-      "updated_at": "2026-12-02T14:24:52Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the split.rs unit tests, especially multi_wave_1d_wave_ops_decline_split and dispatch_chain_native_wave32_group_shapes_match_whole. Confirm wave-free [128,1,1] shaders still split and validate, while those with live ",
-      "red_flags": [
-        "Guard returns None for any live dx.op.wave*/dx.op.quad* call in multi-wave 1-D shaders, which may cut splitting coverage and chunking for re",
-        "The waveGetLaneIndex exemption depends on the unconsumed check, so a consumed lane index is treated as a blocking wave op; this should be co",
-        "Test wave-op inclusion now depends on include_wave_op, so the [128,1,1] case no longer exercises wave ops across cuts; only the 2-D and sing"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
