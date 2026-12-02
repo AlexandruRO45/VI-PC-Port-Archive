@@ -340,7 +340,8 @@ pub fn run(
             if fsr.is_none() {
                 victory_loader::resolution::apply_asked(image.base(), size)
             } else {
-                victory_loader::resolution::apply_ui_plane(image.base(), size, (3840, 2160))
+                let [width, height] = fsr_4k::requested_output()?;
+                victory_loader::resolution::apply_ui_plane(image.base(), size, (width, height))
             }
         };
     }

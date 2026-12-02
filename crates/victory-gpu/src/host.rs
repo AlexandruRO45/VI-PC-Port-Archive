@@ -7782,13 +7782,18 @@ impl Host {
             copy.reset();
             copy.keep(texture);
             let list = &copy.list;
+            let display = [width, height];
+            let proxy_ui = planes.is_some_and(|(over, ..)| {
+                crate::framegen::proxy_ui_fits(over, display, desc.Format)
+            });
+            let hudless_scene = (planes.is_some() && !proxy_ui).then_some((texture, state));
             let generated = p.framegen.as_mut().is_some_and(|fg| {
-                fg.prepare(&p.swap_chain, &self.device, copy, [width, height], frame)
+                fg.prepare(&p.swap_chain, &self.device, copy, display, frame, hudless_scene)
             });
             // The proxy composes the interface over real and generated frames
             // alike, so it is not interpolated with the scene.
             let ui = planes
-                .filter(|_| generated)
+                .filter(|_| generated && proxy_ui)
                 .and_then(|(over, over_state, ..)| {
                     copy.keep(over);
                     p.framegen.as_mut()?.ui_plane(
@@ -7796,8 +7801,7 @@ impl Host {
                         copy,
                         over,
                         over_state,
-                        [width, height],
-                        desc.Format,
+                        display,
                     )
                 });
             if let Some(fg) = &mut p.framegen {

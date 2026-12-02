@@ -484,6 +484,8 @@ pub(crate) struct Presentation {
     ui_registered: bool,
     ui_texture: Option<ID3D12Resource>,
     retry_after: Option<Instant>,
+    hudless: [Option<ID3D12Resource>; 3],
+    hudless_failed: bool,
 }
 
 impl Presentation {
@@ -564,6 +566,8 @@ impl Presentation {
                 ui_registered: false,
                 ui_texture: None,
                 retry_after: None,
+                hudless: Default::default(),
+                hudless_failed: false,
             },
         ))
     }
@@ -607,7 +611,7 @@ impl Presentation {
             return;
         }
         if let Some(g) = &self.generator {
-            let code = g.context.configure(&mut self.config(chain, false, [0; 2]));
+            let code = g.context.configure(&mut self.config(chain, false, [0; 2], None));
             if code != OK {
                 PROXY_FAILED.store(true, Ordering::Release);
                 tracing::warn!(
@@ -628,7 +632,13 @@ impl Presentation {
         ARMED.store(false, Ordering::Relaxed);
     }
 
-    fn config(&self, chain: &IDXGISwapChain3, armed: bool, display: [u32; 2]) -> Configure {
+    fn config(
+        &self,
+        chain: &IDXGISwapChain3,
+        armed: bool,
+        display: [u32; 2],
+        hudless: Option<&ID3D12Resource>,
+    ) -> Configure {
         let generator = self.generator.as_deref().filter(|_| armed);
         Configure {
             header: header(CONFIGURE),
@@ -640,16 +650,97 @@ impl Presentation {
                 .map_or(null_mut(), |g| std::ptr::from_ref(g).cast_mut().cast()),
             enabled: armed,
             allow_async: false,
-            hudless: Resource {
-                resource: null_mut(),
-                description: [0; 8],
-                state: 0,
+            hudless: match hudless {
+                Some(texture) => Resource {
+                    resource: texture.as_raw(),
+                    description: [TEXTURE_2D, RGBA8_UNORM, display[0], display[1], 1, 1, 0, 0],
+                    state: FFX_COMPUTE_READ,
+                },
+                None => Resource {
+                    resource: null_mut(),
+                    description: [0; 8],
+                    state: 0,
+                },
             },
             flags: 0,
             only_generated: false,
             rect: [0, 0, display[0] as i32, display[1] as i32],
             id: self.next_id,
         }
+    }
+
+    // Adapted from JAXE's HUD-less capture. Preserve the scene before the
+    // compositor draws UI so FidelityFX can recover it from the final frame.
+    fn capture_hudless(
+        &mut self,
+        device: &ID3D12Device,
+        list: &HostList,
+        source: &ID3D12Resource,
+        state: D3D12_RESOURCE_STATES,
+        display: [u32; 2],
+    ) -> Option<ID3D12Resource> {
+        use windows::Win32::Graphics::Direct3D12::*;
+        // SAFETY: source belongs to the current present.
+        let desc = unsafe { source.GetDesc() };
+        if !matches!(
+            desc.Format,
+            DXGI_FORMAT_R8G8B8A8_TYPELESS
+                | DXGI_FORMAT_R8G8B8A8_UNORM
+                | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+        ) || desc.Width != u64::from(display[0])
+            || desc.Height != display[1]
+            || desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
+            || desc.DepthOrArraySize != 1
+            || desc.MipLevels != 1
+            || desc.SampleDesc.Count != 1
+        {
+            return None;
+        }
+        let slot = (self.next_id % self.hudless.len() as u64) as usize;
+        let target = &mut self.hudless[slot];
+        if target.is_none() {
+            let own = D3D12_RESOURCE_DESC {
+                Alignment: 0,
+                Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                Flags: D3D12_RESOURCE_FLAG_NONE,
+                ..desc
+            };
+            // SAFETY: a committed texture matching the scene's copy layout.
+            let made = unsafe {
+                device.CreateCommittedResource(
+                    &D3D12_HEAP_PROPERTIES {
+                        Type: D3D12_HEAP_TYPE_DEFAULT,
+                        ..Default::default()
+                    },
+                    D3D12_HEAP_FLAG_NONE,
+                    &own,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                    None,
+                    target,
+                )
+            };
+            if let Err(error) = made {
+                self.hudless_failed = true;
+                tracing::warn!(%error, "FidelityFX frame generation: HUD-less texture allocation failed");
+                return None;
+            }
+        }
+        let target = target.as_ref()?;
+        list.keep(target);
+        let read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        let mut before = vec![crate::host::transition(target, read, D3D12_RESOURCE_STATE_COPY_DEST)];
+        let mut after = vec![crate::host::transition(target, D3D12_RESOURCE_STATE_COPY_DEST, read)];
+        if state != D3D12_RESOURCE_STATE_COPY_SOURCE {
+            before.push(crate::host::transition(source, state, D3D12_RESOURCE_STATE_COPY_SOURCE));
+            after.push(crate::host::transition(source, D3D12_RESOURCE_STATE_COPY_SOURCE, state));
+        }
+        // SAFETY: both textures are live through the open command list.
+        unsafe {
+            list.list.ResourceBarrier(&before);
+            list.list.CopyResource(target, source);
+            list.list.ResourceBarrier(&after);
+        }
+        Some(target.clone())
     }
 
     /// Before presenting `frame` at `display` size: the generator gets the
@@ -662,6 +753,7 @@ impl Presentation {
         list: &HostList,
         display: [u32; 2],
         frame: u64,
+        scene: Option<(&ID3D12Resource, D3D12_RESOURCE_STATES)>,
     ) -> bool {
         let Some(input) = take_inputs().filter(|i| {
             i.frame
@@ -687,16 +779,22 @@ impl Presentation {
                 return false;
             }
         }
-        let Some(g) = &self.generator else {
-            return false;
-        };
-        if g.error.load(Ordering::Acquire) != OK {
+        if self.generator.as_ref().is_some_and(|g| g.error.load(Ordering::Acquire) != OK) {
             if self.retry_after.is_none() {
                 self.failed(chain);
             }
             // Only a new generator (a changed key or a new presenter) may arm again.
             return false;
         }
+        if self.generator.is_none() {
+            return false;
+        }
+        let hudless = scene
+            .filter(|_| !self.hudless_failed)
+            .and_then(|(texture, state)| self.capture_hudless(device, list, texture, state, display));
+        let Some(g) = &self.generator else {
+            return false;
+        };
         let reset = input.frame.reset || !self.armed || self.last_frame + 1 != frame;
         let mut barriers = Vec::new();
         let depth = read(list, &input.depth, input.frame.depth_desc, &mut barriers);
@@ -705,7 +803,20 @@ impl Presentation {
             // SAFETY: an open list and textures the inputs hold.
             unsafe { list.list.ResourceBarrier(&barriers) };
         }
-        let code = g.context.configure(&mut self.config(chain, true, display));
+        let mut code = g.context.configure(&mut self.config(chain, true, display, hudless.as_ref()));
+        if hudless.is_some() {
+            if code == OK {
+                static LOGGED: std::sync::Once = std::sync::Once::new();
+                let screen = display;
+                LOGGED.call_once(|| tracing::info!(
+                    ?screen, "FidelityFX frame generation: using the scene before UI composition"
+                ));
+            } else {
+                self.hudless_failed = true;
+                tracing::warn!(code, "FidelityFX frame generation: SDK rejected HUD-less input");
+                code = g.context.configure(&mut self.config(chain, true, display, None));
+            }
+        }
         if code != OK {
             tracing::warn!(code, "FidelityFX frame generation: configure failed");
             g.fail(code);
@@ -751,6 +862,7 @@ impl Presentation {
                 frame,
                 ?render,
                 ?screen,
+                hudless = hudless.is_some() && !self.hudless_failed,
                 "FidelityFX frame generation: first upscaled frame's depth and motion given to it"
             );
         }
@@ -778,6 +890,7 @@ impl Presentation {
             crate::host::settle_for_present();
         }
         self.generator = None;
+        self.hudless = Default::default();
         self.key = Some(key);
         self.retry_after = None;
         self.next_id = 0;
@@ -981,6 +1094,27 @@ impl UiPlane {
     }
 }
 
+pub(crate) fn proxy_ui_fits(
+    plane: &ID3D12Resource,
+    display: [u32; 2],
+    scene: DXGI_FORMAT,
+) -> bool {
+    let rgba8 = |format| {
+        matches!(
+            format,
+            DXGI_FORMAT_R8G8B8A8_TYPELESS
+                | DXGI_FORMAT_R8G8B8A8_UNORM
+                | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+        )
+    };
+    // SAFETY: a live resource.
+    let desc = unsafe { plane.GetDesc() };
+    desc.Width == u64::from(display[0])
+        && desc.Height == display[1]
+        && rgba8(desc.Format)
+        && rgba8(scene)
+}
+
 impl Presentation {
     /// `plane` (in host state `state`), copied in `list` to a texture the
     /// proxy composes over the coming frames; `None` for what it cannot
@@ -992,32 +1126,11 @@ impl Presentation {
         plane: &ID3D12Resource,
         state: D3D12_RESOURCE_STATES,
         display: [u32; 2],
-        scene: DXGI_FORMAT,
     ) -> Option<UiPlane> {
         use windows::Win32::Graphics::Direct3D12::*;
         use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
-        let rgba8 = |f: DXGI_FORMAT| {
-            matches!(
-                f,
-                DXGI_FORMAT_R8G8B8A8_TYPELESS
-                    | DXGI_FORMAT_R8G8B8A8_UNORM
-                    | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
-            )
-        };
         // SAFETY: a live resource.
         let desc = unsafe { plane.GetDesc() };
-        let fits =
-            [desc.Width as u32, desc.Height] == display && rgba8(desc.Format) && rgba8(scene);
-        if !fits {
-            static ONCE: std::sync::Once = std::sync::Once::new();
-            let screen = display;
-            ONCE.call_once(|| {
-                tracing::warn!(plane = ?[desc.Width as u32, desc.Height], plane_format = desc.Format.0,
-                    ?screen, scene = scene.0,
-                    "FidelityFX frame generation: the interface plane is interpolated with the scene");
-            });
-            return None;
-        }
         let fresh = self.ui_texture.as_ref().is_none_or(|t| {
             // SAFETY: a live resource.
             let have = unsafe { t.GetDesc() };
