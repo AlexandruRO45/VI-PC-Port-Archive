@@ -206,5 +206,5 @@
   "Ultra performance": "Ultra-Leistung",
   "Series X: pick one for DLSS": "Series X: für DLSS einen wählen",
   "Auto: Series S uses DLSS by itself, Series X uses the game's own upscaler. A mode makes DLSS draw the picture from that share of the lines, on Series X too (-Dlss).": "Auto: Series S nutzt DLSS von selbst, Series X den Upscaler des Spiels. Ein Modus lässt DLSS das Bild aus diesem Anteil der Zeilen zeichnen, auch auf Series X (-Dlss).",
-  "Off with ray tracing for now.": "Mit Raytracing vorerst aus."
+  "Off with ray tracing on Series X under 12 GB of video memory.": "Mit Raytracing auf Series X unter 12 GB Videospeicher aus."
 }

@@ -492,5 +492,28 @@ class LauncherBatTests(unittest.TestCase):
         self.assertNotIn("call :", run[0])
 
 
+class VideoMemoryTests(unittest.TestCase):
+    GIB = 1024 ** 3
+
+    def test_the_largest_adapter_in_mib(self):
+        # A QWORD as an int, another as 8 little-endian bytes (REG_BINARY): the largest wins.
+        values = lambda: [8 * self.GIB, (16 * self.GIB).to_bytes(8, "little"), 512 * 1024 * 1024]
+        self.assertEqual(launcher.video_memory_mb(values, windows=True), 16 * 1024)
+
+    def test_unknown_gives_zero(self):
+        self.assertEqual(launcher.video_memory_mb(lambda: [], windows=True), 0)
+        self.assertEqual(launcher.video_memory_mb(lambda: [b"\x01\x02", None, "x"], windows=True), 0)
+
+        def broken():
+            raise OSError("no such key")
+        self.assertEqual(launcher.video_memory_mb(broken, windows=True), 0)
+        self.assertEqual(launcher.video_memory_mb(windows=False), 0)
+
+    def test_the_threshold_is_twelve_gib(self):
+        self.assertEqual(launcher.FG_RT_SERIES_X_MIN_MB, 12 * 1024)
+        text = (ROOT / "tools" / "leonida_launcher.py").read_text(encoding="utf-8")
+        self.assertIn("HardwareInformation.qwMemorySize", text)
+
+
 if __name__ == "__main__":
     unittest.main()
