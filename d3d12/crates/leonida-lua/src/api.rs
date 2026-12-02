@@ -888,21 +888,42 @@ fn memory_table(lua: &Lua, shared: &Rc_<Shared>, platform: &Rc<dyn Platform>) ->
                 Ok(p) => p,
                 Err(why) => return fail(format!("bad pattern: {why}")),
             };
-            let get = |k: &str| -> Result<Option<i64>> {
-                opts.as_ref().map_or(Ok(None), |o| o.get::<Option<i64>>(k))
+            let get = |k: &str| -> std::result::Result<Option<i64>, String> {
+                match opts.as_ref() {
+                    None => Ok(None),
+                    Some(o) => o
+                        .get::<Option<i64>>(k)
+                        .map_err(|_| format!("`{k}` is not a whole number")),
+                }
+            };
+            // An option's number, or its default: a negative one is refused.
+            let bytes = |k: &str, default: usize| -> std::result::Result<usize, String> {
+                match get(k)? {
+                    None => Ok(default),
+                    Some(v) => usize::try_from(v).map_err(|_| format!("`{k}` is negative")),
+                }
             };
             let Some((base, size)) = p.image() else {
                 return fail("the title's image is not known".to_owned());
             };
-            let start = get("start")?.map_or(base, |v| usize::try_from(v).unwrap_or(base));
-            let len = get("size")?.map_or(size.saturating_sub(start.saturating_sub(base)), |v| {
-                usize::try_from(v).unwrap_or(0)
-            });
-            let max = get("max")?
-                .map_or(100, |v| usize::try_from(v).unwrap_or(0))
-                .min(memory::MAX_MATCHES);
+            let (start, len, max) = match (|| {
+                let start = bytes("start", base)?;
+                // Without a size, the range reaches the end of the image.
+                let len = bytes("size", base.saturating_add(size).saturating_sub(start))?;
+                let max = bytes("max", 100)?.min(memory::MAX_MATCHES);
+                Ok::<_, String>((start, len, max))
+            })() {
+                Ok(v) => v,
+                Err(why) => return fail(why),
+            };
             if start < memory::LOWEST || start.saturating_add(len) > memory::HIGHEST {
                 return fail("the range is not in the title's memory".to_owned());
+            }
+            // A scan reads its range once: it may not cover the whole address
+            // space, or the mods' thread would be busy for hours.
+            let cap = memory::MAX_SCAN.max(size);
+            if len > cap {
+                return fail(format!("a scan covers at most {cap} bytes"));
             }
             let began = Instant::now();
             let found = memory::scan(&|at, out| p.read(at, out), start, len, &pattern, max);
