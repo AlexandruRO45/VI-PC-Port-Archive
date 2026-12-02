@@ -413,6 +413,20 @@ class Mutation(unittest.TestCase):
         status = subprocess.run(["git", "status", "--porcelain"], cwd=tree, capture_output=True, text=True).stdout
         self.assertEqual(status, "")
 
+    def test_hunks_past_mutate_max_are_listed_as_not_tried(self):
+        base = "".join(f"def f{n}():\n    return 1\n" + "# padding\n" * 4 for n in range(1, 5))
+        test = Python.TEST.replace("bar.two(), 2", "bar.f1(), 2")
+        repo = Repo(self)
+        repo.commit("base", {"tools/bar.py": base})
+        repo.git("switch", "-q", "-c", "pr")
+        repo.commit("fix", {"tools/bar.py": base.replace("return 1", "return 2"), "tests/test_bar.py": test})
+        code, r, _ = repo.run("--no-cargo", "--mutate", "--mutate-max", "2")
+        self.assertEqual((code, r["verdict"]), (0, "red then green"), r)
+        self.assertEqual([(m["line"], m["result"]) for m in r["mutations"]], [(2, "caught"), (8, "not caught")])
+        self.assertEqual(r["mutations_skipped"], [{"file": "tools/bar.py", "line": 14},
+                                                  {"file": "tools/bar.py", "line": 20}])
+        self.assertIn("not tried, past --mutate-max: tools/bar.py:14, tools/bar.py:20", rg.report(r))
+
     def test_a_test_only_pull_request_has_nothing_to_undo(self):
         repo = Repo(self)
         repo.commit("base", {"tools/bar.py": "def two():\n    return 2\n"})

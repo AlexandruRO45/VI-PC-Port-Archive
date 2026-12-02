@@ -551,6 +551,9 @@ def report(r: dict) -> str:
             out.append(f"mutations ({len(r['mutations'])} hunks undone one at a time): "
                        + ", ".join(f"{n} {k}" for k, n in sorted(counts.items())))
             out += [f"  {m['file']}:{m['line']}: {m['result']}" for m in r["mutations"]]
+        if r.get("mutations_skipped"):
+            out.append("not tried, past --mutate-max: "
+                       + ", ".join(f"{m['file']}:{m['line']}" for m in r["mutations_skipped"]))
         if r.get("added_not_mutated"):
             out.append("not mutated, added by the pull request: " + ", ".join(r["added_not_mutated"]))
     out.append(f"verdict: {r['verdict']}")
@@ -644,7 +647,7 @@ def check(repo: Path, work: Path, a, base: str, base_commit: str, head: str, mer
         green = side(tree, crates, py_files, a.cargo, target)
     rows = compare(red, green)
     # With --mutate, `mutations` is a list (empty when no hunk was undone, and `mutations_not_run` says why).
-    mutations, not_run, added = None, None, None
+    mutations, not_run, skipped, added = None, None, None, None
     if a.mutate:
         hunks, added, mutations = code_hunks(repo, merge_base, head), code_files(repo, merge_base, head, "A"), []
         if green is None:
@@ -658,12 +661,13 @@ def check(repo: Path, work: Path, a, base: str, base_commit: str, head: str, mer
             print("red_green: mutations...", file=sys.stderr)
             mutations = mutate(tree, green_commit, hunks[:a.mutate_max], rows["red_to_green"], crates, py_files,
                                a.cargo, target, a.mutate_timeout)
+            skipped = [{"file": path, "line": line} for path, line, _ in hunks[a.mutate_max:]]
     checkout(repo, tree, base_commit)
 
     return {"base": base, "base_commit": base_commit, "head": a.pr, "head_commit": head, "merge_base": merge_base,
             "red_files": red_files, "red_why": red_why, "green_why": green_why, "crates": crates,
             "python_files": py_files, "red": red, "green": green, "rows": rows, "mutations": mutations,
-            "mutations_not_run": not_run, "added_not_mutated": added,
+            "mutations_not_run": not_run, "mutations_skipped": skipped, "added_not_mutated": added,
             "verdict": verdict(red_why, green_why, red, green, rows)}
 
 
