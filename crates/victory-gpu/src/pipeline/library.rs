@@ -853,16 +853,48 @@ pub(crate) fn slow(key: &str) -> bool {
     slow_ones().as_ref().is_some_and(|s| s.contains_key(key))
 }
 
-/// Pipelines that hung or ended `victory warm`'s worker process (`warm-bad.txt`).
+/// Pipelines that hung or ended `victory warm`'s worker process (`warm-bad.txt`),
+/// tagged with the `known::fingerprint()` of the driver and translator that failed.
 const BAD_FILE: &str = "warm-bad.txt";
 
-/// Whether `key` is listed in `warm-bad.txt` as having hung or crashed during
-/// pre-warming.
+/// Whether live compilation skips pipelines recorded in `warm-bad.txt` for the
+/// current driver and translator (`VICTORY_SKIP_BAD=0` disables skipping).
+fn skip_bad_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SKIP_BAD").is_none_or(|v| v != "0"))
+}
+
+fn parse_bad(listed: &str, fingerprint: &str) -> std::collections::HashSet<String> {
+    listed
+        .lines()
+        .filter_map(|l| {
+            let (of, rest) = l.split_once(' ')?;
+            if of != fingerprint {
+                return None;
+            }
+            let key = rest.split(' ').next()?.trim();
+            (!key.is_empty()).then(|| key.to_owned())
+        })
+        .collect()
+}
+
+/// Whether `key` is listed in `warm-bad.txt` for the current driver and
+/// translator (`VICTORY_SKIP_BAD=0` disables skipping).
 pub(crate) fn bad(key: &str) -> bool {
+    if !skip_bad_on() {
+        return false;
+    }
     static BAD: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
     BAD.get_or_init(|| {
         let listed = DIR.get().and_then(|d| std::fs::read_to_string(d.join(BAD_FILE)).ok()).unwrap_or_default();
-        listed.lines().filter_map(|l| l.split(' ').next()).filter(|k| !k.is_empty()).map(str::to_owned).collect()
+        let set = parse_bad(&listed, &super::known::fingerprint());
+        if !set.is_empty() {
+            tracing::info!(
+                count = set.len(),
+                "skipping pipelines listed in warm-bad.txt for this driver and translator (delete warm-bad.txt or set VICTORY_SKIP_BAD=0 to retry them)"
+            );
+        }
+        set
     })
     .contains(key)
 }
@@ -1132,5 +1164,21 @@ mod tests {
         let final_bytes = std::fs::read(&target).unwrap();
         assert_eq!(final_bytes.len(), 4096);
         assert!(final_bytes.iter().all(|&b| b == final_bytes[0]));
+    }
+
+    #[test]
+    fn parse_bad_filters_by_current_fingerprint() {
+        let listed = "\
+1b054cd59200e8fd 4cb6add108d16861be59755a103be250 hung for 180 s
+old_driver_fp000 9ba3897de092f4bd733fbd441cdc936a hung for 180 s
+legacy_no_fp_key hung for 180 s
+1b054cd59200e8fd bda9fee18212cf13d9b4263780179ee6 exit code: 1
+";
+        let set = parse_bad(listed, "1b054cd59200e8fd");
+        assert!(set.contains("4cb6add108d16861be59755a103be250"));
+        assert!(set.contains("bda9fee18212cf13d9b4263780179ee6"));
+        assert!(!set.contains("9ba3897de092f4bd733fbd441cdc936a"));
+        assert!(!set.contains("legacy_no_fp_key"));
+        assert_eq!(set.len(), 2);
     }
 }

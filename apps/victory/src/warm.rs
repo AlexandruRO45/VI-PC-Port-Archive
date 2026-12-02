@@ -46,8 +46,17 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
             done.insert(key);
         }
     }
-    let bad = std::fs::read_to_string(&bad_file).unwrap_or_default();
-    let bad: HashSet<&str> = bad.lines().filter_map(|l| l.split(' ').next()).collect();
+    let bad_text = std::fs::read_to_string(&bad_file).unwrap_or_default();
+    let mut bad: HashSet<&str> = HashSet::new();
+    for line in bad_text.lines() {
+        if let Some((of, rest)) = line.split_once(' ')
+            && of == fingerprint
+            && let Some(key) = rest.split(' ').next()
+            && !key.is_empty()
+        {
+            bad.insert(key);
+        }
+    }
     let early = std::fs::read_to_string(dir.join("early-pipelines.txt")).unwrap_or_default();
     let early: HashSet<&str> = early.lines().collect();
     // Those earlier runs drew with first, the others in no order (by key).
@@ -100,7 +109,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
                             (Some(why), Some((&n, after))) => {
                                 // The one it was at.
                                 println!("pipeline {n} {}: {why}", keys[n]);
-                                let _ = writeln!(lock(&bad_out), "{} {why}", keys[n]);
+                                let _ = writeln!(lock(&bad_out), "{fingerprint} {} {why}", keys[n]);
                                 lock(&state).2 += 1;
                                 rest = after;
                             }
