@@ -48,6 +48,7 @@ DEFAULTS: dict = {
     "hardware_rt": False,    # -HardwareRT (a trial, in place of -RayTracing)
     "smooth_motion": False,  # -SmoothMotion
     "precompile": True,      # off = -NoPrecompile
+    "precompile_all": False, # -PrecompileAll
     "series_x": False,       # -SeriesX
     "quality": False,        # -Quality
     "resolution": "",        # -Resolution <height>, empty = the default path
@@ -146,6 +147,8 @@ def switch_args(settings: dict) -> list[str]:
         args.append("-SmoothMotion")
     if not settings["precompile"]:
         args.append("-NoPrecompile")
+    elif settings["precompile_all"]:
+        args.append("-PrecompileAll")
     if settings["series_x"] and not settings["series_s"]:
         args.append("-SeriesX")
     if settings["quality"]:
@@ -687,7 +690,8 @@ def run_gui() -> int:
                       ("series_x", "Series X profile (-SeriesX, much slower)"),
                       ("quality", "Quality (-Quality, slower)"),
                       ("capture", "Capture: F9 saves a frame (-Capture)"),
-                      ("log", "Log to a file (-Log)"))
+                      ("log", "Log to a file (-Log)"),
+                      ("precompile_all", "Precompile every pipeline (-PrecompileAll, very long the first time)"))
             for index, (key, text) in enumerate(checks):
                 var = tk.BooleanVar(value=self.settings[key])
                 self.vars[key] = var

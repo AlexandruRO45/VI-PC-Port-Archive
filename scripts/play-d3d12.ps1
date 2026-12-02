@@ -38,6 +38,8 @@
 # -Capture       F9 in the game saves that frame and the pictures it drew
 # -NoPrecompile  start at once: by default every shader is translated and the pipelines earlier runs drew with are
 #                made before the title starts (minutes the first time, seconds after)
+# -PrecompileAll every pipeline the title has created in earlier runs, not only those drawn with (as foxhound):
+#                fewer stalls in new places; an hour or more and gigabytes the first time
 # -Log           the runtime's log goes to a file under %LOCALAPPDATA%\Leonida\logs
 # -DryRun        prints the settings this start would run with and stops: nothing is built or started
 # -PcGlyphs      a folder of your own pictures for the keyboard-and-mouse button prompts instead of the built-in key
@@ -72,6 +74,7 @@ param(
     [switch]$HardwareRT,
     [switch]$Capture,
     [switch]$NoPrecompile,
+    [switch]$PrecompileAll,
     [switch]$Log,
     [switch]$DryRun,
     [string]$PcGlyphs = ''
@@ -107,7 +110,7 @@ if ($Dlss) { $launch.Dlss = $Dlss }
 if ($FrameGen) { $launch.FrameGen = $FrameGen }
 if ($Aspect) { $launch.Aspect = $Aspect }
 if ($PresentScale) { $launch.PresentScale = $PresentScale }
-foreach ($switch in 'Quality', 'NoDlss', 'NoFrameGen', 'MotionBlur', 'RayTracing', 'HardwareRT', 'Capture', 'NoPrecompile', 'Log', 'DryRun', 'FsrFrameGen', 'Fullscreen') {
+foreach ($switch in 'Quality', 'NoDlss', 'NoFrameGen', 'MotionBlur', 'RayTracing', 'HardwareRT', 'Capture', 'NoPrecompile', 'PrecompileAll', 'Log', 'DryRun', 'FsrFrameGen', 'Fullscreen') {
     if ($PSBoundParameters[$switch]) { $launch[$switch] = $true }
 }
 if ($Resolution) { $launch.Resolution = $Resolution }
