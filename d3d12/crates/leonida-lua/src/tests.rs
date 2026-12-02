@@ -166,7 +166,7 @@ fn rig_with(mods: &[(&str, &str)], config: Config) -> (tempfile::TempDir, Rc<Fak
     let all: Vec<(&str, &str, &str)> = mods.iter().map(|(n, c)| (*n, JSON, *c)).collect();
     let dir = folder(&all);
     let fake = Fake::new();
-    let mut rt = Runtime::new(fake.clone(), config).unwrap();
+    let mut rt = Runtime::new(fake.clone(), config);
     rt.load_dir(dir.path());
     (dir, fake, rt)
 }
@@ -262,6 +262,20 @@ fn a_mod_cannot_change_what_another_mod_sees() {
 }
 
 #[test]
+fn a_mod_that_holds_memory_does_not_starve_another() {
+    // A holds nearly the whole limit; B's ordinary allocation still succeeds,
+    // and B's count is its own memory, not A's.
+    let a = "Held = {} for i = 1, 120 do Held[i] = string.rep('a', 1 << 20) end";
+    let b = r#"
+        local ok, s = pcall(string.rep, "b", 40 << 20)
+        leonida.log(ok, ok and #s, collectgarbage("count") < 64 * 1024)
+    "#;
+    let (_d, fake, rt) = rig(&[("a", a), ("b", b)]);
+    assert_eq!(fake.of("b"), ["true 41943040 true"]);
+    assert_eq!(status(&rt, "a"), Status::Running);
+}
+
+#[test]
 fn frame_key_and_menu_events_reach_the_handlers_in_order() {
     let a = r#"
         local frames = 0
@@ -326,7 +340,7 @@ fn input_is_read_by_name() {
         lx: -1.0,
         ..Pad::default()
     });
-    let mut rt = Runtime::new(fake.clone(), Config::default()).unwrap();
+    let mut rt = Runtime::new(fake.clone(), Config::default());
     rt.load_dir(dir.path());
     let log = fake.of("a");
     assert_eq!(log[0], "keys true false false");
@@ -921,7 +935,7 @@ fn require_loads_the_mods_own_modules_once() {
     std::fs::write(at.join("pkg/sub.lua"), "return 'sub:' .. (...)").unwrap();
     std::fs::write(at.join("loop.lua"), "require('loop')").unwrap();
     let fake = Fake::new();
-    let mut rt = Runtime::new(fake.clone(), Config::default()).unwrap();
+    let mut rt = Runtime::new(fake.clone(), Config::default());
     rt.load_dir(dir.path());
     let log = fake.of("a");
     assert_eq!(log[0], "m 43 true sub:pkg.sub", "{log:?}");
@@ -956,7 +970,7 @@ fn a_link_out_of_the_mods_folder_is_not_a_module_and_not_a_script() {
         return;
     }
     let fake = Fake::new();
-    let mut rt = Runtime::new(fake.clone(), Config::default()).unwrap();
+    let mut rt = Runtime::new(fake.clone(), Config::default());
     rt.load_dir(dir.path());
     let log = fake.of("a");
     assert!(
@@ -976,7 +990,7 @@ fn a_link_out_of_the_mods_folder_is_not_a_module_and_not_a_script() {
         return;
     }
     let fake = Fake::new();
-    let mut rt = Runtime::new(fake.clone(), Config::default()).unwrap();
+    let mut rt = Runtime::new(fake.clone(), Config::default());
     rt.load_dir(dir.path());
     let log = fake.of("b");
     assert!(
@@ -1014,7 +1028,7 @@ fn a_directory_link_out_of_the_mods_folder_is_not_a_module_and_not_a_script() {
         return;
     }
     let fake = Fake::new();
-    let mut rt = Runtime::new(fake.clone(), Config::default()).unwrap();
+    let mut rt = Runtime::new(fake.clone(), Config::default());
     rt.load_dir(dir.path());
     let log = fake.of("a");
     assert!(
@@ -1034,7 +1048,7 @@ fn a_directory_link_out_of_the_mods_folder_is_not_a_module_and_not_a_script() {
         return;
     }
     let fake = Fake::new();
-    let mut rt = Runtime::new(fake.clone(), Config::default()).unwrap();
+    let mut rt = Runtime::new(fake.clone(), Config::default());
     rt.load_dir(dir.path());
     let log = fake.of("b");
     assert!(
@@ -1165,7 +1179,7 @@ fn only_enabled_lua_mods_are_loaded() {
     std::fs::create_dir_all(dir.path().join("nojson")).unwrap();
     std::fs::write(dir.path().join("nojson/main.lua"), "").unwrap();
     let fake = Fake::new();
-    let mut rt = Runtime::new(fake.clone(), Config::default()).unwrap();
+    let mut rt = Runtime::new(fake.clone(), Config::default());
     let report = rt.load_dir(dir.path());
     let get = |n: &str| {
         report
@@ -1223,7 +1237,7 @@ fn the_example_mod_ships_disabled_and_runs_when_enabled() {
     std::fs::write(at.join("mod.json"), manifest.replace("false", "true")).unwrap();
     std::fs::copy(source.join("main.lua"), at.join("main.lua")).unwrap();
     let fake = Fake::new();
-    let mut rt = Runtime::new(fake.clone(), Config::default()).unwrap();
+    let mut rt = Runtime::new(fake.clone(), Config::default());
     let report = rt.load_dir(dir.path());
     assert_eq!(report, [("Example Lua mod".to_owned(), Status::Running)]);
     // Its page: a toggle, a number and two actions.
@@ -1319,7 +1333,7 @@ fn gate_driver_logs(scenario: &str) -> Vec<String> {
     .unwrap();
     std::fs::write(at.join("main.lua"), format!("{GATE_HARNESS}\n{scenario}\n")).unwrap();
     let fake = Fake::new();
-    let mut rt = Runtime::new(fake.clone(), Config::default()).unwrap();
+    let mut rt = Runtime::new(fake.clone(), Config::default());
     let report = rt.load_dir(dir.path());
     assert_eq!(
         report,
@@ -1468,7 +1482,7 @@ fn the_gate_driver_ships_disabled_and_loads_when_enabled() {
     )
     .unwrap();
     let fake = Fake::new();
-    let mut rt = Runtime::new(fake.clone(), Config::default()).unwrap();
+    let mut rt = Runtime::new(fake.clone(), Config::default());
     assert_eq!(
         rt.load_dir(dir.path()),
         [("Gate driver".to_owned(), Status::Running)]
