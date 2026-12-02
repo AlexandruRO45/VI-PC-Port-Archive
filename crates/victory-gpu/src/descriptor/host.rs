@@ -3389,6 +3389,12 @@ impl HostHeap {
                 view.waiting_texture()
             };
             if let Some(texture) = waiting {
+                // A texture whose copy was let go for room or age: the slot
+                // reads nothing until it is made again (`crate::vram` line).
+                if crate::resource::was_let_go(texture as crate::object::This) {
+                    crate::vram::SLOTS_AFTER_LET_GO
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
                 super::wait_for(texture, handle);
             }
             let later = !for_draw && (view.is_buffer() || waiting.is_some());

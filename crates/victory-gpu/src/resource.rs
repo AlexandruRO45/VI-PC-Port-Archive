@@ -1228,6 +1228,9 @@ struct Hosted {
     protect_to: std::sync::atomic::AtomicU64,
     /// Its host copy was let go as idle once.
     gone: std::sync::atomic::AtomicBool,
+    /// When its host copy was last let go (`crate::host::now_ms`, at least
+    /// 1; 0: never), for [`crate::vram::REMADE_SOON`].
+    let_go_ms: std::sync::atomic::AtomicU64,
     /// A texture of [`PLACED_TEXTURES`].
     placed: std::sync::atomic::AtomicBool,
     /// The lowest level a view asked for since it had no host copy
@@ -1604,6 +1607,13 @@ pub(crate) fn title_fills(this: This) -> bool {
     !this.is_null() && fills(&resource(this).desc)
 }
 
+/// Whether texture `this` had its host copy let go at least once
+/// ([`let_go_idle`]).
+#[cfg(windows)]
+pub(crate) fn was_let_go(this: This) -> bool {
+    !this.is_null() && resource(this).host.gone.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether `this` is a texture whose host copy is not made yet (and may
 /// still be): a descriptor slot written with a view of it waits
 /// (`crate::descriptor::make_waiting`).
@@ -1724,6 +1734,10 @@ fn hosted_for(this: This, make: bool, fit: Option<(u32, &std::cell::Cell<bool>)>
             }
             KINDS[4].fetch_add(1, Relaxed);
             KINDS[5].fetch_add(host.bytes, Relaxed);
+            if crate::vram::remade_soon(r.host.let_go_ms.load(Relaxed), crate::host::now_ms()) {
+                crate::vram::REMADE_SOON[0].fetch_add(1, Relaxed);
+                crate::vram::REMADE_SOON[1].fetch_add(host.bytes, Relaxed);
+            }
         }
         KINDS[6].fetch_add(1, Relaxed);
         *made = Some((std::sync::Arc::new(host), twin));
@@ -2396,7 +2410,10 @@ fn take_idle(
         // sweep. hosted() sets this again on reconstruction.
         r.host.used.store(0, Relaxed);
         sweep_members().remove(&at);
-        r.host.gone.store(true, Relaxed);
+        if !r.host.gone.swap(true, Relaxed) {
+            crate::vram::TEXTURES_LET_GO.fetch_add(1, Relaxed);
+        }
+        r.host.let_go_ms.store(crate::host::now_ms().max(1), Relaxed);
         made.take()?
     };
     KINDS[2].fetch_add(1, Relaxed);
@@ -2465,7 +2482,14 @@ pub(crate) fn let_go_idle() {
                 .filter(|b| !b.draining)
                 .map(|b| crate::pool::BLOCK.saturating_sub(b.staying()))
                 .sum();
-            crate::host::vram_plan(budget, used, targets_room_kept(), coming_back, free, open)
+            let kept = targets_room_kept();
+            crate::vram::seen(crate::vram::Side {
+                budget,
+                used,
+                coming_back,
+                kept,
+            });
+            crate::host::vram_plan(budget, used, kept, coming_back, free, open)
         }
         None => {
             let (idle_ms, room) = crate::host::vram_keep(0, 0);
@@ -3210,6 +3234,7 @@ fn hand_out_resource(
             evicted_at: Default::default(),
             protect_to: Default::default(),
             gone: std::sync::atomic::AtomicBool::new(false),
+            let_go_ms: Default::default(),
             placed: std::sync::atomic::AtomicBool::new(false),
             wanted: std::sync::atomic::AtomicU32::new(u32::MAX),
             grown: std::sync::atomic::AtomicBool::new(false),
