@@ -2037,6 +2037,20 @@
       "test_tier": 2,
       "testing_hint": "With XCL_GPU_TIMES and XCL_GPU_PROFILE on, confirm a split program's ExecuteIndirect chain gets its own span, and that the chain still runs and closes correctly on both vendors."
     },
+    "3700:3620d76522ae28985d4f0d982b3afd16732adbda": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated, so the full host DXR recording, barrier, and late_release fence logic could not be reviewed",
+        "Hardcoded DXGI index-format range (53..=59) and on-the-fly view-window range requests on the 16-window layout change behavior even when XCL_",
+        "Very large change (+1612 lines) stacked on two unmerged PRs; the late_release GPU-fence retirement of native AS buffers is a lifetime risk"
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_HW_RT=1, verify WARP DXR 1.1 BLAS/TLAS builds, rehydrates and copies match expected results. With it unset (and on the 16-window layout), confirm no extra hooks fire and output is unchanged."
+    },
     "750:6569928c24d157bc0c03a8a6de655e2a94378c81": {
       "gpu_targets": [
         "nvidia",

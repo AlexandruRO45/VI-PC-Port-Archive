@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T15:47:14Z",
+  "generated_at": "2026-12-02T15:48:58Z",
   "counts": {
     "total_open_scanned": 962,
     "gate_passing_candidates": 528,
-    "needing_tests": 170,
+    "needing_tests": 171,
     "ready_to_merge": 83,
-    "llm_cached": 170,
-    "llm_calls_this_run": 0
+    "llm_cached": 171,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2638,6 +2638,38 @@
       "red_flags": [
         "WM_EXITSIZEMOVE no longer re-holds the cursor (cursor_hold returns None); the old code re-held it when focused, and the test asserts the new",
         "The attach path's GetForegroundWindow call is untested; the new test only covers the attach_activation mapping and cursor_hold."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3700,
+      "title": "D3D12.X: opt-in XCL_HW_RT shadow builder",
+      "url": "https://github.com/xcl-dev/xcl/pull/3700",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "3620d76522ae28985d4f0d982b3afd16732adbda",
+      "updated_at": "2026-12-02T15:37:29Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_HW_RT=1, verify WARP DXR 1.1 BLAS/TLAS builds, rehydrates and copies match expected results. With it unset (and on the 16-window layout), confirm no extra hooks fire and output is unchanged.",
+      "red_flags": [
+        "Diff is truncated, so the full host DXR recording, barrier, and late_release fence logic could not be reviewed",
+        "Hardcoded DXGI index-format range (53..=59) and on-the-fly view-window range requests on the 16-window layout change behavior even when XCL_",
+        "Very large change (+1612 lines) stacked on two unmerged PRs; the late_release GPU-fence retirement of native AS buffers is a lifetime risk"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
