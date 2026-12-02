@@ -2009,20 +2009,6 @@
       "test_tier": 1,
       "testing_hint": "Confirm the DXIL translation output is unchanged for the sweep shaders, especially loop-phi signature dependencies and unsigned compare endpoint folds. Run the recompiler unit tests, including split_epilogue_clamps_lds_t"
     },
-    "3650:4f39cd191811eace5ebd31f3adb8f613b7a9cd9d": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated mid-function in for_store_words, so the full store loop and its control flow cannot be fully reviewed.",
-        "Depends on #2289, which is conflicting on main; the claimed byte savings are not verifiable from the diff alone.",
-        "Store-path rewrite changes formatted and partial buffer writes, which needs runtime checks beyond the unit tests."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the new core_tests cases and the recompiler suite, then check that half conversions, unsigned conversion NaN handling, and partial-dword buffer stores at all byte offsets still validate and match prior output."
-    },
     "3653:a74a58b9836b304315c7168b562f58d960406da0": {
       "gpu_targets": [
         "nvidia",

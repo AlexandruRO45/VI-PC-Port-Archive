@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T10:59:15Z",
+  "generated_at": "2026-12-02T11:00:59Z",
   "counts": {
     "total_open_scanned": 967,
-    "gate_passing_candidates": 533,
-    "needing_tests": 174,
-    "ready_to_merge": 85,
-    "llm_cached": 174,
+    "gate_passing_candidates": 534,
+    "needing_tests": 173,
+    "ready_to_merge": 86,
+    "llm_cached": 173,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1109,40 +1109,6 @@
         "Diff is truncated mid-statement (views.0.ins) and the file list omits some described files, so the change cannot be fully reviewed",
         "gpu_sparse_vram test now silently skips when the coherent window is not window 3, which can hide coverage loss",
         "Default sparse window count for 16-window layout changes from 3 to 4, reducing coherent and view window capacity"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3650,
-      "title": "Recompiler: simplify direct DXIL binary16, D16, and buffer store lowering",
-      "url": "https://github.com/xcl-dev/xcl/pull/3650",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "4f39cd191811eace5ebd31f3adb8f613b7a9cd9d",
-      "updated_at": "2026-12-02T10:52:50Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the new core_tests cases and the recompiler suite, then check that half conversions, unsigned conversion NaN handling, and partial-dword buffer stores at all byte offsets still validate and match prior output.",
-      "red_flags": [
-        "Diff is truncated mid-function in for_store_words, so the full store loop and its control flow cannot be fully reviewed.",
-        "Depends on #2289, which is conflicting on main; the claimed byte savings are not verifiable from the diff alone.",
-        "Store-path rewrite changes formatted and partial buffer writes, which needs runtime checks beyond the unit tests."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6357,6 +6323,16 @@
       "head_sha": "0e5223e618ee902090440bba046f114dd15a7a13",
       "checked_by": [
         "Decodere",
+        "Foniass",
+        "vasanex"
+      ]
+    },
+    {
+      "number": 3650,
+      "title": "Recompiler: simplify direct DXIL binary16, D16, and buffer store lowering",
+      "url": "https://github.com/xcl-dev/xcl/pull/3650",
+      "head_sha": "4f39cd191811eace5ebd31f3adb8f613b7a9cd9d",
+      "checked_by": [
         "Foniass",
         "vasanex"
       ]
