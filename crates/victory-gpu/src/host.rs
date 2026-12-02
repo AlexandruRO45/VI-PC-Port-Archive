@@ -6815,10 +6815,6 @@ pub(crate) fn copy_mapped(dst: *mut u8, src: *const u8, len: usize, title_dst: b
         // The kernel writes the destination: it must not be guarded.
         crate::watch::writing(dst as usize, len);
     }
-    // `VICTORY_PAGES_CPU_QUIET`: what the processor reads here stays off the card for a while.
-    if crate::um::residency::cpu_quiet_on() {
-        crate::um::residency::read_through(src as usize, len);
-    }
     #[cfg(feature = "diagnostics")]
     let moved = crate::clock::Instant::now();
     let whole = read(src, dst, len);
@@ -7007,6 +7003,14 @@ fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
     let _cpu = crate::texture::read_profile(src as usize, len);
     use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    // `VICTORY_PAGES_CPU_QUIET`: every read of ours counts, those of pages
+    // off the card (which then stay off a while) and those the card's own
+    // copies serve below (pages they read stay on the card otherwise, and are
+    // read back again every frame).
+    let quiet = crate::um::residency::cpu_quiet_on();
+    if quiet {
+        crate::um::residency::read_through(src as usize, len);
+    }
     if crate::safecopy::on() {
         // SAFETY: the destination is mapped writable memory of `len` bytes;
         // a source page that is not there fails the copy.
@@ -7022,7 +7026,9 @@ fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
             }
             // The pages read go down to the PC's memory, where the next
             // read is a hundred times faster.
-            crate::um::residency::read_through(src as usize, len);
+            if !quiet {
+                crate::um::residency::read_through(src as usize, len);
+            }
             return whole;
         }
         return unsafe { crate::safecopy::copy(dst, src, len) };
