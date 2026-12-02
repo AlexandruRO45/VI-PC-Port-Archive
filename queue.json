@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T16:41:04Z",
+  "generated_at": "2026-12-02T16:49:20Z",
   "counts": {
     "total_open_scanned": 958,
     "gate_passing_candidates": 525,
@@ -53,7 +53,7 @@
       "author": "hajduzsolt",
       "base": "main",
       "head_sha": "23da9be703ba710c5a6be61e3d40f9c62e43df83",
-      "updated_at": "2026-12-02T01:02:05Z",
+      "updated_at": "2026-12-02T16:44:41Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -188,7 +188,7 @@
       "author": "throny",
       "base": "main",
       "head_sha": "c92837900097f1495fe83b3ccb774eae151dbab8",
-      "updated_at": "2026-12-02T16:10:34Z",
+      "updated_at": "2026-12-02T16:47:03Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -803,6 +803,40 @@
         "Lod_min references {tw1}, which is not defined in the shown block; it appears to be an unbound variable that will fail to compile or read th",
         "The S# word indices (w[1], w[2]) and the T# MIN_LOD bit ranges are hardcoded and rely on the layout described in comments; a mismatch would ",
         "The test diff is cut off mid-function (the helper ends at a doc comment), so the new test coverage cannot be fully verified from the provide"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3700,
+      "title": "D3D12.X: opt-in XCL_HW_RT shadow builder",
+      "url": "https://github.com/xcl-dev/xcl/pull/3700",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "3620d76522ae28985d4f0d982b3afd16732adbda",
+      "updated_at": "2026-12-02T16:42:51Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Jockerino"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_HW_RT=1, verify WARP DXR 1.1 BLAS/TLAS builds, rehydrates and copies match expected results. With it unset (and on the 16-window layout), confirm no extra hooks fire and output is unchanged.",
+      "red_flags": [
+        "Diff is truncated, so the full host DXR recording, barrier, and late_release fence logic could not be reviewed",
+        "Hardcoded DXGI index-format range (53..=59) and on-the-fly view-window range requests on the 16-window layout change behavior even when XCL_",
+        "Very large change (+1612 lines) stacked on two unmerged PRs; the late_release GPU-fence retirement of native AS buffers is a lifetime risk"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2642,38 +2676,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3700,
-      "title": "D3D12.X: opt-in XCL_HW_RT shadow builder",
-      "url": "https://github.com/xcl-dev/xcl/pull/3700",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "3620d76522ae28985d4f0d982b3afd16732adbda",
-      "updated_at": "2026-12-02T16:00:56Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_HW_RT=1, verify WARP DXR 1.1 BLAS/TLAS builds, rehydrates and copies match expected results. With it unset (and on the 16-window layout), confirm no extra hooks fire and output is unchanged.",
-      "red_flags": [
-        "Diff is truncated, so the full host DXR recording, barrier, and late_release fence logic could not be reviewed",
-        "Hardcoded DXGI index-format range (53..=59) and on-the-fly view-window range requests on the 16-window layout change behavior even when XCL_",
-        "Very large change (+1612 lines) stacked on two unmerged PRs; the late_release GPU-fence retirement of native AS buffers is a lifetime risk"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3698,
       "title": "D3D12.X: GPU profilers time a split program's ExecuteIndirect chain",
       "url": "https://github.com/xcl-dev/xcl/pull/3698",
@@ -3167,7 +3169,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "ae8b643f17f7ac2090a35f986500d6194936a358",
-      "updated_at": "2026-12-02T16:28:37Z",
+      "updated_at": "2026-12-02T16:44:15Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3201,7 +3203,7 @@
       "author": "Royalflamejlh",
       "base": "main",
       "head_sha": "757086799551c770b5952ffcbe69ca8b47b072bf",
-      "updated_at": "2026-12-02T15:13:41Z",
+      "updated_at": "2026-12-02T16:30:31Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3239,7 +3241,7 @@
       "author": "Royalflamejlh",
       "base": "main",
       "head_sha": "2ef753d95fab97e16c86671de8c9b95c3cab80f4",
-      "updated_at": "2026-12-02T15:13:38Z",
+      "updated_at": "2026-12-02T16:47:00Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3277,7 +3279,7 @@
       "author": "Royalflamejlh",
       "base": "main",
       "head_sha": "f95a41f5226a3432a7c926ebffcbb3ef60597f71",
-      "updated_at": "2026-12-02T14:54:38Z",
+      "updated_at": "2026-12-02T16:46:58Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
