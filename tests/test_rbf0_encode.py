@@ -237,6 +237,13 @@ class Refusals(unittest.TestCase):
                 for record in doc["tree"]["attributes"] + doc["tree"]["content"]:
                     record.pop("offset", None)
                 self.assertEqual(self.reason(doc=doc), "order")
+        # A flagged element whose records are malformed refuses as a bad value, before any offset is read.
+        for field, bad in (("attributes", None), ("attributes", [123]), ("content", None), ("content", ["bad"])):
+            with self.subTest(flagged_malformed=field, value=bad):
+                doc = rbf0_tree.parse_resource(Stream().open("r", attrs=2).int("id", 1).text(b"t\x00").close().bytes())
+                self.assertTrue(doc["tree"].get("attribute_order_violation"))
+                doc["tree"][field] = bad
+                self.assertEqual(self.reason(doc=doc), "value")
         # A value moved by hand from the attributes into the content would decode as an attribute again.
         doc = rbf0_tree.parse_resource(Stream().open("r", attrs=2).int("id", 1).int("n", 2).close().bytes())
         tree = doc["tree"]
