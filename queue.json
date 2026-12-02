@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T19:40:28Z",
+  "generated_at": "2026-12-02T19:42:40Z",
   "counts": {
-    "total_open_scanned": 898,
-    "gate_passing_candidates": 478,
-    "needing_tests": 203,
+    "total_open_scanned": 889,
+    "gate_passing_candidates": 473,
+    "needing_tests": 202,
     "ready_to_merge": 3,
     "llm_cached": 202,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 3
   },
   "items": [
     {
@@ -283,7 +283,7 @@
       "author": "Royalflamejlh",
       "base": "main",
       "head_sha": "f404cfe99882db5365c5197d2f8200845297a10a",
-      "updated_at": "2026-12-02T08:33:36Z",
+      "updated_at": "2026-12-02T19:39:23Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -318,7 +318,7 @@
       "author": "fixgep",
       "base": "main",
       "head_sha": "1fbdea91a556b73e503baab65aa24235193115d2",
-      "updated_at": "2026-12-02T08:14:17Z",
+      "updated_at": "2026-12-02T19:39:29Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -352,7 +352,7 @@
       "author": "Luislariosss",
       "base": "main",
       "head_sha": "dbdc480262a0c12df0e9e0598bb8759fc1f79a08",
-      "updated_at": "2026-12-01T06:46:30Z",
+      "updated_at": "2026-12-02T19:39:43Z",
       "goal": true,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -382,7 +382,7 @@
       "author": "BetterJdue",
       "base": "main",
       "head_sha": "0f257d19e5b3950ebf00b61090ab78d25fc45ea4",
-      "updated_at": "2026-12-01T06:42:14Z",
+      "updated_at": "2026-12-02T19:39:49Z",
       "goal": true,
       "gpu_targets": [
         "amd"
@@ -415,7 +415,7 @@
       "author": "tippythetaidum",
       "base": "main",
       "head_sha": "cf84f9b37db1a0cd4aa0c4e9a7a4b46fd27d5373",
-      "updated_at": "2026-12-02T17:13:00Z",
+      "updated_at": "2026-12-02T19:39:55Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -448,7 +448,7 @@
       "author": "coolpersonnn",
       "base": "main",
       "head_sha": "f860750d5221a591ed87af431e60ae4c4206a611",
-      "updated_at": "2026-12-01T06:23:10Z",
+      "updated_at": "2026-12-02T19:40:01Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -483,7 +483,7 @@
       "author": "pmilewsskiedu-gif",
       "base": "main",
       "head_sha": "15e7f71bb755ed35c1a79f8a3564f028cf5746bd",
-      "updated_at": "2026-12-01T06:22:22Z",
+      "updated_at": "2026-12-02T19:40:06Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -516,7 +516,7 @@
       "author": "Digit4w",
       "base": "main",
       "head_sha": "9367bf02fdc9b5342a1ab22235e67bc72a4890b6",
-      "updated_at": "2026-12-02T17:13:41Z",
+      "updated_at": "2026-12-02T19:40:23Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -551,7 +551,7 @@
       "author": "coolpersonnn",
       "base": "main",
       "head_sha": "f6147f38d3a488f32d286f513dd48b8588469e4f",
-      "updated_at": "2026-12-01T06:02:22Z",
+      "updated_at": "2026-12-02T19:40:29Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -586,7 +586,7 @@
       "author": "hajduzsolt",
       "base": "main",
       "head_sha": "7124a95392e1a6b99db7b3fc5763d1269606c5f3",
-      "updated_at": "2026-12-02T01:07:36Z",
+      "updated_at": "2026-12-02T19:40:45Z",
       "goal": true,
       "gpu_targets": [
         "nvidia",
@@ -854,39 +854,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3482,
-      "title": "D3D12.X: compare the pages a mapping changed under a texture before upload",
-      "url": "https://github.com/xcl-dev/xcl/pull/3482",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "2b0ef63e5286e1b3f519940456cc096d36ff636c",
-      "updated_at": "2026-12-02T18:16:25Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": true,
-      "testing_hint": "Verify that textures read through remapped pages show current bytes, including after a GPU copy-back and a page remapped with old bytes. Compare upload counts with XCL_TEXTURE_REMAP_COMPARE=0 and the default.",
-      "red_flags": [
-        "Cost of re-uploading whole textures after a GPU copy-back is explicitly unmeasured",
-        "HotBlocks/new_blocks refactor is outside the stated texture-remap scope and is not covered by the description",
-        "Diff is truncated in refresh_parts, so the call-site logic for recheck cannot be fully verified"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3475,
       "title": "Recompiler: compact block-PC table reads one word, and words() counts it",
       "url": "https://github.com/xcl-dev/xcl/pull/3475",
@@ -917,38 +884,6 @@
         "MAX_TABLE_WORDS raised 12288 to 32768 on all GPUs; AMD build memory for the 16121-word program is unmeasured",
         "Plan emission changes (two-word to one-word PC/literal reads, no literal tables when unused) alter shader output and need GPU validation",
         "Doc comment changed to >=2 repeated-op split threshold; confirm this matches the intended behavior rather than just the code"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3384,
-      "title": "D3D12.X: answer IDXGIDevice3 and IDXGIDevice4 on console device shim",
-      "url": "https://github.com/xcl-dev/xcl/pull/3384",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "ef25f34c224d579eca78cad660268d727bc97b4e",
-      "updated_at": "2026-12-02T18:22:59Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": true,
-      "testing_hint": "Verify QueryInterface succeeds for IDXGIDevice3/4 on the console device and that OfferResources1/ReclaimResources1 return the documented HRESULTs for empty, populated, and null-pointer inputs. Confirm the WARP COM test p",
-      "red_flags": [
-        "Vtable array grows from 17 to 20 slots; any COM layout mismatch would break existing callers, so verify slot order against the DXGI headers",
-        "ReclaimResources1 returns E_INVALIDARG for null resources but E_POINTER for null results, and OfferResources1 does not validate the priority"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2789,6 +2724,36 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 974,
+      "title": "kbm: the window takes the cursor when it has the focus at attach",
+      "url": "https://github.com/xcl-dev/xcl/pull/974",
+      "author": "b4rightnow",
+      "base": "main",
+      "head_sha": "5b2d568992cce45124d58d0396dcecea595072d1",
+      "updated_at": "2026-12-01T04:34:22Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "BBareth"
+      ],
+      "disagrees": false,
+      "testing_hint": "Create the XCL window with focus and confirm mouse look works without clicking away and back. Also confirm a title-bar click does not snap or hide the cursor, and that Alt+Tab still takes and releases it.",
+      "red_flags": [
+        "WM_EXITSIZEMOVE no longer re-holds the cursor after a move loop when the window has focus; the old handler did, and the new test asserts Non",
+        "The new test covers only the cursor_hold and attach_activation helpers, not attach's GetForegroundWindow path.",
+        "WM_ACTIVATE with WA_ACTIVE now holds without the foreground check the other arms keep, a behavior change not called out in the summary."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3705,
       "title": "DXIL: swap GPURT traversal loops for native RayQuery (XCL_HW_RT_TRAVERSE)",
       "url": "https://github.com/xcl-dev/xcl/pull/3705",
@@ -3093,7 +3058,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "4b77d6a701e41eb56aaf9391a49755c6c21e4ffb",
-      "updated_at": "2026-12-02T18:47:46Z",
+      "updated_at": "2026-12-02T19:40:31Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5453,7 +5418,7 @@
       "author": "tiagonleal",
       "base": "main",
       "head_sha": "72843a1d4d9f2194cee4a1ab41d397e84ba13554",
-      "updated_at": "2026-12-01T08:21:16Z",
+      "updated_at": "2026-12-02T19:40:08Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5539,6 +5504,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2443,
+      "title": "Tests: the GPU-wait watchdog releases a bridged Wait64 whose producer was never submitted",
+      "url": "https://github.com/xcl-dev/xcl/pull/2443",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "82d0e7add48ae6312799b09bd35ffaa73319aece",
+      "updated_at": "2026-12-01T08:06:15Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the new test alone and in the full list_x suite. Confirm the fence stays at 0 while the wait is armed, releases only after the watchdog timeout (5 s default), and later work on the queue completes.",
+      "red_flags": [
+        "Timing-dependent: relies on a 300 ms sleep and a wait loop with up to timeout+15 s slack, which may be flaky on loaded CI.",
+        "Depends on the process-wide OnceLock timeout and shared global SYNC_GRAPH/present::QUEUES state, so ordering with other tests may matter.",
+        "Test falls back to WARP when no hardware device exists, so coverage on real GPU drivers is not guaranteed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2417,
       "title": "D3D12.X: retain resolved async pipelines until reset and retirement",
       "url": "https://github.com/xcl-dev/xcl/pull/2417",
@@ -5599,6 +5595,39 @@
         "Folds main's bvh_grow_lo/bvh_grow_hi ULP expansion and valid-before-grow change into a refactor, mixing behavior changes with a no-functiona",
         "The DXIL test returns early without failing when dxc is unavailable, so it can pass vacuously.",
         "Test doc comment says -O0 and default only, but the loop also covers -O1; the test also checks only for absence of allocas, not hit-result e"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2228,
+      "title": "Direct DXIL: translate ds_permute_b32 as the HLSL path does",
+      "url": "https://github.com/xcl-dev/xcl/pull/2228",
+      "author": "NWProgramming00",
+      "base": "main",
+      "head_sha": "f3f292295195d96f3e245733562145cf4a7b2475",
+      "updated_at": "2026-12-02T19:38:57Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 2,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "BBareth",
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm the direct DXIL and HLSL ds_permute_b32 paths return identical results in wave32, native wave64 and split wave64, and that a wave64 VS/PS with split is refused while the unsplit form translates.",
+      "red_flags": [
+        "Each receiver unrolls 32 read_lane_half pairs, which may bloat generated DXIL for permute-heavy shaders.",
+        "Refusal test depends on the split flag being cleared for VS/PS in Lw::new; a regression there would silently stop the refusal."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5854,7 +5883,7 @@
       "author": "b3IKK",
       "base": "main",
       "head_sha": "47e5ef07a33420099a17ff4bec0c240228ac2412",
-      "updated_at": "2026-12-01T10:19:42Z",
+      "updated_at": "2026-12-02T19:40:34Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5887,7 +5916,7 @@
       "author": "hajduzsolt",
       "base": "main",
       "head_sha": "f1a5aa3dcab19ee12f71e95e83f562ad2eae441d",
-      "updated_at": "2026-12-01T05:44:15Z",
+      "updated_at": "2026-12-02T19:40:40Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -5945,7 +5974,7 @@
       "author": "hajduzsolt",
       "base": "main",
       "head_sha": "e15ddb2dffdbf54df8944d2b71fa78165861686b",
-      "updated_at": "2026-12-01T05:36:14Z",
+      "updated_at": "2026-12-02T19:40:56Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5972,47 +6001,13 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 1339,
-      "title": "D3D12.X: force MipLevels=1 and skip mip arithmetic for MSAA descriptors in image_d3d12",
-      "url": "https://github.com/xcl-dev/xcl/pull/1339",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "ad9c154d7734be7d78d8ea00a2cbe455f9246077",
-      "updated_at": "2026-12-01T05:28:27Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 2,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth",
-        "tiagonleal"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the new msaa_resources unit test, then smoke-test a title that creates MSAA render targets and textures to confirm they are allocated with MipLevels=1 and the expected sample counts. Check that non-MSAA textures are ",
-      "red_flags": [
-        "Non-MSAA path still computes max_mip + 1 unchecked, so u32::MAX overflow remains possible there",
-        "Test asserts only MipLevels; SRV levels and sample count are not checked",
-        "Casting mips as u16 can truncate silently for large values"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 1303,
       "title": "PE loader: decode the AVX masked stores a Rosetta 2 fault cannot resume",
       "url": "https://github.com/xcl-dev/xcl/pull/1303",
       "author": "Lucasyudi",
       "base": "main",
       "head_sha": "b558ec333047102add1ba3c5ec38c594cd25c087",
-      "updated_at": "2026-12-01T05:22:50Z",
+      "updated_at": "2026-12-02T19:41:09Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -6059,36 +6054,6 @@
         "The bare-name test in load_library_impl duplicates the directory check in resolver::system_module and could drift from it.",
         "GetModuleHandleExW return value is ignored, so a failed reference take would be silent.",
         "Test depends on dciman32.dll and version.dll being present, and on Wine builtin-DLL behavior that is special-cased."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1208,
-      "title": "PE loader: a broken delay-import table fails the load",
-      "url": "https://github.com/xcl-dev/xcl/pull/1208",
-      "author": "Longno242",
-      "base": "main",
-      "head_sha": "959e7a829f2108ebf93c10e5f924f476df4c5549",
-      "updated_at": "2026-12-01T05:07:39Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 2,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "coolpersonnn",
-        "saintwolf"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the loader unit tests and confirm a DLL with a malformed delay-import table fails to load with a 'delay-import table' error and is not left in the module registry on repeated attempts.",
-      "red_flags": [
-        "Behavior change: DLLs with a malformed delay-import table that previously loaded with a warning will now fail to load; check for regressions",
-        "Test hardcodes the data-directory offset (0x58 + 0x70 + 13*8), which couples it to a specific PE header layout."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
