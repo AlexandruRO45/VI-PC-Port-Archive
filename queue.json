@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T14:41:37Z",
+  "generated_at": "2026-12-02T14:45:51Z",
   "counts": {
     "total_open_scanned": 956,
     "gate_passing_candidates": 519,
-    "needing_tests": 155,
-    "ready_to_merge": 82,
-    "llm_cached": 155,
-    "llm_calls_this_run": 3
+    "needing_tests": 154,
+    "ready_to_merge": 83,
+    "llm_cached": 154,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -2457,38 +2457,6 @@
       "red_flags": [
         "retire_overlapping now takes the STREAM_RECHECK lock after releasing TEXTURES; lock ordering against other STREAM_RECHECK users is not evide",
         "Several changed lines (e.g. the retire_range destructuring and the test's address tuple) appear to exceed standard rustfmt width"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2228,
-      "title": "Direct DXIL: translate ds_permute_b32 as the HLSL path does",
-      "url": "https://github.com/xcl-dev/xcl/pull/2228",
-      "author": "NWProgramming00",
-      "base": "main",
-      "head_sha": "f3f292295195d96f3e245733562145cf4a7b2475",
-      "updated_at": "2026-12-02T14:36:51Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "BBareth"
-      ],
-      "disagrees": false,
-      "testing_hint": "Confirm the direct DXIL and HLSL ds_permute_b32 paths return identical lane results in wave32, native wave64 and split wave64. Confirm a wave64 VS/PS with split is refused and translates without split.",
-      "red_flags": [
-        "Each ds_permute_b32 is unrolled into 32 read_lane_half selects per receiver, which may bloat DXIL size and compile time.",
-        "The refusal test matches an error substring, so wording changes to the refusal message would break it without a behavior change."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5203,6 +5171,16 @@
       "checked_by": [
         "BBareth",
         "saintwolf"
+      ]
+    },
+    {
+      "number": 2228,
+      "title": "Direct DXIL: translate ds_permute_b32 as the HLSL path does",
+      "url": "https://github.com/xcl-dev/xcl/pull/2228",
+      "head_sha": "f3f292295195d96f3e245733562145cf4a7b2475",
+      "checked_by": [
+        "BBareth",
+        "fromthemoonx"
       ]
     },
     {
