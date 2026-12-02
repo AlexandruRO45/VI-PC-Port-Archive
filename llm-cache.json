@@ -1954,20 +1954,6 @@
       "test_tier": 2,
       "testing_hint": "Force a PresentX copy wait to time out and confirm the warning appears with a count that follows the first-eight-then-doubling pattern. Set XCL_PRESENT_WAIT_MS to a few values and confirm the logged limit and the 60000 m"
     },
-    "3638:7dc44b4f5015a82559e0d571d2e790a5e2d8cc47": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "CpuSide::text takes the blocking CPU_SIDE lock, which report_now's watchdog path also reaches; this may conflict with the stated goal of not",
-        "sent_state and cpu_counts run on the command-list recording path under the flag, adding lock and memory-read cost there.",
-        "The unit test body is truncated in the diff, so its assertions on sent, changed, two-chunk, unmapped and unreadable cases cannot be verified"
-      ],
-      "test_tier": 2,
-      "testing_hint": "With XCL_INDIRECT_CPU=1, trigger an out-of-range ExecuteIndirect and confirm the warning gains the CPU-side counts and sent state. Unset, confirm the log text is unchanged and run the new unit tests."
-    },
     "3640:4908fa2ea019986d1378e4cf2b19ad12cf2c97cf": {
       "gpu_targets": [
         "nvidia",
@@ -2365,19 +2351,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "Verify that concurrent first-frame two-pass ExecuteIndirect(DispatchMesh) submits on a cold cache no longer crash in SetPipelineState, and that the new cache race unit test passes."
-    },
-    "3719:128eb1b5945f4a5e8535d370811afb60b91993d6": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "from_raw_parts trusts BreadcrumbCount from the GPU-written DRED node; a bad count could read out of bounds",
-        "The history slice is built twice in the same closure (ops and history vec), duplicating the null check and read"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run the dred_tests unit tests, then trigger a device-removal DRED report with a non-null history and one with a null history. Confirm the null case logs no operations and does not crash, and the non-null case shows the w"
     },
     "3721:630afdac479e44095356b32d466b7cf32b4d09c5": {
       "gpu_targets": [

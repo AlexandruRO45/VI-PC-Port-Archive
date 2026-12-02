@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T21:39:10Z",
+  "generated_at": "2026-12-02T21:42:10Z",
   "counts": {
     "total_open_scanned": 888,
-    "gate_passing_candidates": 464,
-    "needing_tests": 203,
+    "gate_passing_candidates": 462,
+    "needing_tests": 201,
     "ready_to_merge": 3,
-    "llm_cached": 203,
-    "llm_calls_this_run": 1
+    "llm_cached": 201,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -3044,36 +3044,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3719,
-      "title": "D3D12.X: a DRED list without a command history reports no operations",
-      "url": "https://github.com/xcl-dev/xcl/pull/3719",
-      "author": "vasanex",
-      "base": "main",
-      "head_sha": "128eb1b5945f4a5e8535d370811afb60b91993d6",
-      "updated_at": "2026-12-02T21:36:24Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the dred_tests unit tests, then trigger a device-removal DRED report with a non-null history and one with a null history. Confirm the null case logs no operations and does not crash, and the non-null case shows the w",
-      "red_flags": [
-        "from_raw_parts trusts BreadcrumbCount from the GPU-written DRED node; a bad count could read out of bounds",
-        "The history slice is built twice in the same closure (ops and history vec), duplicating the null check and read"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3705,
       "title": "DXIL: swap GPURT traversal loops for native RayQuery (XCL_HW_RT_TRAVERSE)",
       "url": "https://github.com/xcl-dev/xcl/pull/3705",
@@ -3665,39 +3635,6 @@
         "pixel_history.rs is a new 942-line file, but the diff shows only its header comment, so the implementation cannot be reviewed from this text",
         "Before/after readback copies run around every draw in the hot path when enabled, with a 64 MiB readback budget; overhead and memory impact a",
         "graphics_bound and the indirect path now early-return on XCL_SKIP_PS, which changes draw counts and binding state for skipped draws"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3638,
-      "title": "D3D12.X: XCL_INDIRECT_CPU=1 logs the CPU's counts next to bad indirect counts",
-      "url": "https://github.com/xcl-dev/xcl/pull/3638",
-      "author": "vasanex",
-      "base": "main",
-      "head_sha": "7dc44b4f5015a82559e0d571d2e790a5e2d8cc47",
-      "updated_at": "2026-12-02T21:08:15Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_INDIRECT_CPU=1, trigger an out-of-range ExecuteIndirect and confirm the warning gains the CPU-side counts and sent state. Unset, confirm the log text is unchanged and run the new unit tests.",
-      "red_flags": [
-        "CpuSide::text takes the blocking CPU_SIDE lock, which report_now's watchdog path also reaches; this may conflict with the stated goal of not",
-        "sent_state and cpu_counts run on the command-list recording path under the flag, adding lock and memory-read cost there.",
-        "The unit test body is truncated in the diff, so its assertions on sent, changed, two-chunk, unmapped and unreadable cases cannot be verified"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
