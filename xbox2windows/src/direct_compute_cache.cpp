@@ -98,12 +98,12 @@ constexpr auto cache_fields(T &value) {
     if constexpr (std::is_same_v<Type, NativeComputeShader>) {
         auto &[pixel_heap_spans, mesh_heap_reads, mesh_texture_heap_slot_map, pixel_texture_heap_slot_map,
                pixel_quad_coverage_branch, pixel_descriptor_word_tables, pixel_descriptor_records, mesh_heap_tokens,
-               inputs, outputs, constants, stride_sources, image_fields, hlsl, dxil_ir, bindings, samplers,
-               sampler_heap, instruction_count, group, vertex_fetch, pixel_writes] = value;
+               inputs, outputs, constants, stride_sources, image_fields, heap_token_words, hlsl, dxil_ir, bindings,
+               samplers, sampler_heap, instruction_count, group, vertex_fetch, pixel_writes] = value;
         return std::tie(pixel_heap_spans, mesh_heap_reads, mesh_texture_heap_slot_map, pixel_texture_heap_slot_map,
                         pixel_quad_coverage_branch, pixel_descriptor_word_tables, pixel_descriptor_records, mesh_heap_tokens,
-                        inputs, outputs, constants, stride_sources, image_fields, hlsl, dxil_ir, bindings, samplers,
-                        sampler_heap, instruction_count, group, vertex_fetch, pixel_writes);
+                        inputs, outputs, constants, stride_sources, image_fields, heap_token_words, hlsl, dxil_ir,
+                        bindings, samplers, sampler_heap, instruction_count, group, vertex_fetch, pixel_writes);
     } else if constexpr (std::is_same_v<Type, ComputeViewBinding>) {
         auto &[kind, root, offset, reg, bytes, count, position, dimension, table, identity, dynamic_scalar] = value;
         return std::tie(kind, root, offset, reg, bytes, count, position, dimension, table, identity, dynamic_scalar);
@@ -132,7 +132,7 @@ constexpr auto cache_fields(T &value) {
         return std::tie(value.first, value.second);
     }
 }
-static_assert(std::tuple_size_v<decltype(cache_fields(std::declval<NativeComputeShader &>()))> == 22,
+static_assert(std::tuple_size_v<decltype(cache_fields(std::declval<NativeComputeShader &>()))> == 23,
               "Update the frontend cache visitor, round-trip fixture, and revision for new shader fields");
 
 struct ShaderWriter {
@@ -181,7 +181,7 @@ struct ShaderReader {
     void operator()(unsigned &value) { value = in.word(); }
     void operator()(bool &value) { value = in.count(1) != 0; }
     void operator()(ComputeViewKind &kind) {
-        kind = static_cast<ComputeViewKind>(in.count(static_cast<unsigned>(ComputeViewKind::root_buffer_uav)));
+        kind = static_cast<ComputeViewKind>(in.count(static_cast<unsigned>(ComputeViewKind::heap_token_miss_uav)));
     }
     void operator()(ComputeViewBinding::ScalarTable &table) {
         using Table = ComputeViewBinding::ScalarTable;
@@ -271,9 +271,12 @@ void validate_shader(const NativeComputeShader &shader) {
         throw std::runtime_error("invalid frontend cache count");
     for (const auto &b : shader.bindings) {
         const bool sampler_heap = b.kind == ComputeViewKind::heap_sampler;
+        const bool token = b.kind == ComputeViewKind::heap_token_srv || b.kind == ComputeViewKind::heap_token_dims_srv ||
+                           b.kind == ComputeViewKind::heap_token_miss_uav;
         if (!b.array_count || b.array_position >= b.array_count || b.image_dimension > 7 ||
             (sampler_heap ? b.root_parameter != compute_sampler_heap
-                          : b.root_parameter >= 16 && b.root_parameter != compute_resource_heap))
+                          : token ? b.root_parameter != compute_heap_token
+                                  : b.root_parameter >= 16 && b.root_parameter != compute_resource_heap))
             throw std::runtime_error("invalid cached binding");
     }
     for (const auto &c : shader.constants)
@@ -1180,9 +1183,10 @@ static const char *view_kind_name(ComputeViewKind kind) {
         "comparison_texture_srv", "half2_texture_uav", "half4_texture_uav", "cube_sample_srv", "cube_comparison_srv",
         "indexed_atomic_uav", "d16_sample_srv", "byte_window_srv", "heap_buffer_srv", "heap_sampler",
         "uint_texture_uav", "float_texture_uav", "float2_texture_uav", "float3_texture_uav", "packed_d16_x_uav",
-        "indexed_raw_srv", "heap_typed_srv", "root_buffer_uav"};
+        "indexed_raw_srv", "heap_typed_srv", "root_buffer_uav", "heap_token_srv", "heap_token_dims_srv",
+        "heap_token_miss_uav"};
     // ponytail: catches a renamed last kind, not one appended after it; extend both together.
-    static_assert(std::size(names) == static_cast<size_t>(ComputeViewKind::root_buffer_uav) + 1);
+    static_assert(std::size(names) == static_cast<size_t>(ComputeViewKind::heap_token_miss_uav) + 1);
     const auto index = static_cast<size_t>(kind);
     return index < std::size(names) ? names[index] : "unknown";
 }
@@ -1218,7 +1222,8 @@ std::optional<std::string> format_compute_runtime_manifest(const NativeComputeSh
             return refuse("more than 8 root constants in one root parameter");
         ud_count += block.count;
     }
-    ud_count += static_cast<unsigned>(program.stride_sources.size() + program.image_fields.size());
+    ud_count += static_cast<unsigned>(program.stride_sources.size() + program.image_fields.size()) +
+                (program.heap_token_words ? 5u : 0u);
     if (ud_count > 32)
         return refuse("more than 32 user data words");
 
@@ -1248,7 +1253,25 @@ std::optional<std::string> format_compute_runtime_manifest(const NativeComputeSh
 
     unsigned srv_count = 0, uav_count = 0, atomic_uav_count = 0;
     std::ostringstream srv_lines, uav_lines, sampler_lines;
+    unsigned token_views[3]{};
     for (const auto &b : sorted) {
+        // The runtime-provided views of GPU-selected heap textures: the view token memory, the dimension table and the
+        // miss counter. They take table registers like any view; the runtime reader does not bind them yet.
+        const bool token_view = b.kind == ComputeViewKind::heap_token_srv || b.kind == ComputeViewKind::heap_token_dims_srv ||
+                                b.kind == ComputeViewKind::heap_token_miss_uav;
+        if (token_view != (b.root_parameter == compute_heap_token))
+            return refuse("heap token view with another root parameter");
+        if (token_view) {
+            if (!program.heap_token_words || b.array_count != 1)
+                return refuse("heap token view without heap token words");
+            const bool miss = b.kind == ComputeViewKind::heap_token_miss_uav;
+            if (b.shader_register != (miss ? uav_count++ : srv_count++))
+                return refuse(miss ? "UAV registers not contiguous" : "SRV registers not contiguous");
+            ++token_views[b.kind == ComputeViewKind::heap_token_srv ? 0 : b.kind == ComputeViewKind::heap_token_dims_srv ? 1 : 2];
+            (miss ? uav_lines : srv_lines) << (miss ? "uav " : "srv ") << b.shader_register
+                << (miss ? " heaptokmiss" : b.kind == ComputeViewKind::heap_token_srv ? " heaptok" : " heaptokdims") << '\n';
+            continue;
+        }
         if (b.root_parameter == compute_resource_heap)
             return refuse("resource heap view");
         if (b.root_parameter == compute_sampler_heap)
@@ -1409,6 +1432,12 @@ std::optional<std::string> format_compute_runtime_manifest(const NativeComputeSh
             sorted[srv].image_dimension != 1 || field > 1)
             return refuse("image field words from a view that is not one 2D texture SRV");
         out << "udsrc " << ud_index++ << (field ? " imgbase " : " imgwidth ") << srv << '\n';
+    }
+    if (program.heap_token_words) {
+        if (token_views[0] != 1 || token_views[1] != 1 || token_views[2] != 1)
+            return refuse("heap token words without the three heap token views");
+        for (const char *word : {"base1d", "base2d", "base2da", "count", "null"})
+            out << "udsrc " << ud_index++ << " heaptok " << word << '\n';
     }
     out << srv_lines.str() << uav_lines.str() << sampler_lines.str();
     if (sampler_heap_bytes)

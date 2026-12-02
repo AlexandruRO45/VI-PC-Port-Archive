@@ -89,6 +89,14 @@ struct DirectCompute {
     unsigned mode_bits = 0xf0;
     std::vector<bool> scc_live;
     std::map<std::pair<unsigned,unsigned>,string> descriptor_strides;
+    // GPU-selected heap textures through view tokens (the program passed heap_token_eligible). The registers are taken
+    // before the program is lowered, because the DXIL names them; the five words are base1d, base2d, base2da, count, null.
+    bool heap_tokens = false;
+    std::vector<HeapTokenLoad> heap_token_consumers;
+    std::array<string, 5> heap_token_values;
+    unsigned token_srv = 0, token_dims_srv = 0, token_miss_uav = 0;
+    // The views and words exist only when a program uses a token texture (an unused token load needs none).
+    bool token_bindings() const { return heap_tokens && !heap_token_consumers.empty(); }
     // Dimension fields of a 2D texture descriptor in a table slot, read by scalar ops (see image_field_read). The
     // runtime fills one entry word per field from the bound view: width - 1 and the most detailed mip.
     struct ImageFieldWords { bool width = false, base = false; string width_word, base_word; };
@@ -420,6 +428,7 @@ struct DirectCompute {
         unsigned words = static_cast<unsigned>(descriptor_strides.size());
         for (const auto &entry : image_fields)
             words += unsigned(entry.second.width) + unsigned(entry.second.base);
+        words += token_bindings() ? 5u : 0u;
         for (const auto &block : analysis.result.constants)
             words += block.count;
         if (words) {
@@ -447,6 +456,9 @@ struct DirectCompute {
                 if (entry.second.width) entry.second.width_word = word_at(pos++);
                 if (entry.second.base) entry.second.base_word = word_at(pos++);
             }
+            for (auto &value : heap_token_values)
+                if (token_bindings())
+                    value = word_at(pos++);
         }
     }
     // Refuses a GPU-selected heap read that the contract does not cover. raw_buffer, typed_dword and raw_and_typed_dword
@@ -895,6 +907,24 @@ struct DirectCompute {
                     write(i.dst + j, index);
                 return;
             }
+            if (heap_tokens && !pixel_stage && low.type == Symbol::Type::table && low.value == compute_resource_heap &&
+                i.op == 3 && so != 125) {
+                // A view token read from the title's heap memory at the guest byte address so + imm (see
+                // heap_token_texture). The contract gate (refuse_heap_contract) does not apply: this route checks the
+                // magic, the view id and the dimension on every execution instead of trusting a captured view type.
+                if (i.dst + 8 > 106 || !(s.at(i.src[0] + 1) == Symbol{Symbol::Type::constant,0}))
+                    refuse(i.pc, "invalid heap token texture descriptor address");
+                const Word offset = i.b & 0xfffff;
+                if (offset & 3) refuse(i.pc, "unaligned heap token immediate byte offset");
+                if (so >= limit) refuse(i.pc, "heap token byte offset register");
+                const auto value = s.at(so);
+                if ((value.type != Symbol::Type::masked && value.type != Symbol::Type::constant) ||
+                    (value.value & 3) || value.value > UINT_MAX - offset)
+                    refuse(i.pc, "heap token byte offset has no proven 4-byte aligned range");
+                const auto address = ir.binary("add", operand32(i, so), to_string(offset));
+                for (unsigned j = 0; j < 8; ++j) write(i.dst + j, address);
+                return;
+            }
             if (pixel_heap_enabled && low.type == Symbol::Type::table && low.value == compute_resource_heap && i.op == 3) {
                 if (i.dst + 8 > 106 || !(s.at(i.src[0] + 1) == Symbol{Symbol::Type::constant,0}))
                     refuse(i.pc, "invalid pixel heap texture descriptor address");
@@ -1196,6 +1226,87 @@ struct DirectCompute {
         ir.features |= 0x40000000;
         return ir.heap_handle(physical,dim==1?2u:7u,1033,false,key.nonuniform);
     }
+    // A texture chosen by GPU data from the resource heap, read through its view token. The title's own descriptor words
+    // are not read: the s_load_dwordx8 left the byte address so + imm of the token in all eight words. The token is 32
+    // bytes of title heap memory: word 0 the magic, word 1 the view id (a content token has bit 31 set and is not an id).
+    // The texture is ResourceDescriptorHeap[base(dimension) + id] when the magic and the id range hold and the dimension
+    // table says the id names a view of this instruction's dimension (1 + SQ dim code); otherwise the null slot is read
+    // and the first lane of the wave counts one miss. The index comes from words every lane loads from the same address,
+    // so it is dynamically uniform.
+    string heap_token_texture(const Inst &i, const State &s, unsigned base, unsigned dim) {
+        const auto sym = s.at(base);
+        if (!heap_tokens || sym.type != Symbol::Type::indexed_descriptor || sym.value != compute_resource_heap ||
+            base + 8 > 106 || (sym.offset & 3) || (dim != 0 && dim != 1 && dim != 5))
+            refuse(i.pc, "unproven heap token texture descriptor");
+        for (unsigned j = 1; j < 8; ++j) {
+            auto expected = sym;
+            expected.offset += 4 * j;
+            if (!(s.at(base + j) == expected)) refuse(i.pc, "mixed heap token texture descriptor words");
+        }
+        // Only a token load (s_load_dwordx8 from the resource heap) defines such a symbol here; a descriptor address built
+        // by s_add_u32 (heap_offset_address) does too, and is refused.
+        const auto defined = analysis.program.at.find(sym.definition);
+        if (defined == analysis.program.at.end() || analysis.program.code[defined->second].enc != Encoding::Smem ||
+            analysis.program.code[defined->second].op != 3)
+            refuse(i.pc, "heap token texture descriptor is not a token load");
+        if (std::none_of(heap_token_consumers.begin(), heap_token_consumers.end(),
+                         [&](const auto &c) { return c.pc == i.pc && c.dim == dim; }))
+            refuse(i.pc, "heap token consumer was not listed by the pre-pass");
+        // 16: the module reads raw buffers (the token memory and the dimension table), as for every raw view above;
+        // 0x40000000: it reads ResourceDescriptorHeap. Same flags as heap_resource, see tests/native_heap_handle_probe_check.py.
+        ir.features |= 16 | 0x40000000;
+        const auto tokens = ir.handle({0, token_srv, 11});
+        const auto dims = ir.handle({0, token_dims_srv, 11});
+        const auto address = read(base);
+        const auto load_word = [&](const string &handle, const string &at) {
+            const auto ret = load_buffer(handle, at, true, 1);
+            return ir.value("extractvalue %dx.types.ResRet.i32 " + ret + ", 0");
+        };
+        const auto magic = load_word(tokens, address);
+        const auto id = load_word(tokens, ir.binary("add", address, "4"));
+        const auto &count = heap_token_values[3];
+        const auto in_range = cmp("ult", id, count);
+        const auto clamped = select(in_range, id, ir.binary("sub", count, "1"));
+        const auto recorded = load_word(dims, ir.binary("shl", clamped, "2"));
+        auto valid = ir.value("and i1 " + cmp("eq", magic, to_string(0x56573258u)) + ", " + in_range);
+        valid = ir.value("and i1 " + valid + ", " + cmp("eq", recorded, to_string(1 + dim)));
+        const auto &first = heap_token_values[dim == 0 ? 0 : dim == 1 ? 1 : 2];
+        const auto slot = select(valid, ir.binary("add", first, id), heap_token_values[4]);
+        // One count per wave and execution that reads the null slot, and only when a guest lane is active (EXEC): a
+        // wave that reaches the instruction with no active lane reads nothing. The first hardware lane counts, active or not.
+        ir.uses_wave = true;
+        const auto first_lane = ir.invoke("i1", "waveIsFirstLane", 110, {}, "nounwind");
+        const auto any_active = cmp("ne", ballot(active()), "0");
+        const auto missed = ir.value("and i1 " + ir.value("and i1 " + ir.value("xor i1 " + valid + ", true") + ", " +
+                                                        first_lane) + ", " + any_active);
+        const auto tag = to_string(label_number++);
+        ir.body << "  br i1 " << missed << ", label %tokenMiss" << tag << ", label %tokenMissEnd" << tag << "\ntokenMiss"
+                << tag << ":\n";
+        const auto counter = ir.handle({1, token_miss_uav, 11});
+        ir.invoke("i32", "atomicBinOp.i32", 78,
+                  {{"%dx.types.Handle", counter}, {"i32", "0"}, {"i32", "0"}, {"i32", "undef"}, {"i32", "undef"},
+                   {"i32", "1"}},
+                  "nounwind");
+        ir.body << "  br label %tokenMissEnd" << tag << "\ntokenMissEnd" << tag << ":\n";
+        constexpr unsigned dx_kind[]{1, 2, 0, 0, 0, 7};
+        return ir.heap_handle(slot, dx_kind[dim], 1033, false, false);
+    }
+    // The runtime-provided bindings and words of the token route. Taken before lowering because the DXIL names them.
+    void prepare_heap_tokens() {
+        if (!token_bindings()) return;
+        auto &r = analysis.result;
+        unsigned words = 5 + static_cast<unsigned>(descriptor_strides.size());
+        for (const auto &block : r.constants) words += block.count;
+        if (words > 32)
+            refuse(analysis.program.code.front().pc, "heap token words exceed the 32-word compute entry layout");
+        r.heap_token_words = true;
+        token_srv = analysis.srv++;
+        token_dims_srv = analysis.srv++;
+        token_miss_uav = analysis.uav++;
+        r.bindings.push_back({ComputeViewKind::heap_token_srv, compute_heap_token, 0, token_srv, 0});
+        r.bindings.push_back({ComputeViewKind::heap_token_dims_srv, compute_heap_token, 0, token_dims_srv, 0});
+        r.bindings.push_back({ComputeViewKind::heap_token_miss_uav, compute_heap_token, 0, token_miss_uav, 4});
+    }
     string texture_dimensions(const string &handle, const string &mip) {
         return ir.invoke("%dx.types.Dimensions", "getDimensions", 72,
                          {{"%dx.types.Handle", handle}, {"i32", mip}}, "nounwind readonly");
@@ -1371,7 +1482,8 @@ struct DirectCompute {
         constexpr unsigned dx_kind[]{1, 2, 4, 5, 6, 7, 3, 8};
         constexpr unsigned coord_count[]{1, 2, 3, 3, 2, 3, 2, 3};
         const unsigned coords = coord_count[dim];
-        const bool indexed = pixel_stage && !store && s.at(base).type == Symbol::Type::indexed_descriptor;
+        const bool indexed = (pixel_stage || (heap_tokens && s.at(base).value == compute_resource_heap)) && !store &&
+                             s.at(base).type == Symbol::Type::indexed_descriptor;
         const bool exact_store = store && !half && !graphics_input && (dim == 1 || dim == 2 || dim == 5) &&
                                  (mask == 1 || mask == 3 || mask == 7);
         // Read-only image ops ignore GLC (bit 13, 0x2000) and DLC (bit 7, 0x0080) cache hints;
@@ -1408,7 +1520,10 @@ struct DirectCompute {
                           : compare ? ComputeViewKind::comparison_texture_srv
                                   : ComputeViewKind::texture_srv;
         string h;
-        if (selected && selected->table) {
+        if (heap_tokens && !pixel_stage && indexed) {
+            if (kind != ComputeViewKind::texture_srv) refuse(i.pc,"unsupported heap token texture view class");
+            h=heap_token_texture(i,s,base,dim);
+        } else if (selected && selected->table) {
             // Each lane's slot is proven to lie in [first,last] of one bound
             // table. Declare that span only and index it nonuniformly.
             const auto &sym = s.at(base);
@@ -6441,6 +6556,7 @@ struct DirectCompute {
             ir.globals << "@lds = internal addrspace(3) global [" << lds_words << " x i32] undef, align 4\n";
         prepare_descriptor_strides();
         prepare_image_fields();
+        prepare_heap_tokens();
         const auto &p = analysis.program;
         mode_bits = 0xf0;
         bool mode_write = false, conditional = false;

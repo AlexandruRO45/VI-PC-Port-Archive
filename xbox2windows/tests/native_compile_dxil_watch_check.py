@@ -25,6 +25,7 @@ from native_startup_request_cache_check import (  # noqa: E402
     TARGET_MASKS,
     VS_WORDS,
     compile_compute_root,
+    native_revision,
     compile_graphics_table_root,
     compute_program_words,
     describe_psin,
@@ -121,7 +122,7 @@ def main(argv: list[str]) -> int:
         current_manifest = cs_manifest.read_bytes()
         old_manifest = b"".join(line for line in current_manifest.splitlines(keepends=True)
                                 if not line.startswith(b"native "))
-        assert current_manifest.splitlines().count(b"native 1") == 1
+        assert current_manifest.splitlines().count(b"native %d" % native_revision()) == 1
         assert not cs_hlsl.exists()
         dummy_cso = b"DXBC" + b"\0" * 20 + struct.pack("<III", 36, 1, 0)
         for stale_manifest in (old_manifest, old_manifest + b"native 0\n"):

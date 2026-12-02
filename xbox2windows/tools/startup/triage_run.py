@@ -256,6 +256,7 @@ COMPUTE_DISPATCH_REASONS = frozenset({
     'entry value, input or output count',
     'formatted D16 write has an incompatible typed buffer UAV',
     'formatted D16 write needs the original typed buffer view',
+    'heap token textures are not bound yet',
     'manifest version',
     'native translation from another compiler revision; rebuild it',
     'native translation without a revision; rebuild it',

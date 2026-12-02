@@ -249,6 +249,52 @@ bool split_middle()
     split_twice.cpu_write(10, 20);
     split_twice.cpu_write(30, 40);
     expect_spans(name, split_twice, {{0, 10}, {20, 30}, {40, 100}});
+
+    // A write starting before a span and ending inside it left-trims the
+    // span to where the write ends. A write ending exactly at the trimmed
+    // span's begin, or starting exactly at its end, only touches it and
+    // is a no-op.
+    Ranges left_overhang;
+    left_overhang.add(10, 20);
+    left_overhang.cpu_write(5, 15);
+    expect_spans(name, left_overhang, {{15, 20}});
+    left_overhang.cpu_write(0, 15);
+    left_overhang.cpu_write(20, 30);
+    expect_spans(name, left_overhang, {{15, 20}});
+
+    // A write ending before a later span begins never visits that span:
+    // the loop stops at the first span beginning at or after the write
+    // end, so [40, 50) is untouched.
+    Ranges early_stop;
+    early_stop.add(0, 10);
+    early_stop.add(20, 30);
+    early_stop.add(40, 50);
+    early_stop.cpu_write(0, 35);
+    expect_spans(name, early_stop, {{40, 50}});
+
+    // Near UINT64_MAX: two touching spans coalesce to the top in both
+    // insertion orders, a middle clear splits the merged span, and
+    // empty or inverted adds at the top are no-ops (no wraparound).
+    Ranges top;
+    top.add(kMax - 32, kMax - 16);
+    top.add(kMax - 16, kMax);
+    expect_spans(name, top, {{kMax - 32, kMax}});
+
+    Ranges top_reverse;
+    top_reverse.add(kMax - 16, kMax);
+    top_reverse.add(kMax - 32, kMax - 16);
+    expect_spans(name, top_reverse, {{kMax - 32, kMax}});
+
+    Ranges top_split;
+    top_split.add(kMax - 32, kMax);
+    top_split.cpu_write(kMax - 24, kMax - 8);
+    expect_spans(name, top_split, {{kMax - 32, kMax - 24}, {kMax - 8, kMax}});
+
+    Ranges top_empty;
+    top_empty.add(kMax - 16, kMax);
+    top_empty.add(kMax, kMax);
+    top_empty.add(kMax, kMax - 1);
+    expect_spans(name, top_empty, {{kMax - 16, kMax}});
     return true;
 }
 
@@ -281,6 +327,8 @@ bool boundary_coverage()
     expect_coverage(name, top, kMax - 8, kMax, Coverage::full);
     expect_coverage(name, top, kMax - 16, kMax - 1, Coverage::full);
     expect_coverage(name, top, kMax - 17, kMax, Coverage::partial);
+    expect_coverage(name, top, kMax - 17, kMax - 15, Coverage::partial);
+    expect_coverage(name, top, kMax - 1, kMax, Coverage::full);
     expect_coverage(name, top, kMax, kMax, Coverage::none);
     expect_coverage(name, top, 0, 1, Coverage::none);
 

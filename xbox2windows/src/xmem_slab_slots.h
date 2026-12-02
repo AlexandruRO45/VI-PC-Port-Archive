@@ -10,6 +10,7 @@
 // how many slabs are open and how many slots are used.
 #include <cstddef>
 #include <cstdint>
+#include <new>
 #include <set>
 #include <utility>
 #include <vector>
@@ -50,8 +51,8 @@ public:
     }
 
     // The next never-used slot of the newest slab. When there is none, make(Handle&) creates a slab; if it
-    // returns false the state is unchanged. If recording the new slab throws, discard(handle) releases it and
-    // the exception continues.
+    // returns false the state is unchanged. If recording the new slab cannot be allocated, discard(handle)
+    // releases it and the call reports the failure.
     template <class Make, class Discard>
     bool take_fresh(Make&& make, Discard&& discard, Slot& out)
     {
@@ -62,9 +63,12 @@ public:
                 slabs_.push_back(slab);
                 slab_used_.push_back(0);
             } catch (...) {
+                // Release the slab before propagating. The title reaches this code through the C ABI of
+                // xmem.dll and does not catch C++ exceptions, so an allocation failure is reported as a
+                // false result; any other exception still propagates to the caller.
                 if (slabs_.size() > slab_used_.size()) slabs_.pop_back();
                 discard(slab);
-                throw;
+                try { throw; } catch (const std::bad_alloc&) { return false; }
             }
             ++open_slabs_;
             fresh_used_ = 0;

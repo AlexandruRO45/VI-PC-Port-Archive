@@ -116,7 +116,7 @@ def test_real_catalogs():
     expected = set(modules[:8]) | {"xgameruntime.dll"}
     check(set(catalogs) == expected,
           f"load_catalogs keys {sorted(catalogs)} != {sorted(expected)}")
-    counts = {"xmem": 54, "d3d12_xs": 83, "acphal": 10, "chad": 5,
+    counts = {"xmem": 54, "d3d12_xs": 84, "acphal": 10, "chad": 5,
               "xapu": 6, "xcrdapi": 3, "xg_xs": 2, "gameinput": 2}
     for stem, path in DEFAULT_DEFS.items():
         catalog = catalogs[stem + ".dll"]
@@ -155,7 +155,7 @@ def test_real_catalogs():
           == Counter({"trap": 9, "implemented": 1}),
           "acphal status counts differ")
     check(Counter(e.status for e in catalogs["d3d12_xs.dll"].entries.values())
-          == Counter({"implemented": 35, "unmeasured": 48}),
+          == Counter({"implemented": 35, "unmeasured": 49}),
           "d3d12_xs status counts differ")
     check(Counter(e.status for e in catalogs["xgameruntime.dll"].entries.values())
           == Counter({"implemented": 38}),
@@ -227,6 +227,12 @@ def test_real_catalogs():
           "d3d12_xs IID_ID3D12Device DEF source")
     check(d3d12.lookup("D3D12SerializeVersionedRootSignature").status
           == "implemented", "d3d12_xs reviewed root signature export")
+    evidence = d3d12.lookup("x2w_d3d12_mesh86_material_resolve")
+    check(evidence is not None and evidence.status == "unmeasured"
+          and evidence.source == _direct_export_source(
+              "src/startup_stubs/d3d12_xs_device.cpp",
+              "x2w_d3d12_mesh86_material_resolve"),
+          "d3d12_xs Mesh86 material resolver export evidence")
     check(d3d12.lookup("x2w_d3d12_compute_census").status == "unmeasured",
           "d3d12_xs direct export is unmeasured")
     check(d3d12.lookup("x2w_d3d12_compute_census").source

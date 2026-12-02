@@ -46,6 +46,7 @@ import startup_compute_dispatch_texture_check as T
 import startup_compute_image_store_check as A
 import startup_compute_image_store_d16_check as D
 import startup_gfx2hlsl_image_store_3d1d_check as V
+import native_heap_token_texture_check as K
 from startup_compute_dispatch_check import dispatch, lines, prepare_case
 from startup_compute_translate_check import state_a
 from startup_stream_check import gfx2hlsl as G
@@ -375,6 +376,39 @@ def texture_outputs(directory, consumer, dxc_dir, adapter, capability_refusal):
     assert not published, published
 
 
+HEAP_TOKEN_REFUSAL = 'heap token textures are not bound yet'
+
+
+def heap_token_refusal(directory, consumer, dxc_dir, adapter):
+    """A program that loads a GPU-selected heap texture is refused in process with the manifest reader's text.
+
+    The native-only route has no manifest reader, so without a check of its own the program would translate and then
+    fail at the first view the runtime cannot bind ("view kind N is not bound for a natively translated program").
+    Control: the same program without the token load is not refused for token words."""
+    cache, env = prepare_case(directory, adapter)
+    env.update(X2W_NATIVE_SHADERS=dxc_dir, X2W_NATIVE_SHADERS_ONLY='1')
+    source, binary = directory / 'root.hlsl', directory / 'root.bin'
+    source.write_text(f'#define RS "{K.ROOT}"')
+    subprocess.run([Path(dxc_dir) / 'dxc.exe', '-T', 'rootsig_1_1', '-E', 'RS', '-Fo', binary, source],
+                   check=True, capture_output=True)
+    Path(env['X2W_TEST_COMPUTE_ROOT']).write_bytes(binary.read_bytes())
+    # Same state words as the token fixture: a 32 x 1 x 1 group, four reserved SGPRs, the table and the heap pointer.
+    (directory / 'state').write_bytes(struct.pack('<7I', 0, 0, 0, 32 | (1 << 16), 1, 0, 6 << 1))
+    untouched = [C.SENTINEL] * C.WORDS
+    for name, words, token in (('token', K.PROGRAMS['tex2d'], True),
+                               ('plain', [*K.BASES, *K.TABLE_LOADS, *K.END], False)):
+        (directory / 'program').write_bytes(struct.pack(f'<{len(words)}I', *words))
+        got, result = dispatch(directory, consumer, env, 'dispatch')
+        assert got == untouched, f'{name}: a refused Dispatch wrote the output'
+        assert not lines(result, 'is not bound for a natively translated program'), result.stderr[-3000:]
+        if token:
+            reason = lines(result, 'not translated natively: ')
+            assert len(reason) == 1 and reason[0].endswith(HEAP_TOKEN_REFUSAL), result.stderr[-3000:]
+            assert len(lines(result, 'Dispatch(3, 2, 2) refused: no translation')) == 1, result.stderr[-3000:]
+        else:
+            assert not lines(result, HEAP_TOKEN_REFUSAL), result.stderr[-3000:]
+
+
 def native_totals(consumer, dxc_dir, adapter, case):
     with tempfile.TemporaryDirectory() as temporary:
         directory = Path(temporary)
@@ -422,6 +456,8 @@ def native_totals(consumer, dxc_dir, adapter, case):
 
 def main(consumer, dxc_dir, adapter):
     scalar_window_case(consumer, dxc_dir, adapter)
+    with tempfile.TemporaryDirectory() as temporary:
+        heap_token_refusal(Path(temporary), consumer, dxc_dir, adapter)
     with tempfile.TemporaryDirectory() as temporary:
         directory = Path(temporary)
         cache, env = prepare_case(directory, adapter)

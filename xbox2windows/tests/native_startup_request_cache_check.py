@@ -30,6 +30,13 @@ COMPUTE_GROUP = (2, 3, 4)
 COMPUTE_RSRC2 = C.USER7 | C.TGID_X | C.TGID_Y | C.TGID_Z | C.tidig(3)
 
 
+
+
+def native_revision():
+    """native_compute_output_revision of src/native_compute_output.h: the marker a current native manifest ends with."""
+    import re
+    header = Path(__file__).resolve().parent.parent / "src" / "native_compute_output.h"
+    return int(re.search(r"native_compute_output_revision\s*=\s*(\d+)", header.read_text()).group(1))
 def fullscreen_vs_words() -> bytes:
     vop1 = lambda op, dst, src: 0x7E000000 | dst << 17 | op << 9 | src
     vop2 = lambda op, dst, src0, vsrc1: op << 25 | dst << 17 | vsrc1 << 9 | src0
@@ -191,7 +198,7 @@ def check_controls(cli: Path, sdk: Path) -> int:
             "udsrc 1 rootconst 0 1\n"
             "srv 0 buf table 1 64\n"
             "uav 0 table 1 32\n"
-            "native 1\n"
+            f"native {native_revision()}\n"
         )
         assert G.pending_keys(str(cache), skip_failed=False) == [], "published entries not recognised as complete"
 

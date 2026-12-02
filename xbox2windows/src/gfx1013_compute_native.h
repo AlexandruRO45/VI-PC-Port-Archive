@@ -46,7 +46,13 @@ enum class ComputeViewKind {
     indexed_raw_srv, // Fixed-stride record read. required_bytes is one complete record and its checked stride.
     heap_typed_srv,  // A one-channel 32-bit typed buffer read the same way (HeapViewContract::typed_dword).
     // A raw buffer bound as a root UAV. The guest address is the root pointer plus a VGPR offset.
-    root_buffer_uav
+    root_buffer_uav,
+    // Runtime-provided bindings of GPU-selected heap textures (view tokens). heap_token_srv: raw view over the title view-heap
+    // memory (32-byte tokens); heap_token_dims_srv: one uint per view id (0 none, else 1 + image dimension); the miss UAV
+    // is one raw dword counting the waves that read the null slot.
+    heap_token_srv,
+    heap_token_dims_srv,
+    heap_token_miss_uav
 };
 inline unsigned exact_texture_uav_channels(ComputeViewKind kind) {
     switch (kind) {
@@ -62,6 +68,8 @@ inline bool accepts_cbv_window(ComputeViewKind kind) {
 inline constexpr unsigned compute_resource_heap = ~0u;
 // the directly indexed sampler heap; entry n is title byte offset 16 * n
 inline constexpr unsigned compute_sampler_heap = ~0u - 1;
+// The root parameter of the runtime-provided heap token bindings (not title tables).
+inline constexpr unsigned compute_heap_token = ~0u - 2;
 // A binding of the whole descriptor heap: it has no table register and no root parameter.
 inline bool compute_heap_binding(ComputeViewKind kind) {
     return kind == ComputeViewKind::heap_buffer_srv || kind == ComputeViewKind::heap_typed_srv;
@@ -80,6 +88,7 @@ inline bool compute_uav(ComputeViewKind kind) {
     return kind == ComputeViewKind::texture_uav || kind == ComputeViewKind::half_scalar_uav ||
            kind == ComputeViewKind::half2_texture_uav || kind == ComputeViewKind::half4_texture_uav ||
            kind == ComputeViewKind::uint_texture_uav || kind == ComputeViewKind::root_buffer_uav ||
+           kind == ComputeViewKind::heap_token_miss_uav ||
            exact_texture_uav_channels(kind) || compute_buffer_uav(kind);
 }
 struct ComputeViewBinding {
@@ -180,6 +189,9 @@ struct NativeComputeShader {
     // After the stride words: {SRV register, field} of the sampled 2D texture whose descriptor dimension field is
     // read. Field 0 is width - 1, field 1 the most detailed mip of the view.
     std::vector<std::pair<unsigned, unsigned>> image_fields;
+    // Five more b0 words after the stride and image field words: base1d, base2d, base2da, count, null (heap token
+    // textures).
+    bool heap_token_words = false;
     std::string hlsl, dxil_ir;
     std::vector<ComputeViewBinding> bindings;
     std::vector<ComputeSampler> samplers;

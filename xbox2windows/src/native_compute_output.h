@@ -5,7 +5,11 @@
 
 namespace x2w {
 // Bump whenever a native translation of an unchanged request can change meaning.
-constexpr unsigned native_compute_output_revision = 1;
+// 2: a request that loads a texture from the directly indexed resource heap at a GPU-selected offset was refused before
+// and is published now (heap token lines), so the same request changed meaning. The cost is that every manifest of
+// revision 1 reads as "another compiler revision; rebuild it" although the ones without such a load differ only in
+// this marker line; they are rebuilt once.
+constexpr unsigned native_compute_output_revision = 2;
 
 enum class NativeComputeOutput { unmarked, current, incompatible };
 

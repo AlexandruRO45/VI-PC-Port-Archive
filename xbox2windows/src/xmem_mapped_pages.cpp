@@ -20,6 +20,7 @@
 #include <iterator>
 #include <limits>
 #include <atomic>
+#include <exception>
 #include <map>
 #include <mutex>
 #include <new>
@@ -336,7 +337,12 @@ HANDLE section_for(ULONG_PTR page, bool need_commit = true)
     x2w_xmem::SlabSlots<HANDLE>::Slot slot;
     if (memory.slots.lowest_free(slot)) {
         if (!commit_slot(slot.slab, slot.offset, true)) return nullptr;
-        memory.backings.emplace(page, Backing{slot.slab, 0, slot.offset, slot.slab_index});
+        try {
+            memory.backings.emplace(page, Backing{slot.slab, 0, slot.offset, slot.slab_index});
+        } catch (const std::bad_alloc&) {
+            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return nullptr;
+        }
         memory.slots.take_lowest_free();
         return slot.slab;
     }
@@ -355,7 +361,13 @@ HANDLE section_for(ULONG_PTR page, bool need_commit = true)
         }
         return first_slot_committed;
     };
-    if (!memory.slots.take_fresh(make_slab, [](HANDLE slab) { CloseHandle(slab); }, slot)) return nullptr;
+    const auto discard_slab = [](HANDLE slab) {
+        CloseHandle(slab);
+        // take_fresh() calls discard() when its own table allocation failed. CloseHandle() may
+        // overwrite the last error, so name the allocation failure it reports.
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+    };
+    if (!memory.slots.take_fresh(make_slab, discard_slab, slot)) return nullptr;
     if (!defer && !first_slot_committed && !commit_slot(slot.slab, slot.offset, false)) {
         const DWORD error = GetLastError();
         memory.slots.unwind_fresh(slot);
@@ -363,10 +375,17 @@ HANDLE section_for(ULONG_PTR page, bool need_commit = true)
         return nullptr;
     }
     try {
+#ifdef X2W_XMEM_TEST_CONTROLS
+        // Test build only (tests/xmem_mapped_pages_check.py --allocation-failure): throw where the
+        // backing table would allocate, so the test proves the export reports an error instead of
+        // letting the exception cross its C ABI.
+        if (x2w_local::env_on("X2W_XMEM_TEST_ALLOC_FAILURE_SECTION")) throw std::bad_alloc();
+#endif
         memory.backings.emplace(page, Backing{slot.slab, 0, slot.offset, slot.slab_index, !defer});
-    } catch (...) {
+    } catch (const std::bad_alloc&) {
         memory.slots.unwind_fresh(slot);
-        throw;
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return nullptr;
     }
     return slot.slab;
 }
@@ -1209,20 +1228,31 @@ BOOL local_apply_locked(ULONG_PTR count, const ULONG_PTR* addresses, const ULONG
 
 // Applies the same (address, page) pairs again at the GPU view for those addresses in the CPU view.
 void local_mirror_locked(ULONG_PTR count, const ULONG_PTR* addresses, const ULONG_PTR* pages,
-                         bool share_views)
+                         bool share_views) noexcept
 {
     const auto cpu = memory.mirror_cpu, gpu = memory.mirror_gpu;
     const auto bytes = memory.mirror_bytes;
     if (!cpu) return;
-    std::vector<ULONG_PTR> at, page;
-    for (ULONG_PTR i = 0; i < count; ++i)
-        if (addresses[i] >= cpu && addresses[i] - cpu < bytes) {
-            const auto address = addresses[i] - cpu + gpu;
-            if (memory.explicit_mirror_pages.count(address)) continue;
-            at.push_back(address);
-            page.push_back(pages[i]);
-        }
-    if (!at.empty()) local_apply_locked(at.size(), at.data(), page.data(), "GPU view mirror", share_views);
+    static std::atomic<LONG> reported{0};
+    try {
+        std::vector<ULONG_PTR> at, page;
+        for (ULONG_PTR i = 0; i < count; ++i)
+            if (addresses[i] >= cpu && addresses[i] - cpu < bytes) {
+                const auto address = addresses[i] - cpu + gpu;
+                if (memory.explicit_mirror_pages.count(address)) continue;
+                at.push_back(address);
+                page.push_back(pages[i]);
+            }
+        if (!at.empty()) local_apply_locked(at.size(), at.data(), page.data(), "GPU view mirror", share_views);
+    } catch (const std::exception& error) {
+        // The GPU mirror is an addition to the CPU mapping the title asked for. Losing it is
+        // preferable to unwinding a C++ exception through the title's C ABI.
+        if (reported.fetch_add(1) < 3)
+            x2w_local::logf("x2w-xmem GPU view mirror skipped: %s", error.what());
+    } catch (...) {
+        if (reported.fetch_add(1) < 3)
+            x2w_local::logf("x2w-xmem GPU view mirror skipped: an unknown exception");
+    }
 }
 
 BOOL local_apply(ULONG_PTR count, const ULONG_PTR* addresses, const ULONG_PTR* pages, const char* what)
@@ -1230,9 +1260,23 @@ BOOL local_apply(ULONG_PTR count, const ULONG_PTR* addresses, const ULONG_PTR* p
     const bool share_views = fault_retry.ready();
     const MappingThread marker;
     const std::lock_guard guard(memory.mutex);
-    if (!local_apply_locked(count, addresses, pages, what, share_views)) return FALSE;
-    local_mirror_locked(count, addresses, pages, share_views);
-    return TRUE;
+    try {
+        if (!local_apply_locked(count, addresses, pages, what, share_views)) return FALSE;
+        local_mirror_locked(count, addresses, pages, share_views);
+        return TRUE;
+    } catch (const std::exception& error) {
+        // The title calls this export through a C ABI and does not catch C++ exceptions. Report a
+        // failed apply instead of unwinding into it; the batch has not been applied in this path.
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        x2w_local::logf("x2w-xmem %s count=0x%llx failed: %s", what,
+                        static_cast<unsigned long long>(count), error.what());
+        return FALSE;
+    } catch (...) {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        x2w_local::logf("x2w-xmem %s count=0x%llx failed: an unknown exception", what,
+                        static_cast<unsigned long long>(count));
+        return FALSE;
+    }
 }
 
 bool to_pages(ULONG_PTR count, const ULONG_PTR* tokens, std::vector<ULONG_PTR>& pages)
@@ -1279,9 +1323,15 @@ extern "C" BOOL WINAPI XMemAllocatePhysicalPages(ULONG_PTR flags, PULONG_PTR cou
 extern "C" BOOL WINAPI XMemFreePhysicalPages(ULONG_PTR count, PULONG_PTR pages)
 {
     if (local_permissive() && pages && count && count <= era_physical::capacity_pages) {
-        std::vector<ULONG_PTR> converted;
-        if (!to_pages(count, pages, converted)) return physical_result(era_physical::Status::invalid);
-        return free_pages(count, converted.data());
+        try {
+            std::vector<ULONG_PTR> converted;
+            if (!to_pages(count, pages, converted)) return physical_result(era_physical::Status::invalid);
+            return free_pages(count, converted.data());
+        } catch (const std::exception& error) {
+            x2w_local::logf("x2w-xmem XMemFreePhysicalPages count=0x%llx failed: %s",
+                            static_cast<unsigned long long>(count), error.what());
+            return physical_result(era_physical::Status::exhausted);
+        }
     }
     return free_pages(count, pages);
 }
@@ -2325,16 +2375,27 @@ extern "C" void* WINAPI XMemMapPhysicalPages(void* base, ULONG_PTR count, const 
             SetLastError(ERROR_INVALID_PARAMETER);
             return nullptr;
         }
-        // A null array unmaps (seen on a cleanup path, also with a zero count).
-        std::vector<ULONG_PTR> addresses(count), pages(count, 0);
-        for (ULONG_PTR i = 0; i < count; ++i) addresses[i] = address + i * page_bytes;
-        if (tokens && !to_pages(count, tokens, pages)) {
-            SetLastError(ERROR_INVALID_PARAMETER);
+        try {
+#ifdef X2W_XMEM_TEST_CONTROLS
+            // Test build only: throw where the batch vectors would allocate.
+            if (x2w_local::env_on("X2W_XMEM_TEST_ALLOC_FAILURE_BATCH")) throw std::bad_alloc();
+#endif
+            // A null array unmaps (seen on a cleanup path, also with a zero count).
+            std::vector<ULONG_PTR> addresses(count), pages(count, 0);
+            for (ULONG_PTR i = 0; i < count; ++i) addresses[i] = address + i * page_bytes;
+            if (tokens && !to_pages(count, tokens, pages)) {
+                SetLastError(ERROR_INVALID_PARAMETER);
+                return nullptr;
+            }
+            if (!count) return base;
+            if (!local_apply(count, addresses.data(), pages.data(), "XMemMapPhysicalPages")) return nullptr;
+            return base;
+        } catch (const std::exception& error) {
+            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            x2w_local::logf("x2w-xmem XMemMapPhysicalPages count=0x%llx failed: %s",
+                            static_cast<unsigned long long>(count), error.what());
             return nullptr;
         }
-        if (!count) return base;
-        if (!local_apply(count, addresses.data(), pages.data(), "XMemMapPhysicalPages")) return nullptr;
-        return base;
     }
     return map_pages(count, tokens, [=](ULONG_PTR i) { return address + i * page_bytes; }) ? base : nullptr;
 }
@@ -2344,11 +2405,18 @@ extern "C" BOOL WINAPI XMemMapPhysicalPagesScatter(void* const* addresses, ULONG
 {
     if (!addresses) return physical_result(era_physical::Status::invalid);
     if (local_permissive() && tokens) {
-        std::vector<ULONG_PTR> pages;
-        if (!to_pages(count, tokens, pages)) return physical_result(era_physical::Status::invalid);
-        if (!local_apply(count, reinterpret_cast<const ULONG_PTR*>(addresses), pages.data(), "XMemMapPhysicalPagesScatter"))
-            return FALSE;
-        return TRUE;
+        try {
+            std::vector<ULONG_PTR> pages;
+            if (!to_pages(count, tokens, pages)) return physical_result(era_physical::Status::invalid);
+            if (!local_apply(count, reinterpret_cast<const ULONG_PTR*>(addresses), pages.data(),
+                             "XMemMapPhysicalPagesScatter"))
+                return FALSE;
+            return TRUE;
+        } catch (const std::exception& error) {
+            x2w_local::logf("x2w-xmem XMemMapPhysicalPagesScatter count=0x%llx failed: %s",
+                            static_cast<unsigned long long>(count), error.what());
+            return physical_result(era_physical::Status::exhausted);
+        }
     }
     return map_pages(count, tokens, [=](ULONG_PTR i) { return reinterpret_cast<ULONG_PTR>(addresses[i]); });
 }

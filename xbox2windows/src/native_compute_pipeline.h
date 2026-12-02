@@ -17,6 +17,7 @@ struct NativeComputePipeline {
     unsigned srv_count = 0;
     unsigned uav_count = 0;
     unsigned constant_words = 0, atomic_views = 0;
+    unsigned token_words = 0; // heap token texture words (base1d, base2d, base2da, count, null) after the stride words
     unsigned instructions = 0;
     bool cache_hit = false, frontend_cache_hit = false;
     bool heap_indexed = false; // reads ResourceDescriptorHeap: the root signature indexes the heap directly, which must be set

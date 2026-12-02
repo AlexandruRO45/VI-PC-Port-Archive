@@ -89,6 +89,45 @@ def check_scatter_diagnostic(path):
     print("Permissive scatter diagnostics identify the caller index and page after address sorting and rollback")
 
 
+def allocation_failure(path):
+    """The test build throws where the mapping paths allocate.
+
+    A C++ exception must not cross xmem.dll's C ABI: both calls return a failure with
+    ERROR_NOT_ENOUGH_MEMORY, and the control maps the same page once the injection is off.
+    """
+    os.environ["X2W_XMEM_PERMISSIVE"] = "1"
+    library = C.WinDLL(str(Path(path).resolve()), use_last_error=True, winmode=0x900)
+    kernel = C.WinDLL("kernelbase.dll", use_last_error=True)
+    pointer, number, dword = C.c_void_p, C.c_size_t, C.c_ulong
+    allocate = bind(library, "XMemAllocatePhysicalPages", [number, C.POINTER(number), C.POINTER(number)], C.c_int)
+    free_pages = bind(library, "XMemFreePhysicalPages", [number, C.POINTER(number)], C.c_int)
+    contiguous = bind(library, "XMemMapPhysicalPages", [pointer, number, C.POINTER(number)], pointer)
+    reserve = bind(kernel, "VirtualAlloc2", [pointer, pointer, number, dword, dword, pointer, dword], pointer)
+    free = bind(kernel, "VirtualFree", [pointer, number, dword], C.c_int)
+
+    count, token = number(1), number()
+    assert allocate(PHYSICAL_64K, C.byref(count), C.byref(token)) and count.value == 1, C.get_last_error()
+    base = reserve(pointer(-1), None, PAGE_BYTES, WIN_RESERVE | RESERVE_PLACEHOLDER, NOACCESS, None, 0)
+    assert base, C.get_last_error()
+    try:
+        for failure in ("X2W_XMEM_TEST_ALLOC_FAILURE_BATCH", "X2W_XMEM_TEST_ALLOC_FAILURE_SECTION"):
+            os.environ[failure] = "1"
+            try:
+                C.set_last_error(0)
+                assert not contiguous(base, 1, C.byref(token)), f"{failure}: the allocation failure was not reported"
+                assert C.get_last_error() == 8, f"{failure}: error {C.get_last_error()}, expected 8"
+            finally:
+                del os.environ[failure]
+        assert contiguous(base, 1, C.byref(token)) == base, C.get_last_error()
+        assert C.c_uint32.from_address(base).value == 0
+        assert contiguous(base, 1, None) == base
+    finally:
+        contiguous(base, 1, None)
+        free(base, 0, WIN_RELEASE)
+        free_pages(1, C.byref(token))
+    print("allocation failures return ERROR_NOT_ENOUGH_MEMORY")
+
+
 def main(path):
     check_permissive_count(path)
     check_scatter_diagnostic(path)
@@ -178,5 +217,7 @@ if __name__ == "__main__":
         permissive_count(sys.argv[1], int(sys.argv[3]))
     elif len(sys.argv) == 3 and sys.argv[2] == "--scatter-failure":
         scatter_failure(sys.argv[1])
+    elif len(sys.argv) == 3 and sys.argv[2] == "--allocation-failure":
+        allocation_failure(sys.argv[1])
     else:
         main(sys.argv[1])

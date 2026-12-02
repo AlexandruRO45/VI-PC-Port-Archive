@@ -47,6 +47,14 @@ int main()
     expect(!is_compute_builder_module(L""), "empty path");
     expect(!is_compute_builder_module(L"C:\\Games\\"), "directory path");
     expect(!is_compute_builder_module(L"C:\\Games\\XboxBvhBuilder.dll\\"), "trailing slash has no basename");
+    expect(is_compute_builder_module(L"C:\\Games/Sub\\XboxBvhBuilder.dll"), "mixed-slash path");
+    expect(is_compute_builder_module(L"\\\\server\\share\\XboxBvhBuilder.dll"), "UNC path");
+    expect(!is_compute_builder_module(L"bvh.dll"), "too-short name");
+    // A null pointer is not a testable input here: the module takes its path by std::wstring_view,
+    // whose pointer constructor is nonnull, so passing nullptr is undefined behaviour (g++
+    // -Werror=nonnull rejects the call outright). The default-constructed empty view is the
+    // closest well-defined equivalent of a null path, and it has no basename.
+    expect(!is_compute_builder_module(std::wstring_view()), "default-constructed view has no basename");
 
     char slots[BuilderGateState::max_pipelines + 1]{};
 
@@ -81,6 +89,46 @@ int main()
     // A repeated creation updates the entry instead of duplicating it.
     expect(gate.note_pipeline(&slots[3], true, true), "repeat an existing builder pipeline");
     expect(gate.tracked() == 3 && gate.with_pso() == 3, "the repeated pointer does not add an entry");
+
+    // A repeated note with the other real state moves with_pso in both directions, and repeating
+    // note_pso on an already-real pipeline leaves it unchanged.
+    expect(gate.note_pipeline(&slots[3], true, false), "toggle a real pipeline back to missing");
+    expect(gate.tracked() == 3 && gate.with_pso() == 2, "toggling back to missing drops the PSO count");
+    expect_decision(gate, true, BuilderGateDecision::refuse_missing, "the toggled pipeline refuses again");
+    expect(gate.note_pipeline(&slots[3], true, true), "toggle the pipeline back to real");
+    expect(gate.tracked() == 3 && gate.with_pso() == 3, "toggling back to real restores the PSO count");
+    expect_decision(gate, true, BuilderGateDecision::allow, "the toggled set is allowed again");
+    gate.note_pso(&slots[3]);
+    expect(gate.tracked() == 3 && gate.with_pso() == 3, "note_pso of an already-real pipeline is a no-op");
+
+    // missing_at walks a partial set: a missing entry yields its pointer, a real entry yields
+    // nullptr, and any index at or past the tracked count yields nullptr.
+    BuilderGateState partial(true);
+    expect(partial.note_pipeline(&slots[0], true, false), "partial set: first pipeline is missing");
+    expect(partial.note_pipeline(&slots[1], true, true), "partial set: second pipeline is real");
+    expect(partial.note_pipeline(&slots[2], true, false), "partial set: third pipeline is missing");
+    expect(partial.missing_at(0) == &slots[0], "the first entry is missing");
+    expect(partial.missing_at(1) == nullptr, "the real entry is not missing");
+    expect(partial.missing_at(2) == &slots[2], "the third entry is missing");
+    expect(partial.missing_at(partial.tracked()) == nullptr, "index == tracked is past the table");
+    expect(partial.missing_at(partial.tracked() + 1) == nullptr, "an out-of-range index is not missing");
+    partial.note_pso(&slots[0]);
+    expect(partial.missing_at(0) == nullptr, "the filled first entry is no longer missing");
+    expect(partial.missing_at(2) == &slots[2], "the third entry is still missing");
+
+    // builder_gate_reason names every decision exactly, including the default for an invalid value.
+    expect(std::strcmp(x2w_startup::builder_gate_reason(BuilderGateDecision::unchanged), "unchanged") == 0,
+           "unchanged reason");
+    expect(std::strcmp(x2w_startup::builder_gate_reason(BuilderGateDecision::allow), "allow") == 0,
+           "allow reason");
+    expect(std::strcmp(x2w_startup::builder_gate_reason(BuilderGateDecision::refuse_missing),
+                       "not every builder pipeline has a desktop pipeline") == 0,
+           "refuse_missing reason");
+    expect(std::strcmp(x2w_startup::builder_gate_reason(BuilderGateDecision::refuse_off),
+                       "the builder is off for the rest of the run") == 0,
+           "refuse_off reason");
+    expect(std::strcmp(x2w_startup::builder_gate_reason(static_cast<BuilderGateDecision>(99)), "unknown") == 0,
+           "invalid decision reason");
 
     // One failed on-the-spot creation latches the builder off for the rest of the run.
     BuilderGateState failed(true);

@@ -721,6 +721,7 @@ bool case2_same_address_and_slot70_reuse(Context& c, bool on, void* title_mem)
     // Also exercise slot 70 once more after T1 retired, then release heap and T2.
     invoke<void>(c.guest, 70, &r8_desc, &srv_in, h1);
     c.release(T2);
+    if (!c.sync(c.direct) || !c.sync(c.gated)) return false;
     if (!c.stays("T_addr2 kept while slot70 SRV live", "T_addr2 freed while SRV slots live")) return false;
     heap.Reset();
     if (on) T2.freed = true;
@@ -756,6 +757,7 @@ bool case3_written_textures_cleanup(Context& c, bool on, void* title_mem, void* 
     if (!c.sync(c.direct) || !c.holds(Dc.guest.Get(), 33, "RGBA8 reuse after BC7 retirement")) return false;
     if (!SUCCEEDED(c.reset_list(L))) return false;
     c.release(Tc);
+    if (!c.sync(c.direct) || !c.sync(c.gated)) return false;
     if (on) Tc.freed = true;
     return c.settle("T_rgba_after_bc7 retired", "T_rgba_after_bc7 kept");
 }
@@ -785,6 +787,7 @@ bool case4_descriptor_and_view_reuse(Context& c, bool on, void* mem1, void* mem2
     invoke<void>(c.guest, 18, Tv1.guest.Get(), &srv, h1);
     invoke<void>(c.guest, 24, 1u, h2, h1, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     c.release(Tv1);
+    if (!c.sync(c.direct) || !c.sync(c.gated)) return false;
     if (!c.stays("Tv1 held by heap1 and heap2", "Tv1 freed while two SRV descriptors hold it")) return false;
     heap1.Reset();
     if (!c.stays("Tv1 held by heap2 copy", "Tv1 freed while copied SRV in heap2 holds it")) return false;
@@ -793,6 +796,7 @@ bool case4_descriptor_and_view_reuse(Context& c, bool on, void* mem1, void* mem2
     if (on) Tv1.freed = true;
     if (!c.settle("Tv1 retired after descriptor overwrite", "Tv1 kept after all SRV descriptors overwritten")) return false;
     c.release(Tv2);
+    if (!c.sync(c.direct) || !c.sync(c.gated)) return false;
     if (!c.stays("Tv2 held by overwritten heap2[0]", "Tv2 freed while SRV descriptor holds it")) return false;
     heap2.Reset();
     if (on) Tv2.freed = true;
@@ -989,6 +993,7 @@ bool case7_draw_samples_slot133_texture(Context& c, void* title_mem)
     invoke<void>(c.guest, 18, target.Get(), &replaced, view_cpu);
 
     // Draining while the closed list still names the texture keeps it retained, after its final Release too.
+    if (!c.sync(c.gated)) return false;
     for (int i = 0; i < 8; ++i) {
         c.drain_once();
         if (!c.sync(c.direct)) return false;
@@ -1320,7 +1325,7 @@ bool case9_view_slot_fallback(Context& c, bool on, void* tracked_memory, void* u
     ComPtr<IUnknown> tracked_heap = c.make_descriptor_heap("fallback rtv heap", D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1);
     invoke<void>(c.guest, 20, tracked.guest.Get(), &rtv, invoke<UINT64>(tracked_heap.Get(), 9));
     c.release(tracked);
-    if (!c.sync(c.direct)) return false;
+    if (!c.sync(c.direct) || !c.sync(c.gated)) return false;
     if (on) tracked.freed = true;
     if (!c.settle("class texture with a refused RTV in a tracked slot",
                   "a refused view in a tracked slot kept the texture out of the retire class"))
@@ -1333,7 +1338,7 @@ bool case9_view_slot_fallback(Context& c, bool on, void* tracked_memory, void* u
         return false;
     invoke<void>(c.guest, 20, untracked.guest.Get(), &rtv, desktop_heap->GetCPUDescriptorHandleForHeapStart().ptr);
     c.release(untracked);
-    if (!c.sync(c.direct)) return false;
+    if (!c.sync(c.direct) || !c.sync(c.gated)) return false;
     return c.settle("class texture with a refused RTV in an untracked slot",
                     "the untracked-descriptor fallback did not keep the texture retained");
 }

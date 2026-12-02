@@ -172,6 +172,10 @@ def store(directory, consumer, dxc, env):
         'out-of-order static sampler', original)
     check_manifest_refusal('out-of-order static sampler', original + 'smp 1 0 0 0 0\n',
                            'a sampler that is not a plain static one')
+    # The translator's heap token texture lines (GPU-selected textures read through view tokens) are named, not bound.
+    for case, line in (('heap token view', 'srv 1 heaptok\n'), ('heap token dimension table', 'srv 1 heaptokdims\n'),
+                       ('heap token miss counter', 'uav 1 heaptokmiss\n'), ('heap token word', 'udsrc 3 heaptok null\n')):
+        check_manifest_refusal(case, original + line, 'heap token textures are not bound yet')
     assert original.count('\nud 3\n') == 1, ('entry count mismatch', original)
     check_manifest_refusal('entry count mismatch', original.replace('\nud 3\n', '\nud 4\n'),
                            'entry value, input or output count')

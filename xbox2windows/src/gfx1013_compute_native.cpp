@@ -813,7 +813,7 @@ static std::optional<Symbol> byte_descriptor_field(const Inst &i, const State &s
     return {};
 }
 State transfer(const Inst &i, State s, bool wave64, bool graphics, bool heap_window, bool direct,
-                 bool narrow_wave64 = false) {
+                 bool narrow_wave64 = false, bool heap_tokens = false) {
     auto set = [&](unsigned n, Symbol v) {
         if (n >= s.size())
             refuse(i.pc, "invalid SGPR");
@@ -882,7 +882,8 @@ State transfer(const Inst &i, State s, bool wave64, bool graphics, bool heap_win
             Symbol v{};
             if (heap_address) {
                 v = {Symbol::Type::indexed_descriptor, compute_resource_heap, (i.b & 0xfffff) + 4 * j, base.index_mask, i.pc};
-            } else if (graphics && i.op == 3 && base.type == Symbol::Type::table && base.value == compute_resource_heap) {
+            } else if ((graphics || (heap_tokens && offset_reg != gfx1013::reg::null)) && i.op == 3 &&
+                       base.type == Symbol::Type::table && base.value == compute_resource_heap) {
                 const bool fixed = offset_reg == gfx1013::reg::null || index.type == Symbol::Type::constant;
                 const Word offset = (i.b & 0xfffff) + (offset_reg != gfx1013::reg::null && fixed ? index.value : 0);
                 v = {Symbol::Type::indexed_descriptor, base.value, offset + 4*j,
@@ -1063,7 +1064,7 @@ std::map<unsigned, Inst> fixed_vertex_loads(const string &code) {
     return found ? result : std::map<unsigned, Inst>{};
 }
 Program parse(const string &code, unsigned entry, const State &initial, bool graph, bool graphics=false, bool wave64=false, bool fixed_vertex=false,
-              bool heap_window=false, bool narrow_wave64=false) {
+              bool heap_window=false, bool narrow_wave64=false, bool heap_tokens=false) {
     Program p;
     p.graphics_wave64 = graphics && wave64;
     if ((entry & 3) || entry >= code.size() || code.size() > 1u << 20)
@@ -1112,7 +1113,7 @@ Program parse(const string &code, unsigned entry, const State &initial, bool gra
         auto k = work.front();
         work.pop_front();
         auto &i = p.code[k];
-        auto after = transfer(i, p.before[k], wave64, graphics, heap_window, graph, narrow_wave64);
+        auto after = transfer(i, p.before[k], wave64, graphics, heap_window, graph, narrow_wave64, heap_tokens);
         auto merge = [&](size_t t) {
             bool changed = !p.reached[t];
             auto &in = p.before[t];
@@ -1902,6 +1903,153 @@ void lower_blocks(Emit &e) {
             out << "}\n";
     }
 }
+// GPU-selected heap textures (view tokens). A consumer of a token load: the image instruction and its dimension.
+struct HeapTokenLoad {
+    unsigned pc, dim;
+};
+// SGPR ranges {first, count} an instruction may read, widened where the operand width is not known exactly. Anything
+// that cannot be listed (an encoding without a case here, indexed SGPR moves) reads everything.
+static std::vector<std::pair<unsigned, unsigned>> conservative_sgpr_reads(const Inst &i) {
+    std::vector<std::pair<unsigned, unsigned>> out;
+    auto add = [&](unsigned first, unsigned count) {
+        if (first < 106) out.emplace_back(first, count);
+    };
+    const bool wide = i.name.find("64") != Name::npos;
+    switch (i.enc) {
+    case Encoding::Sop1: case Encoding::Sop2: case Encoding::Sopc: case Encoding::Sopk: case Encoding::Vop1:
+    case Encoding::Vop2: case Encoding::Vopc: case Encoding::Vop3: case Encoding::Mix: case Encoding::QuadCompare:
+        for (unsigned k = 0; k < 3; ++k)
+            add(i.src[k], wide ? 2 : 1);
+        if (i.enc == Encoding::Sopk) add(i.dst, 1);
+        break;
+    case Encoding::Smem:
+        add(i.src[0], i.op >= 8 ? 4 : 2);
+        add(i.b >> 25, 1);
+        break;
+    case Encoding::Mubuf:
+        if (i.name.substr(0, 7) == "global_") add((i.b >> 16) & 127, 2);
+        else add(((i.b >> 16) & 31) * 4, 4);
+        add(i.b >> 24, 1);
+        break;
+    case Encoding::Image:
+        add(((i.b >> 21) & 31) * 4, 4);
+        break;
+    case Encoding::Sopp: case Encoding::Lds: case Encoding::Export: case Encoding::Interp:
+        // Control flow, local data share, export and interpolation read no SGPR below 106 (M0 and EXEC are above it).
+        break;
+    default:
+        // An encoding this function does not list (the graphics fetch and fixed-function pseudo encodings) may read
+        // any SGPR: the program is then not eligible when a token word is live.
+        out.emplace_back(0, 106);
+        break;
+    }
+    // The lane mask of v_cndmask_b32 (VOP3 src2) is one SGPR in wave32 and a pair in wave64, and the width is not known
+    // here: count the pair.
+    if (i.name == "v_cndmask_b32" && (i.enc == Encoding::Vop2 || i.enc == Encoding::Vop3 || i.enc == Encoding::Mix))
+        add(i.src[2], 2);
+    if (i.name.find("movrel") != Name::npos)
+        out.emplace_back(0, 106);
+    return out;
+}
+// The pre-pass of the heap token route. Every reached s_load_dwordx8 from the resource heap with an SGPR offset is a
+// token load. The program is eligible when every later read of the eight words (until they are overwritten) is the
+// T# of an image_load, image_load_mip, image_sample_l, image_sample_lz, image_gather4_lz (2D) or image_get_resinfo of
+// dimension 1D, 2D or 2D array, without D16; a copy, a numeric read, a store, a comparison, cube or 3D use, a
+// partial use or a read of the words by an instruction this function cannot place makes it not eligible. `p` is
+// the analysis with heap_tokens set. Returns false when there is no token load.
+static bool heap_token_eligible(const Program &p, std::vector<HeapTokenLoad> &consumers) {
+    consumers.clear();
+    std::vector<size_t> loads;
+    for (size_t n = 0; n < p.code.size(); ++n) {
+        const auto &i = p.code[n];
+        if (!p.reached[n] || i.enc != Encoding::Smem || i.op != 3 || (i.b >> 25) == 125) continue;
+        const auto &base = p.before[n].at(i.src[0]);
+        if (base.type == Symbol::Type::table && base.value == compute_resource_heap)
+            loads.push_back(n);
+    }
+    if (loads.empty()) return false;
+    // A descriptor address formed by s_add_u32 (heap_offset_add) is another way into the heap, with its own contract.
+    for (size_t n = 0; n < p.code.size(); ++n) {
+        const auto &i = p.code[n];
+        if (p.reached[n] && i.enc == Encoding::Smem && i.op == 2 && (i.b >> 25) == 125 &&
+            p.before[n].at(i.src[0]).type == Symbol::Type::heap_offset)
+            return false;
+    }
+    for (const size_t l : loads) {
+        const auto &load = p.code[l];
+        if (load.dst + 8 > 106) return false;
+        // The instructions that can run after this load. A word of the load that reaches one of them without being
+        // overwritten, but not as the exact token symbol (a join with a path that skipped the load loses it), is a read
+        // the second analysis could not place: the load is not eligible.
+        std::vector<bool> after(p.code.size());
+        {
+            std::vector<size_t> pending;
+            const auto visit = [&](size_t n) {
+                if (!after[n]) { after[n] = true; pending.push_back(n); }
+            };
+            const auto successors = [&](size_t n) {
+                const auto &i = p.code[n];
+                if (i.branch()) {
+                    const auto t = p.at.find(i.target());
+                    if (t != p.at.end()) visit(t->second);
+                }
+                if (i.name != "s_endpgm" && !(i.branch() && i.op == 2) && n + 1 < p.code.size()) visit(n + 1);
+            };
+            successors(l);
+            while (!pending.empty()) {
+                const size_t n = pending.back();
+                pending.pop_back();
+                successors(n);
+            }
+        }
+        for (size_t n = 0; n < p.code.size(); ++n) {
+            if (n == l || !p.reached[n]) continue;
+            const auto &state = p.before[n];
+            std::array<bool, 106> token{};
+            bool any = false;
+            for (unsigned r = 0; r < 106; ++r) {
+                const auto &s = state[r];
+                token[r] = s.type == Symbol::Type::indexed_descriptor && s.value == compute_resource_heap &&
+                           s.definition == load.pc;
+                any |= token[r];
+            }
+            const auto &i = p.code[n];
+            if (after[n]) {
+                auto reads = conservative_sgpr_reads(i);
+                if (i.enc == Encoding::Image) reads.emplace_back(((i.b >> 16) & 31) * 4, 8);
+                for (const auto &[first, count] : reads)
+                    for (unsigned r = first; r < first + count && r < 106; ++r)
+                        if (r >= load.dst && r < load.dst + 8 && !token[r] && !state[r].numeric() &&
+                            !(state[r].type == Symbol::Type::indexed_descriptor && state[r].value == compute_resource_heap))
+                            return false;
+            }
+            if (!any) continue;
+            if (i.enc == Encoding::Image) {
+                const unsigned base = ((i.b >> 16) & 31) * 4;
+                unsigned held = 0;
+                for (unsigned j = 0; j < 8; ++j) held += base + j < 106 && token[base + j];
+                if (held) {
+                    const unsigned dim = (i.a >> 3) & 7;
+                    const bool op_ok = i.op == 0 || i.op == 1 || i.op == 14 || i.op == 36 || i.op == 39 ||
+                                       (i.op == 71 && dim == 1);
+                    if (held != 8 || !op_ok || (dim != 0 && dim != 1 && dim != 5) || (i.b >> 31)) return false;
+                    for (unsigned j = 1; j < 8; ++j) {
+                        auto expected = state[base];
+                        expected.offset += 4 * j;
+                        if (!(state[base + j] == expected)) return false;
+                    }
+                    if (std::none_of(consumers.begin(), consumers.end(),
+                                     [&](const auto &c) { return c.pc == i.pc && c.dim == dim; }))
+                        consumers.push_back({i.pc, dim});
+                }
+            }
+            for (const auto &[first, count] : conservative_sgpr_reads(i))
+                for (unsigned r = first; r < first + count && r < 106; ++r)
+                    if (token[r]) return false;
+        }
+    }
+    return true;
+}
 #include "gfx1013_direct_compute.inl"
 #include "gfx1013_direct_graphics.inl"
 #include "gfx1013_direct_mesh.inl"
@@ -2038,6 +2186,25 @@ static NativeComputeShader translate_program(const ComputeRequest &request, unsi
     const bool heap_window = direct_dxil && (heap_view == HeapViewContract::raw_buffer ||
                                              heap_view == HeapViewContract::raw_and_typed_dword);
     auto program = parse(request.code, entry, initial, direct_dxil, false, wave64, false, heap_window, narrow_wave64);
+    // A GPU-selected texture loaded with s_load_dwordx8 from the resource heap: when every such load is only used as the
+    // T# of a supported image instruction, translate the program on the analysis that keeps the byte address.
+    std::vector<HeapTokenLoad> token_consumers;
+    bool heap_tokens = false;
+    bool token_candidate = false;
+    for (size_t n = 0; direct_dxil && !stage && n < program.code.size() && !token_candidate; ++n) {
+        const auto &i = program.code[n];
+        if (program.reached[n] && i.enc == Encoding::Smem && i.op == 3 && (i.b >> 25) != 125) {
+            const auto &base = program.before[n].at(i.src[0]);
+            token_candidate = base.type == Symbol::Type::table && base.value == compute_resource_heap;
+        }
+    }
+    if (token_candidate) {
+        auto tokens = parse(request.code, entry, initial, direct_dxil, false, wave64, false, heap_window, narrow_wave64, true);
+        if (heap_token_eligible(tokens, token_consumers)) {
+            program = std::move(tokens);
+            heap_tokens = true;
+        }
+    }
     Emit emit{{}, program,layout->Desc_1_1};
     emit.result.constants = constants;
     if (!lds)
@@ -2055,6 +2222,8 @@ static NativeComputeShader translate_program(const ComputeRequest &request, unsi
         compiler.narrow_wave64 = narrow_wave64;
         compiler.heap_view = heap_view;
         compiler.heap_window = heap_window;
+        compiler.heap_tokens = heap_tokens;
+        compiler.heap_token_consumers = token_consumers;
         for (size_t i = 0; i < program.code.size(); ++i) {
             const auto& inst = program.code[i];
             if (!program.reached[i]) continue;

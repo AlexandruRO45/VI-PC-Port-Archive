@@ -40,6 +40,13 @@ from startup_compute_translate_check import state_a
 from startup_stream_check import gfx2hlsl as G
 
 
+
+
+def native_revision():
+    """native_compute_output_revision of src/native_compute_output.h: the marker a current native manifest ends with."""
+    import re
+    header = Path(__file__).resolve().parent.parent / "src" / "native_compute_output.h"
+    return int(re.search(r"native_compute_output_revision\s*=\s*(\d+)", header.read_text()).group(1))
 def dispatch(directory, consumer, env, mode, *, probe=False):
     out = directory / 'out.bin'
     out.unlink(missing_ok=True)
@@ -118,7 +125,7 @@ def main(consumer, dxc, adapter):
             assert len(lines(result, 'Dispatch(3, 2, 2) refused: ' + reason)) == 1, result.stderr[-3000:]
 
         # Reuse working bytecode to isolate the manifest gate from native adapter requirements.
-        manifest.write_bytes(python_manifest + b'native 1\n')
+        manifest.write_bytes(python_manifest + b'native %d\n' % native_revision())
         got, result = dispatch(directory, consumer, env, 'dispatch')
         assert got == expected and not lines(result, 'refused:'), result.stderr[-3000:]
         hlsl.write_bytes(python_hlsl)

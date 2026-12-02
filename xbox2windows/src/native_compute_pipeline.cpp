@@ -52,6 +52,7 @@ NativeComputePipeline create_native_compute_pipeline(ID3D12Device *device, Shade
     if (!program.image_fields.empty())
         throw std::runtime_error("image descriptor field words are not bound by NativeComputePipeline");
     pipeline.stride_sources = std::move(program.stride_sources);
+    pipeline.token_words = program.heap_token_words ? 5u : 0u;
     for (const auto &block : pipeline.constants)
         pipeline.constant_words += block.count;
     pipeline.srv_count = counts[0];
@@ -71,7 +72,7 @@ NativeComputePipeline create_native_compute_pipeline(ID3D12Device *device, Shade
     D3D12_DESCRIPTOR_RANGE ranges[2]{};
     for (const auto &b : pipeline.bindings)
         pipeline.atomic_views += b.kind == ComputeViewKind::indexed_atomic_uav;
-    const auto b0_words = pipeline.constant_words + static_cast<unsigned>(pipeline.stride_sources.size());
+    const auto b0_words = pipeline.constant_words + static_cast<unsigned>(pipeline.stride_sources.size()) + pipeline.token_words;
     if (unsigned(bool(counts[0])) + unsigned(bool(counts[1])) + b0_words +
         2 * pipeline.atomic_views > D3D12_MAX_ROOT_COST)
         throw UnsupportedComputeShader("indexed atomic view metadata exceeds root parameter budget");
@@ -97,7 +98,7 @@ NativeComputePipeline create_native_compute_pipeline(ID3D12Device *device, Shade
         param.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         param.Constants = {b.shader_register + 1, 0, 2};
     }
-    const UINT root_flags = (pipeline.heap_indexed ? 0x400u : 0u)           // CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED
+    const UINT root_flags = (pipeline.heap_indexed || pipeline.token_words ? 0x400u : 0u)         // CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED
                             | (pipeline.sampler_heap_indexed ? 0x800u : 0u); // SAMPLER_HEAP_DIRECTLY_INDEXED
     D3D12_ROOT_SIGNATURE_DESC desc{param_count, params.data(), static_cast<UINT>(samplers.size()), samplers.data(),
                                    static_cast<D3D12_ROOT_SIGNATURE_FLAGS>(root_flags)};
@@ -123,6 +124,8 @@ void NativeComputePipeline::bind(ID3D12GraphicsCommandList *list, ID3D12Descript
         throw std::runtime_error("compute root constants missing");
     if (atomic.size() != atomic_views)
         throw std::runtime_error("indexed atomic view metadata missing");
+    // The heap token words (token_words) are not bound here: no runtime reads them yet (the manifest reader refuses the
+    // lines), and a caller that needs them, as the fixture does, sets them after bind().
     if (strides.size() != stride_sources.size())
         throw std::runtime_error("compute descriptor stride metadata missing");
     const bool views = srv_count || uav_count || heap_indexed;
@@ -151,7 +154,7 @@ void NativeComputePipeline::bind(ID3D12GraphicsCommandList *list, ID3D12Descript
         list->SetComputeRoot32BitConstants(parameter, constant_words, words, 0);
     if (!strides.empty())
         list->SetComputeRoot32BitConstants(parameter, static_cast<UINT>(strides.size()), strides.data(), constant_words);
-    if (constant_words || !strides.empty()) ++parameter;
+    if (constant_words || !strides.empty() || token_words) ++parameter;
     for (const auto &shape : atomic) {
         const unsigned pair[]{shape.stride, shape.count};
         list->SetComputeRoot32BitConstants(parameter++, 2, pair, 0);
