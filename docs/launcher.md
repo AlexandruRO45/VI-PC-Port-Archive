@@ -41,7 +41,7 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
   own messages: Starting, Building the runtime, Preparing shaders, Running, Exited with code N (a guess from the text;
   the log is the truth). Only one thing runs at a time: while it runs PLAY is replaced by Stop, which, after a
   confirmation, ends the process and everything it started (`taskkill /T /F`; on Linux the process group).
-- **Settings**: the page of the mockup (`leonida-notes`' launcher mockup, approved by OreoFR): cards in two columns
+- **Settings**: the page of the launcher mockup OreoFR chose: cards in two columns
   with switches, segmented choices and lists, a short line under some options and the longer text when the pointer
   rests on one; saved with **Save** (or when the window closes):
   - *Picture*: the profile (Series S is `-SeriesS`; Series X is the script's default), DLSS (off is `-NoDlss`), the
