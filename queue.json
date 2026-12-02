@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T00:32:43Z",
+  "generated_at": "2026-12-02T00:34:46Z",
   "counts": {
     "total_open_scanned": 936,
     "gate_passing_candidates": 503,
-    "needing_tests": 170,
+    "needing_tests": 171,
     "ready_to_merge": 53,
-    "llm_cached": 170,
-    "llm_calls_this_run": 0
+    "llm_cached": 171,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -507,6 +507,41 @@
         "Stacked PR on unmerged commits (#1448, #1316) with multiple rebases and conflict resolutions in build.rs, pso.rs, and shaders.rs; merge stat",
         "Hardcoded MAX_TABLE_WORDS (8192) is justified by one device's observed driver failure; the limit may not hold across drivers or GPUs.",
         "XCL_COMPACT_NEST is an env var read once via OnceLock and warns on invalid input; behavior across process lifetimes and warm-settings cachin"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3613,
+      "title": "D3D12.X: system-memory sparse pools (#2987) give back heaps whose tiles are all free",
+      "url": "https://github.com/xcl-dev/xcl/pull/3613",
+      "author": "throny",
+      "base": "main",
+      "head_sha": "24a84ca327cdbed51c37f2622585b2ea89d77336",
+      "updated_at": "2026-12-02T00:33:17Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "vasanex"
+      ],
+      "disagrees": true,
+      "testing_hint": "Run the new unit test a_system_memory_heap_with_all_tiles_free_is_given_back, then a 60s smoke with XCL_SPARSE_SYSMEM=1 and with it unset, checking that sys_pool_bytes drops after tiles free and that output matches the d",
+      "red_flags": [
+        "take_sys_tile reuses a retired heap via retired.pop() without checking the sparse fence mark, unlike the retire-wait rule. The GPU may still",
+        "unsafe impl Send for SysPools wraps ID3D12Heap handles in a global Mutex; the thread-safety rationale is a one-line comment.",
+        "Diff is truncated before the submit-path and remaining call-site changes, so those hunks could not be reviewed."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

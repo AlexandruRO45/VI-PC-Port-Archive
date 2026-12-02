@@ -1940,6 +1940,20 @@
       "test_tier": 2,
       "testing_hint": "Run the new an_idle_allocators_books_go_before_its_last_release unit test and the existing release_probe tests. Then smoke-test command allocator create/release cycles, including address reuse across threads, to confirm "
     },
+    "3613:24a84ca327cdbed51c37f2622585b2ea89d77336": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "take_sys_tile reuses a retired heap via retired.pop() without checking the sparse fence mark, unlike the retire-wait rule. The GPU may still",
+        "unsafe impl Send for SysPools wraps ID3D12Heap handles in a global Mutex; the thread-safety rationale is a one-line comment.",
+        "Diff is truncated before the submit-path and remaining call-site changes, so those hunks could not be reviewed."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the new unit test a_system_memory_heap_with_all_tiles_free_is_given_back, then a 60s smoke with XCL_SPARSE_SYSMEM=1 and with it unset, checking that sys_pool_bytes drops after tiles free and that output matches the d"
+    },
     "3614:4179a5a59e50520bab7f0be8b608a0e8625a2db1": {
       "gpu_targets": [
         "nvidia",
