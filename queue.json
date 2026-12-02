@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T05:20:54Z",
+  "generated_at": "2026-12-02T05:26:56Z",
   "counts": {
-    "total_open_scanned": 965,
-    "gate_passing_candidates": 540,
-    "needing_tests": 199,
+    "total_open_scanned": 966,
+    "gate_passing_candidates": 541,
+    "needing_tests": 200,
     "ready_to_merge": 63,
-    "llm_cached": 199,
+    "llm_cached": 200,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -3097,6 +3097,38 @@
         "The pixel_history.rs diff is cut off, so the record copy and decoding code could not be reviewed.",
         "The README hunk is about 25 lines, but the PR says the README change is three lines.",
         "Pixel-history hooks sit on every draw and dispatch path, and XCL_SKIP_PS can drop draws; the off-by-default cost and skip behaviour need che"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3640,
+      "title": "D3D12.X: XCL_PIXEL_HISTORY follows two-pass mesh draws and names their arguments",
+      "url": "https://github.com/xcl-dev/xcl/pull/3640",
+      "author": "vasanex",
+      "base": "main",
+      "head_sha": "4908fa2ea019986d1378e4cf2b19ad12cf2c97cf",
+      "updated_at": "2026-12-02T05:11:29Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_PIXEL_HISTORY set, confirm two-pass DispatchMesh and ExecuteIndirect draws are followed with group counts and root args in xcl.log. Also check that XCL_SKIP_PS skips only the named pixel shaders and that unset r",
+      "red_flags": [
+        "pixel_history.rs is a new 942-line file, but the diff shown is truncated mid-doc-comment, so its body cannot be reviewed",
+        "Hooks in draw, indirect, mesh and dispatch paths add GPU copies and state changes that could alter timing or behavior when the feature is en",
+        "graphics_bound now returns None for skipped pixel shaders, which changes the draw-path control flow and needs a check that bind state is not"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

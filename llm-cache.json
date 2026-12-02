@@ -2184,6 +2184,20 @@
       "test_tier": 2,
       "testing_hint": "Force a PresentX copy wait timeout (e.g. XCL_PRESENT_WAIT_MS=1) and confirm xcl.log shows the numbered warning. Without the variable, confirm the default 2000 ms wait is unchanged."
     },
+    "3640:4908fa2ea019986d1378e4cf2b19ad12cf2c97cf": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "pixel_history.rs is a new 942-line file, but the diff shown is truncated mid-doc-comment, so its body cannot be reviewed",
+        "Hooks in draw, indirect, mesh and dispatch paths add GPU copies and state changes that could alter timing or behavior when the feature is en",
+        "graphics_bound now returns None for skipped pixel shaders, which changes the draw-path control flow and needs a check that bind state is not"
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_PIXEL_HISTORY set, confirm two-pass DispatchMesh and ExecuteIndirect draws are followed with group counts and root args in xcl.log. Also check that XCL_SKIP_PS skips only the named pixel shaders and that unset r"
+    },
     "3641:5b78630f9f7d3036c3b9392571c9d4eb81fb3410": {
       "gpu_targets": [
         "nvidia",
