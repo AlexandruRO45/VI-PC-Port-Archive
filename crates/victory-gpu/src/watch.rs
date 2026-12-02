@@ -1694,6 +1694,17 @@ static PUBLISHED: Bits = Bits::new();
 /// no view.
 static PROTECTED: Bits = Bits::new();
 
+/// Blocks currently being armed or reopened outside the global `GUARDS` lock
+/// by [`protect_here_striped`] / [`cover_striped`] (`VICTORY_GUARD_SHARDED=1`):
+/// set under `GUARDS` ahead of `VirtualProtect(PAGE_READONLY)` and cleared
+/// only after committing into `g.protected` or restoring `PAGE_READWRITE`.
+/// Fast paths that skip `GUARDS` check `ARMING` alongside `PROTECTED`, and a
+/// write fault on an arming block waits briefly until arming finishes.
+static ARMING: Bits = Bits::new();
+
+#[cfg(test)]
+static GUARD_STRIPED_PRE_VP_HOOK: Mutex<Option<Box<dyn FnMut(usize) + Send>>> = Mutex::new(None);
+
 /// The blocks the title's bytes were put in beside their guards
 /// ([`put_beside`]) and that no asking has told as written since. Such a
 /// block is as it was else: read-only, clean, and an asking that finds its
@@ -2034,9 +2045,9 @@ fn open_page(at: usize) -> bool {
         return false;
     }
     let mut open = pages_open(block);
-    // (Looked at again with the lock held: one guarded no more is opened the
-    // whole way, or has been.)
-    if !PROTECTED.any(block, block + 1) {
+    // (Looked at again with the lock held: one guarded no more, or still
+    // arming under striped guards, is opened the whole way, or has been.)
+    if !PROTECTED.any(block, block + 1) || ARMING.any(block, block + 1) {
         return false;
     }
     let had = open.get(&block).copied();
@@ -2239,17 +2250,21 @@ fn settle(g: &mut Guards) {
         for &other in &others {
             g.clean.remove(other);
             PUBLISHED.clear(other);
+            g.bump_epoch(other);
         }
         if g.protected.remove(block) {
             g.clean.remove(block);
             PUBLISHED.clear(block);
-            PROTECTED.clear(block);
             forget_pages(block);
             // (Opened whole by a fault: hot, `VICTORY_GUARD_PAGES_HOT_MS`.)
             if pages_on() {
                 pages_hot(block);
             }
         }
+        // Always clear `PROTECTED` and bump the block's epoch when a fault
+        // opened it, even if a striped guard has not committed `g.protected`
+        // yet.
+        PROTECTED.clear(block);
         g.opened_at(block, at, hot);
         // (Another fault may have told the same views: they are not clean
         // now, and its own block keeps them so, `protect_alias`.)
@@ -2299,8 +2314,13 @@ pub(crate) fn guards_any(at: usize, len: usize) -> bool {
 /// `wrapping_add`). `weight`: how much of the block's share it is.
 pub(crate) fn put_beside(block: usize, weight: u32, put: impl FnOnce(usize)) -> Beside {
     use std::sync::atomic::Ordering::Relaxed;
-    // (Being opened by a fault that took no lock: guarded no more.)
-    if !light() || !view_guard() || !PROTECTED.any(block, block + 1) || OPENING.any(block, block + 1) {
+    // (Being opened by a fault that took no lock, or mid-arming: guarded no more.)
+    if !light()
+        || !view_guard()
+        || !PROTECTED.any(block, block + 1)
+        || OPENING.any(block, block + 1)
+        || ARMING.any(block, block + 1)
+    {
         return Beside::Cannot;
     }
     let count = put_count(block);
@@ -2337,6 +2357,7 @@ pub(crate) fn nothing_put(block: usize) -> bool {
 
 /// The title is about to write block by block around `at`: as by a fault.
 pub(crate) fn opened_for_writing(at: usize) {
+    let _vp = lock_vp_all();
     let mut g = guards();
     if open(&mut g, at, at + 1) != 0 {
         g.opened(at / BLOCK);
@@ -2732,6 +2753,10 @@ fn hot() -> Option<std::time::Duration> {
     }
 }
 
+/// Power-of-two slots for [`Guards::epochs`]: per-slot monotonic invalidation
+/// counters used by striped guarding (`VICTORY_GUARD_SHARDED=1`).
+const EPOCH_SLOTS: usize = 4096;
+
 struct Guards {
     /// Blocks we made read-only.
     protected: Blocks,
@@ -2759,9 +2784,23 @@ struct Guards {
     /// Blocks opened by a write fault, when ([`rest`]), and how long they
     /// rest for being written again and again ([`hot`]; zero if not).
     opened: std::collections::HashMap<usize, (std::time::Instant, std::time::Duration), std::hash::BuildHasherDefault<PageHash>>,
+    /// Per-slot invalidation epochs bumped on every open, unguard, settle,
+    /// remap, split, or new-view arrival under `GUARDS`.
+    epochs: [u64; EPOCH_SLOTS],
 }
 
 impl Guards {
+    #[inline]
+    fn epoch(&self, block: usize) -> u64 {
+        self.epochs[block & (EPOCH_SLOTS - 1)]
+    }
+
+    #[inline]
+    fn bump_epoch(&mut self, block: usize) {
+        let slot = &mut self.epochs[block & (EPOCH_SLOTS - 1)];
+        *slot = slot.wrapping_add(1);
+    }
+
     fn left_alone(&self, block: usize) -> bool {
         self.kernel.iter().chain(&self.changing).any(|&(first, last)| (first..last).contains(&block))
     }
@@ -2779,6 +2818,7 @@ impl Guards {
     /// A write fault opened `block` at `at`; `hot`, as the faulting thread
     /// found [`hot`].
     fn opened_at(&mut self, block: usize, at: std::time::Instant, hot: Option<std::time::Duration>) {
+        self.bump_epoch(block);
         const MANY: usize = 1 << 13;
         if self.opened.len() >= MANY {
             self.opened.retain(|_, (at, hot)| at.elapsed() < (*hot).max(std::time::Duration::from_millis(50)));
@@ -2821,7 +2861,140 @@ static GUARDS: Mutex<Guards> = Mutex::new(Guards {
     changing: Vec::new(),
     aliased: Blocks::new(),
     opened: std::collections::HashMap::with_hasher(std::hash::BuildHasherDefault::new()),
+    epochs: [0; EPOCH_SLOTS],
 });
+
+/// Cache-line-aligned native Windows `SRWLOCK` stripe so adjacent stripes do
+/// not false-share and [`VpStripes`] carries only an 8-byte `u64` bitmask on
+/// the stack (safe inside the vectored exception handler without inflating its
+/// stack frame or touching the allocator).
+#[repr(align(64))]
+struct VpStripeLock(std::cell::UnsafeCell<windows_sys::Win32::System::Threading::SRWLOCK>);
+
+// SAFETY: Windows `SRWLOCK` is designed for cross-thread exclusive locking via
+// `AcquireSRWLockExclusive` / `ReleaseSRWLockExclusive`.
+unsafe impl Sync for VpStripeLock {}
+
+impl VpStripeLock {
+    const fn new() -> Self {
+        Self(std::cell::UnsafeCell::new(windows_sys::Win32::System::Threading::SRWLOCK {
+            Ptr: std::ptr::null_mut(),
+        }))
+    }
+
+    #[inline]
+    fn lock(&self) {
+        // SAFETY: `self.0` is a valid, pinned static `SRWLOCK`.
+        unsafe { windows_sys::Win32::System::Threading::AcquireSRWLockExclusive(self.0.get()) };
+    }
+
+    /// # Safety
+    /// Caller must currently hold this stripe exclusively on the current thread.
+    #[inline]
+    unsafe fn unlock(&self) {
+        // SAFETY: caller holds this stripe exclusively.
+        unsafe { windows_sys::Win32::System::Threading::ReleaseSRWLockExclusive(self.0.get()) };
+    }
+}
+
+/// 64 address-striped locks (4 MiB per stripe: 64 blocks of 64 KiB) that sit
+/// strictly outside [`GUARDS`] in the lock order (`VP_STRIPE[i < j]` ->
+/// `GUARDS`). With `VICTORY_GUARD_SHARDED=1` (off by default), guarding runs
+/// `soft_runs`, `VirtualProtect(PAGE_READONLY)`, `VirtualQuery` and
+/// `elsewhere` outside `GUARDS` while holding only the target 4 MiB stripe(s),
+/// so threads guarding disjoint regions do not serialize on `GUARDS` while
+/// `open`, kernel writes and remaps stay serialized with `VirtualProtect` on
+/// the same stripe. After procotos-art's RFC #413 patches 01, 05 and 06 (MIT-0).
+const VP_STRIPES: usize = 64;
+static VP_STRIPE: [VpStripeLock; VP_STRIPES] = [const { VpStripeLock::new() }; VP_STRIPES];
+
+#[cfg(test)]
+static STRIPED_IN_TEST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn guard_sharded() -> bool {
+    #[cfg(test)]
+    if STRIPED_IN_TEST.load(std::sync::atomic::Ordering::Relaxed) {
+        return true;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_GUARD_SHARDED").is_some_and(|v| v == "1"))
+}
+
+/// Holds zero or more `VP_STRIPE` locks as an 8-byte bitmask (zero heap
+/// allocation, minimal stack footprint for the vectored exception handler).
+struct VpStripes(u64);
+
+impl Drop for VpStripes {
+    #[inline]
+    fn drop(&mut self) {
+        let mut mask = self.0;
+        while mask != 0 {
+            let idx = mask.trailing_zeros() as usize;
+            // SAFETY: bit `idx` was set immediately after acquiring `VP_STRIPE[idx]`.
+            unsafe { VP_STRIPE[idx].unlock() };
+            mask &= mask - 1;
+        }
+    }
+}
+
+#[inline]
+fn lock_vp_range(first: usize, last: usize) -> VpStripes {
+    if !guard_sharded() || first >= last {
+        return VpStripes(0);
+    }
+    let first_s = first >> 6;
+    let last_s = (last - 1) >> 6;
+    let mask = if last_s.saturating_sub(first_s) + 1 >= VP_STRIPES {
+        u64::MAX
+    } else {
+        let mut m = 0u64;
+        for s in first_s..=last_s {
+            m |= 1u64 << (s & (VP_STRIPES - 1));
+        }
+        m
+    };
+    let mut held = VpStripes(0);
+    let mut todo = mask;
+    while todo != 0 {
+        let idx = todo.trailing_zeros() as usize;
+        VP_STRIPE[idx].lock();
+        held.0 |= 1u64 << idx;
+        todo &= todo - 1;
+    }
+    held
+}
+
+#[inline]
+fn lock_vp_all() -> VpStripes {
+    if !guard_sharded() {
+        return VpStripes(0);
+    }
+    let mut held = VpStripes(0);
+    for (idx, stripe) in VP_STRIPE.iter().enumerate() {
+        stripe.lock();
+        held.0 |= 1u64 << idx;
+    }
+    held
+}
+
+/// Holds `GUARDS` (dropped first) inside `VpStripes` (dropped second).
+struct GuardsWithVp {
+    g: std::sync::MutexGuard<'static, Guards>,
+    _vp: VpStripes,
+}
+
+impl std::ops::Deref for GuardsWithVp {
+    type Target = Guards;
+    fn deref(&self) -> &Guards {
+        &self.g
+    }
+}
+
+impl std::ops::DerefMut for GuardsWithVp {
+    fn deref_mut(&mut self) -> &mut Guards {
+        &mut self.g
+    }
+}
 
 /// The guards' lock, with what faults opened without it settled first
 /// ([`settle`]).
@@ -3065,19 +3238,18 @@ fn guard_parts(start: usize, end: usize) -> Option<Vec<(usize, u16)>> {
     }
     install();
     let g = guards_timed();
-    let (g, written) = guard_locked(g, first, last);
-    drop(g);
+    let written = guard_locked(g, first, last);
     Some(written)
 }
 
 /// [`guard`] of the blocks `[first, last)`, known to be view memory, with the guards' lock `g` held on
-/// entry; the lock (taken anew) is handed back with the blocks written. Its callers hold the range
+/// entry; releases `g` before returning the blocks written. Its callers hold the range
 /// ([`Asking`]).
 fn guard_locked(
     g: std::sync::MutexGuard<'static, Guards>,
     first: usize,
     last: usize,
-) -> (std::sync::MutexGuard<'static, Guards>, Vec<(usize, u16)>) {
+) -> Vec<(usize, u16)> {
     // The holes that an ordinary commit may have filled, with no word of the
     // runtime's. Windows is asked with the lock not held (the range is, no
     // other thread asks about it: `ASKING`); what the runtime tells meanwhile
@@ -3092,7 +3264,7 @@ fn guard_locked(
             // Nothing written, mapped or new since the range was last taken.
             #[cfg(feature = "diagnostics")]
             tally(3, 1);
-            return (g, Vec::new());
+            return Vec::new();
         }
         let unsure = g.absent.range(first..last).filter(|block| !g.held.contains(*block)).collect();
         drop(g);
@@ -3135,79 +3307,140 @@ fn guard_locked(
     // The parts of each told: all of it, but for blocks a fault opened by
     // the page.
     let mut parts = vec![WHOLE; written.len()];
-    let mut run: Option<(usize, usize)> = None;
-    for (k, &block) in written.iter().enumerate() {
-        if let Some((from, to)) = run
-            && to != block
-        {
-            protect(&mut g, from, to);
-            run = None;
-            // Faults of the title's wait for the lock: each block is done on
-            // its own, and looked at anew below.
-            drop(g);
-            g = guards_timed();
-        }
-        // Opened by a fault that took no lock, or another view of such a
-        // block's page, and not settled yet: told as written, and left as it
-        // is (`OPENING`).
-        if unsettled(block, block + 1) {
-            if let Some((from, to)) = run.take() {
-                protect(&mut g, from, to);
+    if guard_sharded() {
+        let mut to_protect: Vec<(usize, u64)> = Vec::new();
+        let mut re_cover: Vec<(usize, u64)> = Vec::new();
+        for (k, &block) in written.iter().enumerate() {
+            if unsettled(block, block + 1) {
+                continue;
             }
-            continue;
-        }
-        // Pages of it opened by write faults ([`open_page`]). Of a block the
-        // guards hold guarded, its other pages are read-only, so those pages
-        // are what was written: told alone, and guarded again (unless the
-        // block rests). Of one opened whole since, or no more what it was,
-        // the notes are let go and it is told whole, as any other.
-        if PARTLY.any(block, block + 1) {
+            if PARTLY.any(block, block + 1) {
+                if g.protected.contains(block) {
+                    let mask = close_pages(block, rest);
+                    if mask != 0 && g.clean.contains(block) && !BESIDE.any(block, block + 1) {
+                        parts[k] = mask;
+                        GUARD_PAGES[2].fetch_add(u64::from(mask.count_ones()), std::sync::atomic::Ordering::Relaxed);
+                        GUARD_PAGES[3].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        continue;
+                    }
+                } else {
+                    forget_pages(block);
+                }
+            }
+            if BESIDE.take(block) {
+                put_count(block).store(0, std::sync::atomic::Ordering::Relaxed);
+            }
             if g.protected.contains(block) {
+                if !g.clean.contains(block) {
+                    re_cover.push((block, g.epoch(block)));
+                }
+            } else if !g.foreign.contains(&block) && !g.left_alone(block) && !g.rests(block, rest) {
+                to_protect.push((block, g.epoch(block)));
+            }
+        }
+        // Release global `GUARDS` before `soft_runs`, `VirtualProtect`,
+        // `VirtualQuery` and `elsewhere`: each contiguous run takes only its
+        // 4 MiB `VP_STRIPE` lock(s).
+        drop(g);
+        let mut newly_protected: Vec<(usize, u64)> = Vec::new();
+        if !to_protect.is_empty() {
+            let soft = soft_runs(first * BLOCK, (last - first) * BLOCK);
+            let mut i = 0;
+            while i < to_protect.len() {
+                let mut j = i + 1;
+                while j < to_protect.len() && to_protect[j].0 == to_protect[j - 1].0 + 1 {
+                    j += 1;
+                }
+                #[cfg(feature = "diagnostics")]
+                crate::faultbook::note(
+                    crate::faultbook::What::Taken,
+                    to_protect[i].0,
+                    to_protect[j - 1].0 + 1,
+                    0,
+                );
+                protect_here_striped(&to_protect[i..j], &soft, rest, &mut newly_protected);
+                i = j;
+            }
+        }
+        if !newly_protected.is_empty() || !re_cover.is_empty() {
+            cover_striped(&newly_protected, &re_cover, rest);
+        }
+    } else {
+        let mut run: Option<(usize, usize)> = None;
+        for (k, &block) in written.iter().enumerate() {
+            if let Some((from, to)) = run
+                && to != block
+            {
+                protect(&mut g, from, to);
+                run = None;
+                // Faults of the title's wait for the lock: each block is done on
+                // its own, and looked at anew below.
+                drop(g);
+                g = guards_timed();
+            }
+            // Opened by a fault that took no lock, or another view of such a
+            // block's page, and not settled yet: told as written, and left as it
+            // is (`OPENING`).
+            if unsettled(block, block + 1) {
                 if let Some((from, to)) = run.take() {
                     protect(&mut g, from, to);
                 }
-                let mask = close_pages(block, rest);
-                // (Clean but for those pages, and nothing put in beside the
-                // guard: else whole, below.)
-                if mask != 0 && g.clean.contains(block) && !BESIDE.any(block, block + 1) {
-                    parts[k] = mask;
-                    GUARD_PAGES[2].fetch_add(u64::from(mask.count_ones()), std::sync::atomic::Ordering::Relaxed);
-                    GUARD_PAGES[3].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    continue;
-                }
-            } else {
-                forget_pages(block);
-            }
-        }
-        // Told as written by this, and read by the caller after.
-        if BESIDE.take(block) {
-            put_count(block).store(0, std::sync::atomic::Ordering::Relaxed);
-        }
-        if g.protected.contains(block) {
-            // Read-only by way of another view of its page, or not clean
-            // because one could not be made so. (Or clean, and bytes were put
-            // in beside the guard: it stays.)
-            if let Some((from, to)) = run.take() {
-                protect(&mut g, from, to);
-            }
-            if g.clean.contains(block) {
                 continue;
             }
-            if cover(&mut g, block, block + 1) {
-                g.clean.insert(block);
+            // Pages of it opened by write faults ([`open_page`]). Of a block the
+            // guards hold guarded, its other pages are read-only, so those pages
+            // are what was written: told alone, and guarded again (unless the
+            // block rests). Of one opened whole since, or no more what it was,
+            // the notes are let go and it is told whole, as any other.
+            if PARTLY.any(block, block + 1) {
+                if g.protected.contains(block) {
+                    if let Some((from, to)) = run.take() {
+                        protect(&mut g, from, to);
+                    }
+                    let mask = close_pages(block, rest);
+                    // (Clean but for those pages, and nothing put in beside the
+                    // guard: else whole, below.)
+                    if mask != 0 && g.clean.contains(block) && !BESIDE.any(block, block + 1) {
+                        parts[k] = mask;
+                        GUARD_PAGES[2].fetch_add(u64::from(mask.count_ones()), std::sync::atomic::Ordering::Relaxed);
+                        GUARD_PAGES[3].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        continue;
+                    }
+                } else {
+                    forget_pages(block);
+                }
             }
-        } else if !g.foreign.contains(&block) && !g.left_alone(block) && !g.rests(block, rest) {
-            run = Some((run.map_or(block, |r| r.0), block + 1));
-        } else if let Some((from, to)) = run.take() {
+            // Told as written by this, and read by the caller after.
+            if BESIDE.take(block) {
+                put_count(block).store(0, std::sync::atomic::Ordering::Relaxed);
+            }
+            if g.protected.contains(block) {
+                // Read-only by way of another view of its page, or not clean
+                // because one could not be made so. (Or clean, and bytes were put
+                // in beside the guard: it stays.)
+                if let Some((from, to)) = run.take() {
+                    protect(&mut g, from, to);
+                }
+                if g.clean.contains(block) {
+                    continue;
+                }
+                if cover(&mut g, block, block + 1) {
+                    g.clean.insert(block);
+                }
+            } else if !g.foreign.contains(&block) && !g.left_alone(block) && !g.rests(block, rest) {
+                run = Some((run.map_or(block, |r| r.0), block + 1));
+            } else if let Some((from, to)) = run.take() {
+                protect(&mut g, from, to);
+            }
+        }
+        if let Some((from, to)) = run {
             protect(&mut g, from, to);
         }
-    }
-    if let Some((from, to)) = run {
-        protect(&mut g, from, to);
+        drop(g);
     }
     #[cfg(feature = "diagnostics")]
     crate::faultbook::note(crate::faultbook::What::Asked, first, last, written.len() as u64);
-    (g, written.into_iter().zip(parts).collect())
+    written.into_iter().zip(parts).collect()
 }
 
 /// Whether a submission guards the view memory its lists refresh in one go on its thread, after its
@@ -3270,13 +3503,9 @@ pub(crate) fn guard_ahead(ranges: &[(usize, usize)]) {
     let blocks = merged(pieces);
     let _held = Askings::hold_or_all(blocks.clone());
     let mut written = Vec::new();
-    let mut g = guards_timed();
     for &(first, last) in &blocks {
-        let (back, w) = guard_locked(g, first, last);
-        g = back;
-        written.extend(w);
+        written.extend(guard_locked(guards_timed(), first, last));
     }
-    drop(g);
     if !written.is_empty() {
         let mut j = journal_mut();
         let now = next_asking();
@@ -3536,6 +3765,391 @@ fn protect_here(g: &mut Guards, from: usize, to: usize) {
     }
 }
 
+/// Out-of-`GUARDS` striped version of [`protect_here`] (`VICTORY_GUARD_SHARDED=1`):
+/// holds only the 4 MiB [`VP_STRIPE`] lock(s) for `[from, to)` across
+/// `VirtualProtect(PAGE_READONLY)` and `VirtualQuery`, acquiring `GUARDS` only
+/// for brief metadata checks and commits. Inserts committed blocks into
+/// `g.protected` (not `g.clean`) and appends them to `newly_protected` so
+/// [`cover_striped`] marks them clean only after every alias view is covered.
+fn protect_here_striped(
+    run: &[(usize, u64)],
+    soft: &[(usize, usize)],
+    rest: std::time::Duration,
+    newly_protected: &mut Vec<(usize, u64)>,
+) {
+    use windows_sys::Win32::System::Memory::{PAGE_READONLY, PAGE_READWRITE, VirtualProtect};
+    if run.is_empty() {
+        return;
+    }
+    let (from, to) = (run[0].0, run[run.len() - 1].0 + 1);
+    let _vp = lock_vp_range(from, to);
+
+    // Phase 1 (brief `GUARDS`): filter still-eligible blocks whose epoch did
+    // not change since `guard_locked` (rejecting any block unmapped/freed in
+    // the gap so `VirtualProtect` never touches reused allocator pages), and
+    // mark `ARMING` + `PROTECTED` ahead of `VirtualProtect`.
+    let in_books = |block: usize| soft.iter().any(|&(at, n)| at <= block * BLOCK && (block + 1) * BLOCK <= at + n);
+    let mut eligible: Vec<(usize, u64)> = Vec::with_capacity(run.len());
+    {
+        let mut g = guards_timed();
+        for &(block, snap_epoch) in run {
+            if g.epoch(block) != snap_epoch
+                || unsettled(block, block + 1)
+                || g.protected.contains(block)
+                || g.foreign.contains(&block)
+                || g.left_alone(block)
+                || g.rests(block, rest)
+            {
+                continue;
+            }
+            if PARTLY.any(block, block + 1) {
+                forget_pages(block);
+            }
+            if in_books(block) {
+                PROTECTED.set(block);
+                g.protected.insert(block);
+                SOFT_GUARDS[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                newly_protected.push((block, snap_epoch));
+                continue;
+            }
+            ARMING.set(block);
+            PROTECTED.set(block);
+            eligible.push((block, snap_epoch));
+        }
+    }
+    if eligible.is_empty() {
+        return;
+    }
+
+    #[cfg(test)]
+    {
+        if let Some(hook) = GUARD_STRIPED_PRE_VP_HOOK.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            for &(block, _) in &eligible {
+                hook(block);
+            }
+        }
+    }
+
+    // Phase 2 (outside `GUARDS`, under `VP_STRIPE`): run `VirtualProtect` + `VirtualQuery`.
+    let vp_set = |r_from: usize, r_to: usize| -> bool {
+        let mut old = 0;
+        #[cfg(feature = "diagnostics")]
+        let started = std::time::Instant::now();
+        // SAFETY: title view memory; only its protection changes.
+        let mut done = unsafe {
+            VirtualProtect(
+                (r_from * BLOCK) as *const _,
+                (r_to - r_from) * BLOCK,
+                PAGE_READONLY,
+                &mut old,
+            ) != 0
+        };
+        if done && !matches!(old, PAGE_READWRITE | PAGE_READONLY) {
+            // SAFETY: restore unexpected protection.
+            unsafe { VirtualProtect((r_from * BLOCK) as *const _, (r_to - r_from) * BLOCK, old, &mut old) };
+            done = false;
+        }
+        #[cfg(feature = "diagnostics")]
+        {
+            tally(5, (r_to - r_from) as u64);
+            tally(8, started.elapsed().as_nanos() as u64);
+        }
+        done
+    };
+
+    let mut succeeded: Vec<(usize, u64)> = Vec::with_capacity(eligible.len());
+    let mut absent_blocks: Vec<(usize, bool)> = Vec::new();
+    let known_h = known_holes();
+    let mut i = 0;
+    while i < eligible.len() {
+        let r_from = eligible[i].0;
+        let mut j = i + 1;
+        while j < eligible.len() && eligible[j].0 == eligible[j - 1].0 + 1 {
+            j += 1;
+        }
+        let r_to = eligible[j - 1].0 + 1;
+        if vp_set(r_from, r_to) {
+            succeeded.extend_from_slice(&eligible[i..j]);
+        } else {
+            let mut uncommitted_until = r_from;
+            for &(block, prev_epoch) in &eligible[i..j] {
+                if block >= uncommitted_until && vp_set(block, block + 1) {
+                    succeeded.push((block, prev_epoch));
+                    continue;
+                }
+                PROTECTED.clear(block);
+                ARMING.clear(block);
+                if block >= uncommitted_until {
+                    uncommitted_until = uncommitted_end(block);
+                    #[cfg(feature = "diagnostics")]
+                    tally(9, 1);
+                }
+                if block < uncommitted_until {
+                    absent_blocks.push((block, known_h && placeholder(block)));
+                }
+            }
+        }
+        i = j;
+    }
+
+    // Phase 3 (brief `GUARDS`, after `settle`): commit into `g.protected` only
+    // if no concurrent unlocked fault, partial-page open, or remap raced with
+    // Phase 2; otherwise reopen the page writable under `VP_STRIPE`.
+    let mut reopen: Vec<usize> = Vec::new();
+    if !succeeded.is_empty() || !absent_blocks.is_empty() {
+        let mut g = guards_timed();
+        for (block, prev_epoch) in succeeded {
+            if commit_striped_block(&mut g, block, prev_epoch, rest) {
+                ARMING.clear(block);
+                newly_protected.push((block, prev_epoch));
+            } else {
+                if !g.protected.contains(block) {
+                    forget_pages(block);
+                }
+                reopen.push(block);
+            }
+        }
+        for (block, is_held) in absent_blocks {
+            if !g.left_alone(block) {
+                g.absent.insert(block);
+                if is_held {
+                    g.held.insert(block);
+                }
+            }
+        }
+    }
+    for block in reopen {
+        reopen_striped_block(block);
+    }
+}
+
+/// Phase-3 commit predicate for a block protected outside `GUARDS`.
+fn commit_striped_block(g: &mut Guards, block: usize, prev_epoch: u64, rest: std::time::Duration) -> bool {
+    if !unsettled(block, block + 1)
+        && !PARTLY.any(block, block + 1)
+        && PROTECTED.any(block, block + 1)
+        && g.epoch(block) == prev_epoch
+        && !g.left_alone(block)
+        && !g.rests(block, rest)
+    {
+        g.protected.insert(block);
+        true
+    } else {
+        false
+    }
+}
+
+/// Restores `PAGE_READWRITE`, clears `PROTECTED`, and clears `ARMING` last for
+/// a block whose Phase-2 `VirtualProtect(PAGE_READONLY)` succeeded but whose
+/// Phase-3 commit was rejected. Caller holds the block's `VP_STRIPE` lock and
+/// does not hold `GUARDS`.
+#[inline]
+fn reopen_striped_block(block: usize) {
+    use windows_sys::Win32::System::Memory::{PAGE_READONLY, PAGE_READWRITE, VirtualProtect};
+    let mut old = 0;
+    // SAFETY: block was just made `PAGE_READONLY` by us; restore `PAGE_READWRITE`
+    // only if it is still ours (`PAGE_READONLY | PAGE_READWRITE`).
+    unsafe {
+        if VirtualProtect((block * BLOCK) as *const _, BLOCK, PAGE_READWRITE, &mut old) != 0
+            && !matches!(old, PAGE_READONLY | PAGE_READWRITE)
+        {
+            VirtualProtect((block * BLOCK) as *const _, BLOCK, old, &mut old);
+        }
+    }
+    PROTECTED.clear(block);
+    ARMING.clear(block);
+}
+
+/// Out-of-`GUARDS` striped version of [`cover`] (`VICTORY_GUARD_SHARDED=1`):
+/// runs `elsewhere`, `soft_block`, and alias `VirtualProtect(PAGE_READONLY)`
+/// outside `GUARDS` while holding only each alias block's 4 MiB `VP_STRIPE`.
+/// Marks blocks clean only in the final `GUARDS` pass after verifying every
+/// alias view is covered and no block or alias epoch changed since before
+/// `elsewhere`.
+fn cover_striped(newly_protected: &[(usize, u64)], re_cover: &[(usize, u64)], rest: std::time::Duration) {
+    use windows_sys::Win32::System::Memory::{PAGE_READONLY, PAGE_READWRITE, VirtualProtect};
+    let mut all_blocks: Vec<(usize, u64)> = Vec::with_capacity(newly_protected.len() + re_cover.len());
+    all_blocks.extend_from_slice(newly_protected);
+    all_blocks.extend_from_slice(re_cover);
+    all_blocks.sort_unstable_by_key(|&(b, _)| b);
+    all_blocks.dedup_by_key(|x| x.0);
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for &(b, _) in &all_blocks {
+        match spans.last_mut() {
+            Some((_, end)) if *end == b * BLOCK => *end += BLOCK,
+            _ => spans.push((b * BLOCK, (b + 1) * BLOCK)),
+        }
+    }
+    let mut entries: Vec<(usize, Vec<usize>)> =
+        spans.into_iter().flat_map(|(a, b)| elsewhere(a, b - a)).collect();
+    entries.sort_unstable_by_key(|&(page, _)| page);
+
+    if entries.is_empty() {
+        let mut g = guards_timed();
+        for &(b, b_epoch) in &all_blocks {
+            if g.protected.contains(b)
+                && g.epoch(b) == b_epoch
+                && !unsettled(b, b + 1)
+                && !BESIDE.any(b, b + 1)
+                && !PARTLY.any(b, b + 1)
+            {
+                g.clean.insert(b);
+            }
+        }
+        return;
+    }
+
+    let mut aliased_map: Vec<(usize, u64, Vec<usize>)> = Vec::with_capacity(all_blocks.len());
+    let mut to_protect: Vec<usize> = Vec::new();
+    let mut ob_epochs: std::collections::HashMap<usize, u64> = std::collections::HashMap::new();
+    {
+        let mut g = guards_timed();
+        let mut ei = 0usize;
+        for &(block, b_epoch) in &all_blocks {
+            while ei < entries.len() && entries[ei].0 / BLOCK < block {
+                ei += 1;
+            }
+            if !g.protected.contains(block) || g.epoch(block) != b_epoch {
+                continue;
+            }
+            let mut ob_list = Vec::new();
+            if ei < entries.len() && entries[ei].0 / BLOCK == block {
+                #[cfg(feature = "diagnostics")]
+                ALIASES[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                g.alias(block);
+                for &other in &entries[ei].1 {
+                    let ob = other / BLOCK;
+                    ob_list.push(ob);
+                    g.alias(ob);
+                    if PARTLY.any(ob, ob + 1) {
+                        if g.protected.contains(ob) {
+                            continue;
+                        }
+                        forget_pages(ob);
+                    }
+                    if g.protected.contains(ob) {
+                        ob_epochs.entry(ob).or_insert_with(|| g.epoch(ob));
+                    } else if !OPENING.any(ob, ob + 1) && !g.left_alone(ob) {
+                        to_protect.push(ob);
+                    }
+                }
+            }
+            aliased_map.push((block, b_epoch, ob_list));
+        }
+    }
+
+    if !to_protect.is_empty() {
+        to_protect.sort_unstable();
+        to_protect.dedup();
+        for ob in to_protect {
+            let is_soft = soft_block(ob);
+            let _vp = lock_vp_range(ob, ob + 1);
+            let prep: Option<u64> = {
+                let mut g = guards_timed();
+                // Verify under `VP_STRIPE[ob]` + `GUARDS` that `ob` is still a
+                // live mapped view (not unmapped and reused by the allocator
+                // since `elsewhere` ran). Holding `VP_STRIPE[ob]` prevents
+                // `title_memory_unmapping` from completing until `VirtualProtect`
+                // below finishes.
+                if !g.aliased.contains(ob)
+                    || crate::inplace::pages_of(ob * BLOCK).is_empty()
+                    || (PARTLY.any(ob, ob + 1) && g.protected.contains(ob))
+                {
+                    None
+                } else {
+                    if PARTLY.any(ob, ob + 1) {
+                        forget_pages(ob);
+                    }
+                    if OPENING.any(ob, ob + 1) || g.protected.contains(ob) || g.left_alone(ob) {
+                        if g.protected.contains(ob) {
+                            ob_epochs.entry(ob).or_insert_with(|| g.epoch(ob));
+                        }
+                        None
+                    } else if is_soft {
+                        PROTECTED.set(ob);
+                        g.protected.insert(ob);
+                        ob_epochs.insert(ob, g.epoch(ob));
+                        SOFT_GUARDS[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        None
+                    } else if g.rests(ob, rest) {
+                        None
+                    } else {
+                        let prev_epoch = g.epoch(ob);
+                        ARMING.set(ob);
+                        PROTECTED.set(ob);
+                        Some(prev_epoch)
+                    }
+                }
+            };
+            if let Some(prev_epoch) = prep {
+                let mut old = 0;
+                #[cfg(feature = "diagnostics")]
+                let started = std::time::Instant::now();
+                // SAFETY: title view memory; only its protection changes.
+                let done = unsafe { VirtualProtect((ob * BLOCK) as *const _, BLOCK, PAGE_READONLY, &mut old) } != 0;
+                #[cfg(feature = "diagnostics")]
+                {
+                    tally(5, 1);
+                    tally(8, started.elapsed().as_nanos() as u64);
+                }
+                if done && matches!(old, PAGE_READWRITE | PAGE_READONLY) {
+                    let committed = {
+                        let mut g = guards_timed();
+                        let ok = commit_striped_block(&mut g, ob, prev_epoch, rest);
+                        if ok {
+                            ARMING.clear(ob);
+                            ob_epochs.insert(ob, prev_epoch);
+                            #[cfg(feature = "diagnostics")]
+                            crate::faultbook::note(crate::faultbook::What::Alias, ob, 0, 0);
+                        } else if !g.protected.contains(ob) {
+                            forget_pages(ob);
+                        }
+                        ok
+                    };
+                    if !committed {
+                        reopen_striped_block(ob);
+                    }
+                } else {
+                    if done {
+                        // SAFETY: restore unexpected protection.
+                        unsafe { VirtualProtect((ob * BLOCK) as *const _, BLOCK, old, &mut old) };
+                    }
+                    PROTECTED.clear(ob);
+                    ARMING.clear(ob);
+                }
+            }
+        }
+    }
+
+    // Final brief `GUARDS` pass: mark only blocks that survived the middle pass
+    // clean, and only if neither the block nor any alias had its epoch bumped
+    // meanwhile and every alias view is protected and not partly open.
+    {
+        let mut g = guards_timed();
+        for (b, b_epoch, others) in &aliased_map {
+            if !g.protected.contains(*b)
+                || g.epoch(*b) != *b_epoch
+                || unsettled(*b, *b + 1)
+                || BESIDE.any(*b, *b + 1)
+                || PARTLY.any(*b, *b + 1)
+                || (!others.is_empty() && !g.aliased.contains(*b))
+            {
+                continue;
+            }
+            let covered = others.iter().all(|ob| {
+                !OPENING.any(*ob, *ob + 1)
+                    && !PARTLY.any(*ob, *ob + 1)
+                    && g.protected.contains(*ob)
+                    && g.aliased.contains(*ob)
+                    && ob_epochs.get(ob).is_some_and(|&expected| g.epoch(*ob) == expected)
+            });
+            if covered {
+                g.clean.insert(*b);
+            }
+        }
+    }
+}
+
 /// The end (exclusive) of the whole uncommitted blocks starting at `block`.
 fn uncommitted_end(block: usize) -> usize {
     use windows_sys::Win32::System::Memory::{
@@ -3576,6 +4190,7 @@ fn open(g: &mut Guards, start: usize, end: usize) -> usize {
                     // Before the first can be written.
                     g.clean.remove(other);
                     PUBLISHED.clear(other);
+                    g.bump_epoch(other);
                     continue;
                 }
                 g.unalias(other);
@@ -3602,6 +4217,7 @@ fn unguard(g: &mut Guards, blocks: &[usize]) {
         g.protected.remove(block);
         g.clean.remove(block);
         PUBLISHED.clear(block);
+        g.bump_epoch(block);
         // Opened whole: what faults noted of its pages goes.
         forget_pages(block);
     }
@@ -3632,7 +4248,8 @@ fn unguard(g: &mut Guards, blocks: &[usize]) {
 pub fn writing(at: usize, len: usize) {
     // The length is the title's (`fread`'s size times count, saturated).
     let last = at.saturating_add(len).div_ceil(BLOCK);
-    if !light() || PROTECTED.any(at / BLOCK, last) {
+    if !light() || PROTECTED.any(at / BLOCK, last) || ARMING.any(at / BLOCK, last) {
+        let _vp = lock_vp_all();
         let mut g = guards_timed();
         let opened = open(&mut g, at, at.saturating_add(len));
         #[cfg(feature = "diagnostics")]
@@ -3661,6 +4278,7 @@ pub fn kernel_writing(at: usize, len: usize) -> KernelWrite {
     materialize(at, len);
     let (first, last) = (at / BLOCK, at.saturating_add(len).div_ceil(BLOCK));
     {
+        let _vp = lock_vp_all();
         let mut g = guards_timed();
         open(&mut g, at, at.saturating_add(len));
         if len != 0 {
@@ -3753,11 +4371,13 @@ pub fn title_memory_written(at: usize, len: usize, pages: bool) {
             return;
         }
     }
-    // No block of the range read-only by our hand: nothing to count or open,
-    // and the guards' lock is not taken ([`lock_trim`]).
-    if !(lock_trim() && !PROTECTED.any(at / BLOCK, end.div_ceil(BLOCK))) {
+    // No block of the range read-only by our hand or mid-arming: nothing to
+    // count or open, and the guards' lock is not taken ([`lock_trim`]).
+    let (first, last) = (at / BLOCK, end.div_ceil(BLOCK));
+    if !(lock_trim() && !PROTECTED.any(first, last) && !ARMING.any(first, last)) {
+        let _vp = lock_vp_all();
         let mut g = guards();
-        let guarded = g.protected.range(at / BLOCK..end.div_ceil(BLOCK)).count() as u64;
+        let guarded = g.protected.range(first..last).count() as u64;
         if pages {
             WRITTEN[2].fetch_add(guarded, Relaxed);
         }
@@ -3800,16 +4420,25 @@ pub(crate) fn views_mapped(section: usize, offset: u64, len: usize) {
         return;
     }
     let ranges = crate::inplace::views_of_section(section, offset, len);
-    // (A block is noted in `PROTECTED` ahead of the look at its page's views
-    // that did not find this one yet.)
-    if !ranges.iter().any(|&(at, n)| PROTECTED.any(at / BLOCK, (at + n).div_ceil(BLOCK))) {
+    // (A block is noted in `PROTECTED`/`ARMING` ahead of the look at its page's
+    // views that did not find this one yet.)
+    if !ranges
+        .iter()
+        .any(|&(at, n)| PROTECTED.any(at / BLOCK, (at + n).div_ceil(BLOCK)) || ARMING.any(at / BLOCK, (at + n).div_ceil(BLOCK)))
+    {
         return;
     }
     // All of them, once one is guarded: another may have been made clean
     // since that look, relying on those that are opened here. And all
     // together: none may be writable while another is clean (who asks about
     // that one by its bits takes no lock).
+    let _vp = lock_vp_all();
     let mut g = guards();
+    for &(at, n) in &ranges {
+        for block in at / BLOCK..(at + n).div_ceil(BLOCK) {
+            g.bump_epoch(block);
+        }
+    }
     let blocks: Vec<usize> =
         ranges.iter().flat_map(|&(at, n)| g.protected.range(at / BLOCK..(at + n).div_ceil(BLOCK)).collect::<Vec<_>>()).collect();
     #[cfg(feature = "diagnostics")]
@@ -3827,12 +4456,14 @@ pub fn title_memory_splitting(at: usize, len: usize) {
     if others.is_empty() {
         return;
     }
+    let _vp = lock_vp_all();
     let mut g = guards();
     // (The view itself too: the part that stays is read-only until then. And
     // all of them told as written before the first is writable.)
     for &other in &others {
         g.clean.remove(other / BLOCK);
         PUBLISHED.clear(other / BLOCK);
+        g.bump_epoch(other / BLOCK);
     }
     open(&mut g, at, at.saturating_add(len));
     for other in others {
@@ -3964,6 +4595,7 @@ fn came_back(at: usize, write: bool) -> bool {
             return readable_view(at);
         }
         // (A refresh may have guarded the page that came back.)
+        let _vp = lock_vp_all();
         open(&mut guards(), at, at + 1) != 0 || writable(at)
     };
     let before = changes();
@@ -4093,6 +4725,7 @@ pub fn title_memory_unmapping(at: usize, len: usize) {
         g.clean.remove(block);
         PUBLISHED.clear(block);
         PROTECTED.clear(block);
+        g.bump_epoch(block);
         forget_pages(block);
     }
 }
@@ -4113,6 +4746,7 @@ pub fn title_memory_freed(at: usize, len: usize) {
     // intervals of neighbouring allocations were merged when noted.)
     let whole = len == 0 && crate::shadow::gpu_readonly_noted();
     crate::shadow::gpu_readonly_freed(at, if whole { allocation_end(at, at) - at } else { len });
+    let _vp = lock_vp_all();
     let mut g = guards();
     let first = at / BLOCK;
     let noted = [g.protected.range(first..).next(), g.absent.range(first..).next(), g.foreign.range(first..).next().copied()];
@@ -4137,6 +4771,9 @@ pub fn title_memory_freed(at: usize, len: usize) {
     let foreign: Vec<usize> = g.foreign.range(first..end).copied().collect();
     for block in foreign {
         g.foreign.remove(&block);
+    }
+    for block in first..end {
+        g.bump_epoch(block);
     }
     // (Memory that is still a view is not freed by that call, which fails:
     // it must not stay read-only.)
@@ -4247,7 +4884,7 @@ fn allocation_end(at: usize, inside: usize) -> usize {
 
 /// Tells what keeps track of what title memory shows; the guards, with no
 /// block of the range known unmapped.
-fn title_memory_changed(at: usize, len: usize) -> std::sync::MutexGuard<'static, Guards> {
+fn title_memory_changed(at: usize, len: usize) -> GuardsWithVp {
     // A placed texture there arrives, goes or changes with no descriptor
     // written.
     crate::descriptor::host::remapped(at, len);
@@ -4255,8 +4892,12 @@ fn title_memory_changed(at: usize, len: usize) -> std::sync::MutexGuard<'static,
     crate::inplace::views_gone(at, len);
     // And nothing stays in place over it.
     crate::inplace::title_memory_freeing(at, len);
+    let _vp = lock_vp_all();
     let mut g = guards();
     let range = at / BLOCK..at.saturating_add(len).div_ceil(BLOCK);
+    for block in range.clone() {
+        g.bump_epoch(block);
+    }
     // Nothing of the range is known any more: told as written at the next
     // asking anyway. (A bit left would keep a hole mapped there from being
     // known by its bits.)
@@ -4280,7 +4921,7 @@ fn title_memory_changed(at: usize, len: usize) -> std::sync::MutexGuard<'static,
     if hot().is_some() || cfg!(test) {
         g.opened.retain(|block, (_, hot)| hot.is_zero() || !range.contains(block));
     }
-    g
+    GuardsWithVp { g, _vp }
 }
 
 /// The runtime's way to make title memory it mapped only in its books
@@ -4385,6 +5026,7 @@ pub fn title_memory_made_real(at: usize, len: usize) {
     if len == 0 {
         return;
     }
+    let _vp = lock_vp_all();
     let mut g = guards();
     open(&mut g, at, at.saturating_add(len));
 }
@@ -4397,55 +5039,34 @@ pub(crate) fn install() {
         AddVectoredExceptionHandler, EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_CONTINUE_SEARCH,
         EXCEPTION_POINTERS,
     };
-    unsafe extern "system" fn on_write(info: *mut EXCEPTION_POINTERS) -> i32 {
-        let _fault = crate::timeline::span("a fault looked at");
-        // SAFETY: the system passes the exception being dispatched.
-        let r = unsafe { &*(*info).ExceptionRecord };
-        const READ: usize = 0;
-        const WRITE: usize = 1;
-        // A fault of our own copies (`crate::safecopy`): whatever it is, if
-        // it is not a block we guard, the copy fails and goes on from there.
-        let ours = crate::safecopy::failing_exit(r.ExceptionAddress as usize);
-        // SAFETY: as above.
-        let context = unsafe { (*info).ContextRecord };
+    #[inline(never)]
+    fn on_write_fault(
+        r: &windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_RECORD,
+        context: *mut windows_sys::Win32::System::Diagnostics::Debug::CONTEXT,
+        ours: Option<usize>,
+    ) -> i32 {
         let fail = move |exit: usize| {
             // SAFETY: the context the system passes, to go on from.
             unsafe { (*context).Rip = exit as u64 };
             EXCEPTION_CONTINUE_EXECUTION
         };
-        // Memory the runtime mapped lazily: mapped now, and the access is
-        // made again (any access, the title's or ours).
-        if r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION as NTSTATUS
-            && r.NumberParameters >= 2
-            && match soft() {
-                // (Counted by whose code it was: the title's own touch of a
-                // view is what the books cannot spare it.)
-                Some(soft) => (soft.fault)(r.ExceptionInformation[1], r.ExceptionAddress as usize),
-                None => materialize(r.ExceptionInformation[1], 1),
-            }
-        {
-            return EXCEPTION_CONTINUE_EXECUTION;
-        }
-        if r.ExceptionCode != EXCEPTION_ACCESS_VIOLATION as NTSTATUS
-            || r.NumberParameters < 2
-            || r.ExceptionInformation[0] != WRITE
-        {
-            return match ours {
-                Some(exit) => fail(exit),
-                None if r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION as NTSTATUS
-                    && r.NumberParameters >= 2
-                    && r.ExceptionInformation[0] == READ
-                    && came_back(r.ExceptionInformation[1], false) =>
-                {
-                    EXCEPTION_CONTINUE_EXECUTION
-                }
-                None => EXCEPTION_CONTINUE_SEARCH,
-            };
-        }
         let at = r.ExceptionInformation[1];
         let block = at / BLOCK;
+        // If a striped guard/cover is mid-Phase-2/Phase-3 (or reopening a
+        // rejected block), wait briefly until `ARMING` clears so neither
+        // `open_page` nor a title store observes a half-committed guard.
+        if ARMING.any(block, block + 1) {
+            let began = std::time::Instant::now();
+            while ARMING.any(block, block + 1) && began.elapsed().as_millis() < 10 {
+                std::thread::yield_now();
+            }
+            if !PROTECTED.any(block, block + 1) && writable(at) {
+                return EXCEPTION_CONTINUE_EXECUTION;
+            }
+        }
         if ours.is_none()
             && PROTECTED.any(block, block + 1)
+            && !ARMING.any(block, block + 1)
             // SAFETY: the context the system passes, to go on from.
             && crate::titlewrite::store(unsafe { &mut *context }, at)
         {
@@ -4454,7 +5075,7 @@ pub(crate) fn install() {
         // The 4 KiB page written alone (`VICTORY_GUARD_PAGES=1`), with no
         // lock of the guards': the rest of the block stays guarded. Else, or
         // if it cannot be, the block the whole way, as before.
-        if pages_on() && PROTECTED.any(block, block + 1) && open_page(at) {
+        if pages_on() && PROTECTED.any(block, block + 1) && !ARMING.any(block, block + 1) && open_page(at) {
             #[cfg(feature = "diagnostics")]
             {
                 crate::copystat::add(crate::copystat::C::GuardFaults, 1);
@@ -4537,6 +5158,7 @@ pub(crate) fn install() {
             let began = std::time::Instant::now();
             // (Let go again before the next look: the runtime wants the
             // guards to end a change.)
+            let _vp = lock_vp_all();
             let mut g = guards();
             #[cfg(feature = "diagnostics")]
             let waited = began.elapsed();
@@ -4544,6 +5166,7 @@ pub(crate) fn install() {
             if opened != 0 {
                 g.opened(block);
                 drop(g);
+                drop(_vp);
                 #[cfg(feature = "diagnostics")]
                 {
                     crate::copystat::add(crate::copystat::C::GuardFaults, 1);
@@ -4566,6 +5189,52 @@ pub(crate) fn install() {
             None if came_back(at, true) => EXCEPTION_CONTINUE_EXECUTION,
             None => EXCEPTION_CONTINUE_SEARCH,
         }
+    }
+    unsafe extern "system" fn on_write(info: *mut EXCEPTION_POINTERS) -> i32 {
+        let _fault = crate::timeline::span("a fault looked at");
+        // SAFETY: the system passes the exception being dispatched.
+        let r = unsafe { &*(*info).ExceptionRecord };
+        const READ: usize = 0;
+        const WRITE: usize = 1;
+        // A fault of our own copies (`crate::safecopy`): whatever it is, if
+        // it is not a block we guard, the copy fails and goes on from there.
+        let ours = crate::safecopy::failing_exit(r.ExceptionAddress as usize);
+        // SAFETY: as above.
+        let context = unsafe { (*info).ContextRecord };
+        // Memory the runtime mapped lazily: mapped now, and the access is
+        // made again (any access, the title's or ours).
+        if r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION as NTSTATUS
+            && r.NumberParameters >= 2
+            && match soft() {
+                // (Counted by whose code it was: the title's own touch of a
+                // view is what the books cannot spare it.)
+                Some(soft) => (soft.fault)(r.ExceptionInformation[1], r.ExceptionAddress as usize),
+                None => materialize(r.ExceptionInformation[1], 1),
+            }
+        {
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
+        if r.ExceptionCode != EXCEPTION_ACCESS_VIOLATION as NTSTATUS
+            || r.NumberParameters < 2
+            || r.ExceptionInformation[0] != WRITE
+        {
+            return match ours {
+                Some(exit) => {
+                    // SAFETY: the context the system passes, to go on from.
+                    unsafe { (*context).Rip = exit as u64 };
+                    EXCEPTION_CONTINUE_EXECUTION
+                }
+                None if r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION as NTSTATUS
+                    && r.NumberParameters >= 2
+                    && r.ExceptionInformation[0] == READ
+                    && came_back(r.ExceptionInformation[1], false) =>
+                {
+                    EXCEPTION_CONTINUE_EXECUTION
+                }
+                None => EXCEPTION_CONTINUE_SEARCH,
+            };
+        }
+        on_write_fault(r, context, ours)
     }
     static ONCE: std::sync::Once = std::sync::Once::new();
     // SAFETY: the handler only touches our guard state and protections.
@@ -7119,5 +7788,134 @@ mod ask_holds {
         assert!(j.any_written_after(10, 20, 7));
         assert!(j.any_written_after(10, 20, 5));
         assert!(!j.any_written_after(20, 30, 1));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod guard_striped_tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Memory::{
+        CreateFileMappingW, FILE_MAP_WRITE, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE,
+        MEMORY_BASIC_INFORMATION, MapViewOfFile, PAGE_READWRITE, UnmapViewOfFile, VirtualAlloc,
+        VirtualFree, VirtualQuery,
+    };
+
+    struct StripedGuard;
+    impl StripedGuard {
+        fn on() -> Self {
+            STRIPED_IN_TEST.store(true, Ordering::SeqCst);
+            Self
+        }
+    }
+    impl Drop for StripedGuard {
+        fn drop(&mut self) {
+            STRIPED_IN_TEST.store(false, Ordering::SeqCst);
+            *GUARD_STRIPED_PRE_VP_HOOK.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
+    /// Reproduces the Phase-2 vs concurrent-open race:
+    /// 1. Phase 1 snapshots `prev_open`, sets `ARMING` + `PROTECTED`, drops `GUARDS`.
+    /// 2. Hook fires before `VirtualProtect(PAGE_READONLY)`: verifies `ARMING`,
+    ///    advances `g.opened` and clears `PROTECTED` (as `settle` does).
+    /// 3. Phase 2's `VirtualProtect(PAGE_READONLY)` lands after the open.
+    /// 4. Phase 3 rejects commit and `reopen_striped_block` must restore
+    ///    `PAGE_READWRITE` and clear both `PROTECTED` and `ARMING`.
+    #[test]
+    fn striped_protect_reopens_block_when_open_races_phase2() {
+        let _one = crate::watch::test_books::one_at_a_time();
+        let _striped = StripedGuard::on();
+
+        // SAFETY: allocates one 64 KiB block of committed read-write memory.
+        let base = unsafe { VirtualAlloc(std::ptr::null(), BLOCK, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+        assert!(!base.is_null(), "VirtualAlloc failed");
+        let addr = base as usize;
+        assert_eq!(addr % BLOCK, 0);
+        let block = addr / BLOCK;
+
+        let saw_arming = Arc::new(AtomicBool::new(false));
+        let saw_arming_hook = saw_arming.clone();
+        *GUARD_STRIPED_PRE_VP_HOOK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move |b| {
+            if b == block {
+                if ARMING.any(block, block + 1) {
+                    saw_arming_hook.store(true, Ordering::Relaxed);
+                }
+                let mut g = guards();
+                g.opened(block);
+                PROTECTED.clear(block);
+            }
+        }));
+
+        let snap_epoch = guards().epoch(block);
+        let mut newly_protected = Vec::new();
+        protect_here_striped(&[(block, snap_epoch)], &[], std::time::Duration::ZERO, &mut newly_protected);
+
+        assert!(saw_arming.load(Ordering::Relaxed), "ARMING must be set before VirtualProtect");
+        assert!(newly_protected.is_empty(), "Phase 3 must reject stale epoch");
+        assert!(!ARMING.any(block, block + 1), "ARMING must be cleared after reopen");
+        assert!(!PROTECTED.any(block, block + 1), "PROTECTED must be cleared after reopen");
+        assert!(!guards().protected.contains(block), "rejected block must not be in g.protected");
+
+        let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        let n = unsafe { VirtualQuery(base, &mut mbi, size_of_val(&mbi)) };
+        assert_ne!(n, 0);
+        assert_eq!(mbi.Protect, PAGE_READWRITE, "rejected block must be restored to PAGE_READWRITE");
+
+        // Writing directly must succeed without faulting.
+        unsafe { std::ptr::write_volatile(base.cast::<u8>(), 0x5A) };
+        assert_eq!(unsafe { std::ptr::read_volatile(base.cast::<u8>()) }, 0x5A);
+
+        unsafe { VirtualFree(base, 0, MEM_RELEASE) };
+    }
+
+    /// With `VICTORY_GUARD_SHARDED=1`, guarding a view and its alias reports
+    /// writes through the alias and keeps `PROTECTED` consistent through
+    /// faults, `title_memory_written`, and unmapping.
+    #[test]
+    fn striped_guard_tracks_writes_and_aliases() {
+        let _one = crate::watch::test_books::one_at_a_time();
+        let _striped = StripedGuard::on();
+
+        let size = 2 * BLOCK;
+        // SAFETY: anonymous pagefile-backed section with two writable views.
+        let section = unsafe { CreateFileMappingW(INVALID_HANDLE_VALUE, std::ptr::null(), PAGE_READWRITE, 0, size as u32, std::ptr::null()) };
+        assert!(!section.is_null());
+        let a = unsafe { MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, size) }.Value as usize;
+        let b = unsafe { MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, size) }.Value as usize;
+        assert!(a != 0 && b != 0);
+
+        crate::inplace::title_memory_view(a, size, section as usize, 0);
+        crate::inplace::title_memory_view(b, size, section as usize, 0);
+
+        // First guard reports both blocks and protects both views.
+        let first = guard(a, a + size).expect("view memory");
+        assert_eq!(first, vec![a / BLOCK, a / BLOCK + 1]);
+        assert!(PROTECTED.any(a / BLOCK, a / BLOCK + 2));
+        assert!(PROTECTED.any(b / BLOCK, b / BLOCK + 2));
+        assert!(!ARMING.any(a / BLOCK, a / BLOCK + 2));
+        assert!(!ARMING.any(b / BLOCK, b / BLOCK + 2));
+
+        // Second guard sees everything clean.
+        assert_eq!(guard(a, a + size).expect("view memory"), Vec::<usize>::new());
+
+        // Writing through the alias view `b` must be reported at `a`.
+        unsafe { std::ptr::write_volatile((b + BLOCK) as *mut u8, 0xCC) };
+        let after_alias = guard(a, a + size).expect("view memory");
+        assert_eq!(after_alias, vec![a / BLOCK + 1]);
+
+        // `title_memory_written` opens guarded blocks and clears `PROTECTED`.
+        title_memory_written(a, BLOCK, true);
+        assert!(!PROTECTED.any(a / BLOCK, a / BLOCK + 1));
+
+        title_memory_unmapping(a, size);
+        title_memory_unmapping(b, size);
+        unsafe {
+            UnmapViewOfFile(windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS { Value: a as *mut _ });
+            UnmapViewOfFile(windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS { Value: b as *mut _ });
+            CloseHandle(section);
+        }
     }
 }
