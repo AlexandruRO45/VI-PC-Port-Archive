@@ -219,7 +219,7 @@ when you are in a vehicle or a menu.
   to keep.
 
 After 10 s of play it also applies the mod's camera patches in memory: the look
-actions' scale goes to 3, and the look speed slew and axis snapping are turned
+actions' scale goes to 3 while it has control, and the look speed slew and axis snapping are turned
 off, so fast flicks and small diagonal moves come through.
 
 | Setting | Effect |
@@ -228,6 +228,7 @@ off, so fast flicks and small diagonal moves come through.
 | `VICTORY_MNK_SPEED=16000` | Mouse counts per second that turn the camera at its fastest; lower is faster |
 | `VICTORY_MNK_LOOK_SCALE=3` | Look scale patch (0 leaves the game stock) |
 | `VICTORY_MNK_INVERT_Y=1` | Inverted look |
+| `VICTORY_MNK_START=1` | Take control by itself, once, when the game is in the world; 0 still gives it back |
 
 The patch sites are the Xbox build v1.0.2.1's: each is checked before it is
 written, and left alone on any other build.

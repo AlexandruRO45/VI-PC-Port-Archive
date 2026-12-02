@@ -1180,8 +1180,10 @@ extern "system" fn current_reading(
     let hub = hub(this);
     let mut state = hub.state();
     #[cfg(windows)]
-    // (Not while `mnk` has control: its pad is the reading.)
-    if kind & GAMEPAD_KIND != 0 && mouse::enabled() && !mnk::taken() && state.slots[FALLBACK].connected {
+    if kind & GAMEPAD_KIND != 0
+        && (mouse::enabled() || mnk::taken())
+        && state.slots[FALLBACK].connected
+    {
         let base = state.slots[FALLBACK]
             .history
             .back()
@@ -1190,7 +1192,11 @@ extern "system" fn current_reading(
                 Value::Keys(_) => None,
             });
         if let Some(base) = base {
-            let pad = mouse::sample_for_frame(base);
+            let pad = if mnk::taken() {
+                mnk::sample_for_frame(base)
+            } else {
+                mouse::sample_for_frame(base)
+            };
             if pad != base {
                 let mut ignored = Vec::new();
                 state.update(

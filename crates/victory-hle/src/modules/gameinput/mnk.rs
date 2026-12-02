@@ -7,16 +7,18 @@
 //! keys and mouse buttons drive the title's pad by the mod's layout (GTA V's
 //! PC defaults, a vehicle layout while in a vehicle), and the keyboard device
 //! shows no keys. The mouse turns the camera through the right stick: each
-//! poll sends the stick value whose turn rate, by the title's own response
-//! (the look model), equals the mouse's mean rate over the last game frame.
+//! game frame that reads the pad gets the stick value whose turn rate, by the
+//! title's own response (the look model), turns it by the counts since the
+//! frame before. `VICTORY_MNK_START=1` takes control by itself, once, when the
+//! title is in the world.
 //! `[` / `]` make the mouse slower / faster by 10 %; X held is gentle input.
 //!
 //! The title's state comes from its own input actions, read in process: a
 //! vehicle while `INPUT_VEH_ACCELERATE` is active, a menu while
 //! `INPUT_MOVE_UP_ONLY` is not (the action table the Vertex kit found on this
-//! build). After 10 s of play the look actions' scale is raised to
-//! `VICTORY_MNK_LOOK_SCALE` (3; 0 leaves it stock), as the mod's look patch
-//! does, and the look model follows the scale the title really has.
+//! build). After 10 s of play, and only while control is taken, the look actions'
+//! scale is raised to `VICTORY_MNK_LOOK_SCALE` (3; 0 leaves it stock), as the
+//! mod's look patch does, and the look model follows the scale the title really has.
 //!
 //! In-game settings the look model assumes, as the mod's README says: right
 //! stick dead zone 0, sensitivity sliders at maximum, free aim, the default
@@ -24,7 +26,6 @@
 //! `VICTORY_MNK_SPEED` (16000): mouse counts per second that turn the camera
 //! at its fastest; lower is faster.
 
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicIsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
@@ -143,55 +144,35 @@ impl LookModel {
 
 // ---- the look sender (look_sender.py) -------------------------------------
 
-/// Counts in one poll are spread over this much time (s).
-const COUNT_SPAN_S: f64 = 0.002;
+/// Reads closer together than this are of one game frame (s).
+const SAME_FRAME_S: f64 = 0.004;
+/// With no read for this long the stick is let go (s).
+const STALE_S: f64 = 0.12;
 
-/// Mouse counts in, the stick out, so the camera turns as far as
-/// the mouse: the stick always shows the mouse's mean rate over the
-/// last game frame, whenever the title reads it.
+/// Mouse counts in, the stick out, once per game frame: the stick a frame
+/// reads turns the camera by exactly the counts since the frame before, none
+/// twice and none lost.
 #[derive(Default)]
 struct LookSender {
-    total: (f64, f64),
-    /// `(time, total x, total y)`, oldest first.
-    points: VecDeque<(f64, f64, f64)>,
+    sampled: Option<f64>,
+    stick: (f64, f64),
 }
 
 impl LookSender {
-    fn record(&mut self, now: f64, dx: f64, dy: f64) {
-        if self.points.back().is_none_or(|p| p.0 < now - COUNT_SPAN_S) {
-            self.points.push_back((now - COUNT_SPAN_S, self.total.0, self.total.1));
-        }
-        self.total = (self.total.0 + dx, self.total.1 + dy);
-        self.points.push_back((now, self.total.0, self.total.1));
+    /// Whether the read at `now` begins a new game frame.
+    fn new_frame(&self, now: f64) -> bool {
+        self.sampled.is_none_or(|t| now - t >= SAME_FRAME_S)
     }
 
-    fn total_at(&self, t: f64) -> (f64, f64) {
-        let (t0, x0, y0) = self.points[0];
-        let (t1, x1, y1) = self.points[1];
-        if t <= t0 {
-            return (x0, y0);
-        }
-        let k = (t - t0) / (t1 - t0);
-        (x0 + k * (x1 - x0), y0 + k * (y1 - y0))
+    /// The stick (right and down positive) for the frame that reads at `now`.
+    fn sample(&mut self, now: f64, counts: (f64, f64), deg_per_count: f64, model: &LookModel, frame_s: f64) {
+        self.sampled = Some(now);
+        self.stick = model.stick(deg_per_count * counts.0 / frame_s, deg_per_count * counts.1 / frame_s);
     }
 
-    /// The stick (right and down positive) for this moment.
-    fn step(&mut self, now: f64, dx: f64, dy: f64, deg_per_count: f64, model: &LookModel, frame_s: f64) -> (f64, f64) {
-        if dx != 0.0 || dy != 0.0 {
-            self.record(now, dx, dy);
-        }
-        let start = now - frame_s;
-        while self.points.len() >= 2 && self.points[1].0 <= start {
-            self.points.pop_front();
-        }
-        if self.points.len() < 2 {
-            self.points.clear();
-            return (0.0, 0.0);
-        }
-        let (sx, sy) = self.total_at(start);
-        let rate_h = deg_per_count * (self.total.0 - sx) / frame_s;
-        let rate_p = deg_per_count * (self.total.1 - sy) / frame_s;
-        model.stick(rate_h, rate_p)
+    /// The stick between reads: the last one, unless the title stopped reading.
+    fn held(&self, now: f64) -> (f64, f64) {
+        if self.sampled.is_some_and(|t| now - t < STALE_S) { self.stick } else { (0.0, 0.0) }
     }
 }
 
@@ -567,6 +548,11 @@ struct Bridge {
     foot: LookModel,
     aim: LookModel,
     sender: LookSender,
+    aiming: bool,
+    /// The keys hold the right stick (I J K L).
+    key_look: bool,
+    /// Control is still to be taken by itself (`VICTORY_MNK_START=1`).
+    start_pending: bool,
     actions: Actions,
     vehicle: bool,
     menu: bool,
@@ -597,6 +583,9 @@ static BRIDGE: LazyLock<Mutex<Bridge>> = LazyLock::new(|| {
         foot: LookModel::new(ON_FOOT_CURVE, ON_FOOT_MAX_SPEEDS, 1.0),
         aim: LookModel::new(AIM_CURVE, AIM_MAX_SPEEDS, 1.0),
         sender: LookSender::default(),
+        aiming: false,
+        key_look: false,
+        start_pending: std::env::var_os("VICTORY_MNK_START").is_some_and(|v| v == "1"),
         actions: Actions::default(),
         vehicle: false,
         menu: true,
@@ -746,6 +735,9 @@ impl Bridge {
             self.in_world_since = None;
             return;
         }
+        if std::mem::take(&mut self.start_pending) && !TAKEN.load(Ordering::Relaxed) {
+            self.take(true);
+        }
         let since = *self.in_world_since.get_or_insert(now);
         if now - since >= PATCH_SETTLE_S && now >= self.next_patch_check {
             self.next_patch_check = now + PATCH_CHECK_S;
@@ -773,10 +765,13 @@ impl Bridge {
                 self.say_once(format!("look action {id:#x} at {action:#x}: scale unreadable"));
                 return;
             };
-            let want = self.look_scale as f32;
-            let stock = (scale - 1.0).abs() < 1e-6;
-            if want > 0.0 && stock && write_f32(at, want) {
-                tracing::info!(action = format_args!("{id:#x}"), scale = want, "look scale raised (mod look patch)");
+            // Stock while another mode has the mouse: its stick values
+            // are made for that.
+            let raised = self.look_scale as f32;
+            let want = if raised > 0.0 && !TAKEN.load(Ordering::Relaxed) { 1.0 } else { raised };
+            let known = (scale - 1.0).abs() < 1e-6 || (scale - raised).abs() < 1e-6;
+            if want > 0.0 && known && (scale - want).abs() > 1e-6 && write_f32(at, want) {
+                tracing::info!(action = format_args!("{id:#x}"), scale = want, "look scale set (mod look patch)");
                 seen = Some(want);
                 continue;
             }
@@ -831,6 +826,7 @@ impl Bridge {
 
     fn take(&mut self, on: bool) {
         TAKEN.store(on, Ordering::Relaxed);
+        self.next_patch_check = 0.0;
         self.sender = LookSender::default();
         self.pulses.clear();
         DX.store(0, Ordering::Relaxed);
@@ -854,7 +850,7 @@ impl Bridge {
             held.extend(mouse_buttons());
         }
         self.edges(&held);
-        let (dx, dy, wheel) = (DX.swap(0, Ordering::Relaxed), DY.swap(0, Ordering::Relaxed), WHEEL.swap(0, Ordering::Relaxed));
+        let wheel = WHEEL.swap(0, Ordering::Relaxed);
         if !TAKEN.load(Ordering::Relaxed) {
             return None;
         }
@@ -894,17 +890,35 @@ impl Bridge {
             (lx, ly) = (lx * 0.5, ly * 0.5);
         }
         (pad.left_x, pad.left_y) = (lx, ly);
-        let dy = if self.invert_y { -dy } else { dy };
-        let deg_per_count = self.foot.max_rate() / self.speed;
-        let model = if aiming { &self.aim } else { &self.foot };
+        self.aiming = aiming;
         // The sender works right and down positive; the pad is up positive.
-        let (rx, ry) = self.sender.step(now, dx as f64, dy as f64, deg_per_count, model, self.frame_s);
+        let (rx, ry) = self.sender.held(now);
         (pad.right_x, pad.right_y) = (rx as f32, -ry as f32);
         let (kx, ky) = unit(kx, ky);
-        if kx != 0.0 || ky != 0.0 {
+        self.key_look = kx != 0.0 || ky != 0.0;
+        if self.key_look {
             (pad.right_x, pad.right_y) = (kx, ky);
         }
         Some(pad)
+    }
+
+    /// `base` with the right stick for the game frame that reads the pad now.
+    fn frame_pad(&mut self, mut base: PadState) -> PadState {
+        let now = self.now();
+        if self.sender.new_frame(now) {
+            self.follow_frames(now);
+            let dx = DX.swap(0, Ordering::Relaxed) as f64;
+            let dy = DY.swap(0, Ordering::Relaxed) as f64;
+            let dy = if self.invert_y { -dy } else { dy };
+            let deg_per_count = self.foot.max_rate() / self.speed;
+            let model = if self.aiming { &self.aim } else { &self.foot };
+            self.sender.sample(now, (dx, dy), deg_per_count, model, self.frame_s);
+        }
+        if !self.key_look {
+            let (rx, ry) = self.sender.held(now);
+            (base.right_x, base.right_y) = (rx as f32, -ry as f32);
+        }
+        base
     }
 }
 
@@ -915,6 +929,12 @@ pub(super) fn pad(keys: &[KeyState], focused: bool) -> Option<PadState> {
         return None;
     }
     BRIDGE.lock().unwrap_or_else(|e| e.into_inner()).pad(keys, focused)
+}
+
+/// The pad for the game frame that reads it now (`GetCurrentReading`), while
+/// control is taken.
+pub(super) fn sample_for_frame(base: PadState) -> PadState {
+    BRIDGE.lock().unwrap_or_else(|e| e.into_inner()).frame_pad(base)
 }
 
 #[cfg(test)]
@@ -938,17 +958,19 @@ mod tests {
     }
 
     #[test]
-    fn the_sender_shows_the_mean_rate_over_one_frame() {
-        let model = LookModel::new(ON_FOOT_CURVE, ON_FOOT_MAX_SPEEDS, 1.0);
+    fn every_frame_turns_by_its_own_counts() {
+        let model = LookModel::new(ON_FOOT_CURVE, ON_FOOT_MAX_SPEEDS, 3.0);
         let mut sender = LookSender::default();
-        let frame = 1.0 / 30.0;
-        let mut stick = (0.0, 0.0);
-        for i in 0..100 {
-            stick = sender.step(i as f64 * 0.002, 10.0, 0.0, 0.01, &model, frame);
+        let frame = 1.0 / 38.0;
+        let mut turned = 0.0;
+        for (i, counts) in [40.0, 200.0, 5.0, 0.0, 90.0].into_iter().enumerate() {
+            let now = i as f64 * frame;
+            assert!(sender.new_frame(now));
+            sender.sample(now, (counts, 0.0), 0.02, &model, frame);
+            assert!(!sender.new_frame(now + 0.001));
+            turned += model.rate(sender.held(now).0, sender.held(now).1).0 * frame;
         }
-        let rate = model.rate(stick.0, stick.1).0;
-        // 10 counts per 2 ms at 0.01 degrees a count: 50 degrees a second.
-        assert!((rate - 50.0).abs() < 2.0, "{rate}");
-        assert_eq!(sender.step(10.0, 0.0, 0.0, 0.01, &model, frame), (0.0, 0.0));
+        assert!((turned - 0.02 * 335.0).abs() < 0.1, "{turned}");
+        assert_eq!(sender.held(10.0), (0.0, 0.0));
     }
 }
