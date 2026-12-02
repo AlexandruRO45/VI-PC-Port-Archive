@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T03:36:09Z",
+  "generated_at": "2026-12-02T03:41:18Z",
   "counts": {
     "total_open_scanned": 952,
-    "gate_passing_candidates": 529,
-    "needing_tests": 188,
+    "gate_passing_candidates": 530,
+    "needing_tests": 189,
     "ready_to_merge": 63,
-    "llm_cached": 188,
+    "llm_cached": 189,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -2601,6 +2601,37 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3648,
+      "title": "D3D12.X: drop replaced dispatch chain outside CHAINS mutex",
+      "url": "https://github.com/xcl-dev/xcl/pull/3648",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "0e5223e618ee902090440bba046f114dd15a7a13",
+      "updated_at": "2026-12-02T03:30:08Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that replacing an existing dispatch chain entry (same PSO key) does not deadlock and that tail PSO release still works in a D3D12.X smoke run. Confirm the new unit test passes.",
+      "red_flags": [
+        "Unit test uses a local map rather than the static CHAINS, so the real build() insertion path is not directly exercised",
+        "Test's ReenterOnDrop holds an Arc to its own map, creating a reference cycle that leaks in the test",
+        "Assertion inside Drop can panic during drop; failure mode depends on test harness handling"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
