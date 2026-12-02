@@ -1546,6 +1546,7 @@ namespace Foxhound
         // the game.
         public MainForm(string[] args)
         {
+            string requestedStreamline = null;
             for (int n = 0; n < args.Length; n++)
             {
                 if (args[n] == "--play") playAtOnce = true;
@@ -1556,17 +1557,22 @@ namespace Foxhound
                     string exe = File.Exists(given) ? given : Directory.Exists(given) ? Settings.FindExecutable(given) : null;
                     if (exe != null) { store.Set("game_exe", Path.GetFullPath(exe)); store.Save(); }
                 }
-                else if (args[n] == "--streamline" && n + 1 < args.Length)
+                else if (args[n] == "--streamline" || args[n] == "--streamline-dir")
                 {
-                    // The Streamline SDK's folder (or its bin\x64) without the folder picker (foxhound#162).
-                    string given = args[++n];
-                    string found = Directory.Exists(given) ? InterposerFolder(given, 3) : null;
-                    if (found != null)
-                    {
-                        store.Set("streamline_dir", found);
-                        if (store.Get("dlss", "off") == "off") store.Set("dlss", "balanced");
-                        store.Save();
-                    }
+                    requestedStreamline = n + 1 < args.Length && !args[n + 1].StartsWith("--", StringComparison.Ordinal)
+                        ? args[++n] : "";
+                }
+            }
+            bool invalidStreamline = false;
+            if (requestedStreamline != null)
+            {
+                string found = Directory.Exists(requestedStreamline) ? InterposerFolder(Path.GetFullPath(requestedStreamline), 3) : null;
+                invalidStreamline = found == null;
+                if (!invalidStreamline)
+                {
+                    store.Set("streamline_dir", found);
+                    if (store.Get("dlss", "off") == "off") store.Set("dlss", "balanced");
+                    store.Save();
                 }
             }
             Text = "Foxhound";
@@ -1588,7 +1594,7 @@ namespace Foxhound
             cacheBox = PathRow("Cache folder", x, y, w, PickCache);
             y += 42;
             if (!store.Has("resolution") && card.Gb > 0 && card.Gb < 11) store.Set("resolution", "1080");
-            if (!store.Has("dlss") && Settings.StreamlineDir(store).Length == 0) FindStreamline();
+            if (!invalidStreamline && !store.Has("dlss") && Settings.StreamlineDir(store).Length == 0) FindStreamline();
             panel = new OptionsPanel(store, card, false, w);
             panel.Location = new Point(x, y);
             y += panel.Height + 4;
@@ -1635,7 +1641,12 @@ namespace Foxhound
             AcceptButton = play;
             watch.Interval = 40;
             watch.Tick += delegate { Watch(); };
-            Shown += delegate { FirstStart(); };
+            Shown += delegate
+            {
+                if (!invalidStreamline) { FirstStart(); return; }
+                status.Text = "--streamline needs the unpacked SDK folder or the folder containing sl.interposer.dll.";
+                if (playAtOnce) { Console.Error.WriteLine(status.Text); Environment.ExitCode = 1; Close(); }
+            };
             FormClosing += delegate(object sender, FormClosingEventArgs e)
             {
                 store.Set("extra", extraBox.Text.Replace("\r", ""));

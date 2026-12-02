@@ -450,8 +450,11 @@ The diagnostics build (frame timelines, captures, GPU timing) is optional:
 
 `Foxhound.exe` (see *Quick start*) is the way meant for playing. `Foxhound.exe --play` starts at once with the
 saved settings; `--game <folder>` sets the game folder and `--streamline <folder>` the Streamline SDK's folder
-(both can also be typed or pasted in the launcher's folder dialogs). The script below does the same from PowerShell, for
-development:
+(both can also be typed or pasted in the launcher's folder dialogs). Pass the unpacked SDK folder or the directory
+containing `sl.interposer.dll`. If the argument is missing its folder or the folder is invalid, the launcher keeps
+the saved SDK path and returns exit code 1 when run with `--play` or `--prepare`.
+
+The script below does the same from PowerShell, for development:
 
 ```powershell
 .\scripts\play-foxhound.ps1 -Exe 'D:\Games\MyCopy'
