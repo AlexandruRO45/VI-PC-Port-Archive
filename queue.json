@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T02:32:06Z",
+  "generated_at": "2026-12-02T02:33:39Z",
   "counts": {
     "total_open_scanned": 941,
-    "gate_passing_candidates": 514,
+    "gate_passing_candidates": 513,
     "needing_tests": 171,
-    "ready_to_merge": 64,
+    "ready_to_merge": 63,
     "llm_cached": 171,
     "llm_calls_this_run": 0
   },
@@ -5632,16 +5632,6 @@
       "head_sha": "41e715e5d39fc51ecd0c2227efbf232b67686294",
       "checked_by": [
         "coolpersonnn",
-        "saintwolf"
-      ]
-    },
-    {
-      "number": 2722,
-      "title": "Stubs: record R8/R9 argument registers of stub calls in the report",
-      "url": "https://github.com/xcl-dev/xcl/pull/2722",
-      "head_sha": "315e3f85e2eb51a490643560fca3e91c52d3c6be",
-      "checked_by": [
-        "brainhay5",
         "saintwolf"
       ]
     },
