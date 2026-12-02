@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T11:16:28Z",
+  "generated_at": "2026-12-02T11:18:10Z",
   "counts": {
     "total_open_scanned": 967,
     "gate_passing_candidates": 535,
-    "needing_tests": 169,
+    "needing_tests": 168,
     "ready_to_merge": 89,
-    "llm_cached": 169,
+    "llm_cached": 168,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -831,7 +831,7 @@
       "author": "emirduran707",
       "base": "main",
       "head_sha": "3755c18e492f3f1e4bf473a6e1cfcddf3480d46d",
-      "updated_at": "2026-12-02T11:10:33Z",
+      "updated_at": "2026-12-02T11:16:01Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -2844,41 +2844,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3655,
-      "title": "Recompiler: eliminate redundant split-wave64 compute barriers and share exchange helpers",
-      "url": "https://github.com/xcl-dev/xcl/pull/3655",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "685008d1e9a55eb744e1a8fe613af74600d2dfef",
-      "updated_at": "2026-12-02T08:49:10Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:recompiler",
-        "area:shaders",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify split wave64 compute dispatches (both wave64 emulation and native wave32 paths) produce correct results with XCL_WAVE64_IDIOMS=0 and default settings, including workgroup barriers and cross-half LDS exchanges, and",
-      "red_flags": [
-        "Recompiler change to shader lowering and barrier/exchange emission; regressions would affect many compute and mesh workloads",
-        "Diff is truncated and the stacked PR depends on unmerged #3504 and #3563, so the exact final change set cannot be fully reviewed",
-        "Large new emitted helpers (@xcl.spin.wait, @xcl.barrier.arrive) and new idioms module with EXEC-dependent logic need careful verification fo"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3645,
       "title": "Recompiler: compact DXIL bitcode tables, types, and interned constants",
       "url": "https://github.com/xcl-dev/xcl/pull/3645",
@@ -3288,7 +3253,7 @@
       "author": "Royalflamejlh",
       "base": "main",
       "head_sha": "4e2d2887b4dedab58b3bdf6f5c8b1224980133f0",
-      "updated_at": "2026-12-02T11:15:03Z",
+      "updated_at": "2026-12-02T11:15:14Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",

@@ -1995,20 +1995,6 @@
       "test_tier": 2,
       "testing_hint": "With XCL_UMA_WINDOWS=16, confirm trailing windows are write-watched, overflow MEM_GRAPHICS buffers read back correctly in shaders, and 24 GiB CPU views are rejected. Smoke-test XCL_SPARSE_WINDOWS=3 and 4."
     },
-    "3655:685008d1e9a55eb744e1a8fe613af74600d2dfef": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Recompiler change to shader lowering and barrier/exchange emission; regressions would affect many compute and mesh workloads",
-        "Diff is truncated and the stacked PR depends on unmerged #3504 and #3563, so the exact final change set cannot be fully reviewed",
-        "Large new emitted helpers (@xcl.spin.wait, @xcl.barrier.arrive) and new idioms module with EXEC-dependent logic need careful verification fo"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify split wave64 compute dispatches (both wave64 emulation and native wave32 paths) produce correct results with XCL_WAVE64_IDIOMS=0 and default settings, including workgroup barriers and cross-half LDS exchanges, and"
-    },
     "3685:01de8f39e9b36fbd82be093d66820f33ab032185": {
       "gpu_targets": [
         "nvidia",
