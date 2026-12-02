@@ -266,7 +266,6 @@ impl Runtime {
         let code = std::fs::read(&path).map_err(|e| format!("cannot read {script}: {e}"))?;
         let lua =
             sandbox::new_lua(&self.guard).map_err(|e| format!("cannot set the mod up: {e}"))?;
-        self.states.push(lua.clone());
         let env = api::build_env(&lua, &self.guard, &self.shared, idx, folder)
             .map_err(|e| format!("cannot set the mod up: {e}"))?;
         let function = lua
@@ -283,7 +282,11 @@ impl Runtime {
             .into_function()
             .map_err(|e| e.to_string())?;
         self.guard.start(self.config.budget.load);
-        function.call::<()>(()).map_err(|e| e.to_string())
+        function.call::<()>(()).map_err(|e| e.to_string())?;
+        // Kept only for a mod that loaded: a failed one's state (and its
+        // memory) goes now, and the handles it left behind go with `disable`.
+        self.states.push(lua);
+        Ok(())
     }
 
     /// Calls `function` for mod `idx` with `args`, within the call budget; an
