@@ -10,8 +10,8 @@
 //! - `F3` held + `0`: back to the default scale (`VICTORY_PANEL_SCALE`, else 1).
 //!
 //! Unless `VICTORY_MENU=0`, `F1` opens a settings menu over the
-//! panel's place: Up/Down select, Left/Right change, Delete clears, `F1` or
-//! Esc closes. It edits the README's `run.conf` settings, saved at once to
+//! panel's place: Up/Down select, Left/Right change, Delete clears, `F10`
+//! saves and restarts the game, `F1` or Esc closes. It edits the README's `run.conf` settings, saved at once to
 //! `VICTORY_MENU_FILE` (`run.sh` sources it after `run.conf`); they apply at
 //! the next start. The game still receives the keys while the menu is open.
 //!
@@ -37,7 +37,7 @@ use windows_sys::Win32::Foundation::FILETIME;
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes, GetSystemTimes};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_ADD, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F1, VK_F3, VK_RETURN, VK_LEFT, VK_NUMPAD0, VK_OEM_MINUS, VK_OEM_PLUS,
+    GetAsyncKeyState, VK_ADD, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F1, VK_F3, VK_F10, VK_RETURN, VK_LEFT, VK_NUMPAD0, VK_OEM_MINUS, VK_OEM_PLUS,
     VK_RIGHT, VK_SHIFT, VK_SUBTRACT, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
@@ -325,10 +325,11 @@ fn leave(m: &menu::Menu, restart: bool) {
     std::process::exit(0);
 }
 
-/// Keys of the menu, edge-detected: F1, Esc, Up, Down, Left, Right, Delete.
+/// Keys of the menu, edge-detected: F1, Esc, Up, Down, Left, Right, Delete,
+/// Return, F10.
 #[derive(Default)]
 struct MenuKeys {
-    held: u8,
+    held: u16,
 }
 
 impl MenuKeys {
@@ -337,10 +338,11 @@ impl MenuKeys {
             self.held = 0;
             return;
         }
-        const KEYS: [u16; 8] = [
+        const KEYS: [u16; 9] = [
             VK_F1, VK_ESCAPE, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_DELETE, VK_RETURN,
+            VK_F10,
         ];
-        let mut held = 0u8;
+        let mut held = 0u16;
         for (i, &vk) in KEYS.iter().enumerate() {
             if key_down(vk) {
                 held |= 1 << i;
@@ -378,6 +380,10 @@ impl MenuKeys {
                 p if p & 16 != 0 => m.reset(),
                 p if p & 32 != 0 && m.action().is_some() => {
                     leave(m, m.action() == Some(menu::Action::Restart));
+                    edited = false;
+                }
+                p if p & 64 != 0 => {
+                    leave(m, true);
                     edited = false;
                 }
                 _ => edited = false,
@@ -1596,7 +1602,7 @@ impl GdiSurface {
         };
         self.text(self.font_reg, 9, y + 8, wide - 18, help, COL_TEXT);
         let footer = if saved {
-            "Up/Down select  Left/Right change  Del reset  Enter apply  F1 close"
+            "Up/Down select  Left/Right change  Del reset  Enter apply  F10 save and restart  F1 close"
         } else {
             "VICTORY_MENU_FILE is not set: changes are not saved"
         };
