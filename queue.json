@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T17:45:15Z",
+  "generated_at": "2026-12-02T17:48:17Z",
   "counts": {
     "total_open_scanned": 958,
     "gate_passing_candidates": 525,
-    "needing_tests": 160,
-    "ready_to_merge": 83,
-    "llm_cached": 160,
+    "needing_tests": 159,
+    "ready_to_merge": 84,
+    "llm_cached": 159,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -941,40 +941,6 @@
       "red_flags": [
         "Serializes tests on VRAM_TEST_LOCK without fixing the reclaim timing; the underlying queue wait behavior is unchanged",
         "TEST_LOCK still uses unwrap() in the edited tests, so a panic there can still poison and cascade failures"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3626,
-      "title": "D3D12.X: sRGB textures with unordered access are typeless on the PC",
-      "url": "https://github.com/xcl-dev/xcl/pull/3626",
-      "author": "CharlyRien",
-      "base": "main",
-      "head_sha": "3e7685b7ad2055b7ab3394da1e270cd1a7d84bfd",
-      "updated_at": "2026-12-02T17:33:51Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "AAsobu"
-      ],
-      "disagrees": false,
-      "testing_hint": "With XCL_SRGB_TYPELESS=1, confirm sRGB single-sampled UAV textures are created TYPELESS with UNORM UAVs while SRVs and RTVs stay sRGB, and that BGRX is unchanged. Compare the hair pass against the unset baseline and chec",
-      "red_flags": [
-        "The live counter that guards table locks on resource release and view creation is described in the summary but does not appear in the diff.",
-        "THIRD_PARTY.md says the mapping was 'code written independently' while the code comments say it follows VIctory's GPL-3.0 resource.rs, so th",
-        "The hair see-through fix is asserted from the retail title but is not covered by any test in the diff; the change alters resource format for"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5833,6 +5799,16 @@
       "checked_by": [
         "fromthemoonx",
         "jsalzy"
+      ]
+    },
+    {
+      "number": 3626,
+      "title": "D3D12.X: sRGB textures with unordered access are typeless on the PC",
+      "url": "https://github.com/xcl-dev/xcl/pull/3626",
+      "head_sha": "3e7685b7ad2055b7ab3394da1e270cd1a7d84bfd",
+      "checked_by": [
+        "AAsobu",
+        "fromthemoonx"
       ]
     },
     {
