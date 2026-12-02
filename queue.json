@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T11:26:56Z",
+  "generated_at": "2026-12-02T11:28:52Z",
   "counts": {
     "total_open_scanned": 968,
     "gate_passing_candidates": 535,
     "needing_tests": 169,
     "ready_to_merge": 88,
-    "llm_cached": 168,
-    "llm_calls_this_run": 0
+    "llm_cached": 169,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -975,40 +975,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 823,
-      "title": "Recompiler: translate f64 division ops (v_div_scale/fmas/fixup_f64)",
-      "url": "https://github.com/xcl-dev/xcl/pull/823",
-      "author": "mastrr9",
-      "base": "main",
-      "head_sha": "66d892164d14eb091f175c2763574d02e348fd2e",
-      "updated_at": "2026-12-02T03:00:54Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 2,
-      "checked_by": [
-        "saintwolf"
-      ],
-      "disagrees": true,
-      "testing_hint": "Run div_f64_translates and gpu_div_f64 in both wave32 and wave64 modes and confirm bit-exact results against CPU division, especially denormal, overflow, and special-case pairs.",
-      "red_flags": [
-        "Diff is truncated mid-expression in div_f64 (`&& `), so the test helper may not compile as shown.",
-        "div_d depends on approximate driver f64 division and a comment cites RADV wave64 lowering, so results may vary across drivers.",
-        "v_div_scale_f64 leaves operands unscaled, so correctness relies on the div_d fallback for many ranges; these paths need dedicated coverage."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 803,
       "title": "Recompiler: v_swaprel_b32 indexes the destination with M0[25:16]",
       "url": "https://github.com/xcl-dev/xcl/pull/803",
@@ -1154,7 +1120,7 @@
       "author": "Royalflamejlh",
       "base": "main",
       "head_sha": "4e2d2887b4dedab58b3bdf6f5c8b1224980133f0",
-      "updated_at": "2026-12-02T11:15:14Z",
+      "updated_at": "2026-12-02T11:26:19Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1208,6 +1174,39 @@
       "red_flags": [
         "The diff does not show an `import io` in test_discord_mirror.py; confirm it exists or the new setUp will raise NameError.",
         "Patching sys.stdout for every test may hide output from code that binds its stream at import time; confirm the log really goes through the p"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3553,
+      "title": "D3D12.X: hand the title reserved textures with live page tables",
+      "url": "https://github.com/xcl-dev/xcl/pull/3553",
+      "author": "lucsoft",
+      "base": "main",
+      "head_sha": "5800b721b3c7ae0e1fe80afa5bb4b86777c8a959",
+      "updated_at": "2026-12-02T11:25:46Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "On amdgpu under Wine, verify that reserved textures created during a long submitted frame do not fault and that XCL_LIVE_RESERVED=1 and =0 both behave as documented. Confirm NVIDIA paths are unchanged.",
+      "red_flags": [
+        "Diff and description are truncated mid-sentence (the MappingUnmarked match arm and the stacking note), so the full change cannot be verified",
+        "Stacked on unmerged #3566; the base commits must land first for this diff to apply cleanly.",
+        "Test-only hooks (FORCE_ON, tracked, is_noted_reserved) are added to production modules under cfg(test)."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

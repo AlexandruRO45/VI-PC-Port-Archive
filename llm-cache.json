@@ -1606,6 +1606,19 @@
       "test_tier": 3,
       "testing_hint": "Verify texture download publish into reserved, free, and lazily-committed pages completes without hanging the fence, and that mapped-page downloads write only changed bytes to current homes. Confirm read-only or guarded "
     },
+    "3553:5800b721b3c7ae0e1fe80afa5bb4b86777c8a959": {
+      "gpu_targets": [
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff and description are truncated mid-sentence (the MappingUnmarked match arm and the stacking note), so the full change cannot be verified",
+        "Stacked on unmerged #3566; the base commits must land first for this diff to apply cleanly.",
+        "Test-only hooks (FORCE_ON, tracked, is_noted_reserved) are added to production modules under cfg(test)."
+      ],
+      "test_tier": 2,
+      "testing_hint": "On amdgpu under Wine, verify that reserved textures created during a long submitted frame do not fault and that XCL_LIVE_RESERVED=1 and =0 both behave as documented. Confirm NVIDIA paths are unchanged."
+    },
     "3561:c15bcb17228dbdd787a81d8e71b5b40cbccca4f7": {
       "gpu_targets": [
         "nvidia"
