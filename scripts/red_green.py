@@ -394,8 +394,9 @@ def python_tests(tree: Path, files: list[str], timeout: float | None) -> dict:
 
 def side(tree: Path, crates: list[str], py_files: list[str], cargo: str, target: Path,
          timeout: float | None = None) -> dict:
-    """The tests of one side. With a timeout (the mutated runs), a command that runs past it is stopped and the side
-    is marked `timed_out`."""
+    """The tests of one side: the crates, and those of the Python test files that this tree has. With a timeout (the
+    mutated runs), a command that runs past it is stopped and the side is marked `timed_out`."""
+    py_files = [f for f in py_files if (tree / f).is_file()]
     result = {"tests": {}, "no_build": [], "compiler_crashed": None, "rerun_after": None, "timed_out": False}
     for part in ([cargo_tests(tree, crates, cargo, target, timeout)] if crates else []) + \
                 ([python_tests(tree, py_files, timeout)] if py_files else []):
@@ -566,7 +567,7 @@ def check(repo: Path, work: Path, a, base: str, base_commit: str, head: str, mer
             red_why = "not constructible: the tests conflict with the base in " + ", ".join(stuck)
         else:
             print("red_green: red side...", file=sys.stderr)
-            red = side(tree, crates, [f for f in py_files if (tree / f).is_file()], a.cargo, target)
+            red = side(tree, crates, py_files, a.cargo, target)
 
     green, green_why = None, None
     checkout(repo, tree, base_commit)
@@ -576,7 +577,7 @@ def check(repo: Path, work: Path, a, base: str, base_commit: str, head: str, mer
         green_why = "not constructible: the pull request conflicts with the base in " + ", ".join(stuck)
     else:
         print("red_green: green side...", file=sys.stderr)
-        green = side(tree, crates, [f for f in py_files if (tree / f).is_file()], a.cargo, target)
+        green = side(tree, crates, py_files, a.cargo, target)
     rows = compare(red, green)
     # With --mutate, `mutations` is a list (empty when no hunk was undone, and `mutations_not_run` says why).
     mutations, not_run, stopped, added = None, None, None, None
@@ -659,7 +660,7 @@ def mutate(tree: Path, hunks: list[tuple[str, int, str]], targets: list[str], cr
             entry["result"] = "does not apply"
             results.append(entry)
             continue
-        s = side(tree, crates, [f for f in py_files if (tree / f).is_file()], cargo, target, timeout)
+        s = side(tree, crates, py_files, cargo, target, timeout)
         if s.get("compiler_crashed"):
             entry["result"] = "compiler crashed"
         elif any(s["tests"].get(t) == "failed" for t in targets):
