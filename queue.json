@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T04:03:22Z",
+  "generated_at": "2026-12-02T04:04:47Z",
   "counts": {
     "total_open_scanned": 957,
-    "gate_passing_candidates": 531,
-    "needing_tests": 190,
+    "gate_passing_candidates": 532,
+    "needing_tests": 191,
     "ready_to_merge": 63,
-    "llm_cached": 190,
-    "llm_calls_this_run": 0
+    "llm_cached": 191,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2601,6 +2601,42 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3653,
+      "title": "Memory: cover overflow MEM_GRAPHICS reservations in trailing view windows",
+      "url": "https://github.com/xcl-dev/xcl/pull/3653",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "a74a58b9836b304315c7168b562f58d960406da0",
+      "updated_at": "2026-12-02T03:51:53Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:hle",
+        "area:memory",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_UMA_WINDOWS=16, confirm trailing windows are write-watched, overflow MEM_GRAPHICS buffers read back correctly in shaders, and 24 GiB CPU views are rejected. Smoke-test XCL_SPARSE_WINDOWS=3 and 4.",
+      "red_flags": [
+        "Diff is truncated mid-statement (views.0.ins) and the file list omits some described files, so the change cannot be fully reviewed",
+        "gpu_sparse_vram test now silently skips when the coherent window is not window 3, which can hide coverage loss",
+        "Default sparse window count for 16-window layout changes from 3 to 4, reducing coherent and view window capacity"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
