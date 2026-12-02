@@ -34,8 +34,10 @@ static LONG CALLBACK opener(EXCEPTION_POINTERS *e) {
 
 int main(int argc, char **argv) {
     QueryPerformanceFrequency(&freq);
-    SIZE_T mib = argc > 1 ? (SIZE_T)atoi(argv[1]) : 256;
+    int mib_arg = argc > 1 ? atoi(argv[1]) : 256;
     int rounds = argc > 2 ? atoi(argv[2]) : 3;
+    if (mib_arg < 1 || mib_arg > 65536 || rounds < 1) { printf("usage: write_watch_bench [MiB 1-65536] [rounds]\n"); return 2; }
+    SIZE_T mib = (SIZE_T)mib_arg;
     SIZE_T len = mib << 20, pages = len >> 12;
     HMODULE ntdll = GetModuleHandleA("ntdll.dll");
     FARPROC wine = GetProcAddress(ntdll, "wine_get_version");
@@ -47,13 +49,14 @@ int main(int argc, char **argv) {
     if (!ww) { printf("write-watch VirtualAlloc failed: %lu\n", GetLastError()); return 1; }
     for (SIZE_T i = 0; i < pages; ++i) ww[i << 12] = 1;
     void **found = malloc(pages * sizeof(void *));
+    if (!found) { printf("malloc failed\n"); return 1; }
     for (int r = 0; r < rounds; ++r) {
         double t0 = now_us();
         ResetWriteWatch(ww, len);
         double t1 = now_us();
         for (SIZE_T i = 0; i < pages; ++i) ww[i << 12] = (char)r;        // first write after the reset
         double t2 = now_us();
-        for (SIZE_T i = 0; i < pages; ++i) ww[(i << 12) + 64] = (char)r; // second write, no reset between
+        for (SIZE_T i = 0; i < pages; ++i) ww[(i << 12) + 64] = (char)r; // second write to each page, no reset between
         double t3 = now_us();
         ULONG_PTR count = pages; DWORD gran;
         UINT rc = GetWriteWatch(0, ww, len, found, &count, &gran);
@@ -73,6 +76,7 @@ int main(int argc, char **argv) {
     // 2. Guards: read-only pages and a handler that opens one page per fault.
     guard_len = len;
     guard_base = VirtualAlloc(NULL, len, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!guard_base) { printf("guard VirtualAlloc failed: %lu\n", GetLastError()); return 1; }
     for (SIZE_T i = 0; i < pages; ++i) guard_base[i << 12] = 1;
     AddVectoredExceptionHandler(1, opener);
     for (int r = 0; r < rounds; ++r) {
@@ -83,13 +87,12 @@ int main(int argc, char **argv) {
         double t1 = now_us();
         for (SIZE_T i = 0; i < pages; ++i) guard_base[i << 12] = (char)r;
         double t2 = now_us();
-        double t3 = now_us();
         for (SIZE_T i = 0; i < 4096 && i < pages; ++i) VirtualProtect(guard_base + (i << 12), 4096, PAGE_READONLY, &old);
-        double t4 = now_us();
+        double t3 = now_us();
         SIZE_T n = pages < 4096 ? pages : 4096;
         printf("guard  round %d: protect all %.0f us, write faults %.3f us/page (%ld faults), "
                "VirtualProtect of one page %.3f us\n",
-               r, t1 - t0, (t2 - t1) / pages, faults, (t4 - t3) / n);
+               r, t1 - t0, (t2 - t1) / pages, faults, (t3 - t2) / n);
         VirtualProtect(guard_base, len, PAGE_READWRITE, &old);
     }
     return 0;
