@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T14:34:45Z",
+  "generated_at": "2026-12-02T14:38:06Z",
   "counts": {
     "total_open_scanned": 956,
-    "gate_passing_candidates": 518,
+    "gate_passing_candidates": 517,
     "needing_tests": 153,
-    "ready_to_merge": 81,
+    "ready_to_merge": 82,
     "llm_cached": 153,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1002,39 +1002,6 @@
         "Lod_min references {tw1}, which is not defined in the shown block; it appears to be an unbound variable that will fail to compile or read th",
         "The S# word indices (w[1], w[2]) and the T# MIN_LOD bit ranges are hardcoded and rely on the layout described in comments; a mismatch would ",
         "The test diff is cut off mid-function (the helper ends at a doc comment), so the new test coverage cannot be fully verified from the provide"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3685,
-      "title": "D3D12.X: keep an argument-ordering buffer per device",
-      "url": "https://github.com/xcl-dev/xcl/pull/3685",
-      "author": "KDenKC",
-      "base": "main",
-      "head_sha": "01de8f39e9b36fbd82be093d66820f33ab032185",
-      "updated_at": "2026-12-02T14:15:11Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "thehollowedone"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run argument_order_buffers_are_kept_per_device on a machine with a GPU and WARP. Confirm each device gets its own ExecuteIndirect ordering buffer and the first device's buffer is unchanged after the second device asks.",
-      "red_flags": [
-        "Map entries are never removed, so each cached device stays alive for the process lifetime; confirm this is acceptable.",
-        "The test's early returns via skip_test can hide a missing WARP or GPU path, so a passing run may not exercise the check.",
-        "The test's CreateCommandList and CreateCommandAllocator calls use unwrap, so driver failures panic instead of reporting a clear error."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2534,7 +2501,7 @@
       "author": "NWProgramming00",
       "base": "main",
       "head_sha": "f3f292295195d96f3e245733562145cf4a7b2475",
-      "updated_at": "2026-12-01T10:00:03Z",
+      "updated_at": "2026-12-02T14:36:51Z",
       "goal": false,
       "gpu_targets": [
         "amd"
@@ -2993,6 +2960,37 @@
         "README says sparse lists/queues and every DRED-marked title list have names, but no sparse or title-list naming appears in the changed files",
         "SetName result on the texture upload queue is discarded with `let _ =`, so a failure to name it is silent.",
         "The new DRED name line depends on a device-removal path that is hard to reproduce, so the output change is only lightly covered by tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3621,
+      "title": "Recompiler: key translations on XCL_RDNA_FLOAT and XCL_WATERFALL_COLLAPSE",
+      "url": "https://github.com/xcl-dev/xcl/pull/3621",
+      "author": "kole07139",
+      "base": "main",
+      "head_sha": "ac528d092ae0368dd4a56ddcd6044f6f2bd3d233",
+      "updated_at": "2026-12-02T14:27:30Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the shader cache identity tests, then confirm a cache filled by a default run is missed under XCL_RDNA_FLOAT=0 or XCL_WATERFALL_COLLAPSE=0, and that default-run identities are unchanged.",
+      "red_flags": [
+        "Diff is truncated; the end of the subprocess-based cache test and the remaining hunks could not be reviewed.",
+        "Subprocess test depends on env vars and OnceLock state, so it may be slow or flaky in CI.",
+        "Widens visibility of prelude and waterfall modules to pub(crate) to support tests."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5601,6 +5599,16 @@
       "checked_by": [
         "Foniass",
         "vasanex"
+      ]
+    },
+    {
+      "number": 3685,
+      "title": "D3D12.X: keep an argument-ordering buffer per device",
+      "url": "https://github.com/xcl-dev/xcl/pull/3685",
+      "head_sha": "01de8f39e9b36fbd82be093d66820f33ab032185",
+      "checked_by": [
+        "fromthemoonx",
+        "thehollowedone"
       ]
     }
   ]

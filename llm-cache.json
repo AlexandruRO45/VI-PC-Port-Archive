@@ -1610,6 +1610,19 @@
       "test_tier": 2,
       "testing_hint": "With XCL_UMA_DRIVER=mixed, confirm small textures are re-uploaded after CPU writes with XCL_UNWATCHED_RECHECK=1, and that default behavior is unchanged when the switch is unset. Watch frame time over a 60s run."
     },
+    "3621:ac528d092ae0368dd4a56ddcd6044f6f2bd3d233": {
+      "gpu_targets": [
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated; the end of the subprocess-based cache test and the remaining hunks could not be reviewed.",
+        "Subprocess test depends on env vars and OnceLock state, so it may be slow or flaky in CI.",
+        "Widens visibility of prelude and waterfall modules to pub(crate) to support tests."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run the shader cache identity tests, then confirm a cache filled by a default run is missed under XCL_RDNA_FLOAT=0 or XCL_WATERFALL_COLLAPSE=0, and that default-run identities are unchanged."
+    },
     "3626:3e7685b7ad2055b7ab3394da1e270cd1a7d84bfd": {
       "gpu_targets": [
         "nvidia",
@@ -1760,20 +1773,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "Run a cold two-pass mesh ExecuteIndirect recording that previously exhausted scratch, and confirm draw output and command order match the unsliced path. Check that XCL_GFX_PSO_WAIT_MS and its XCL_PSO_WAIT_MS fallback app"
-    },
-    "3685:01de8f39e9b36fbd82be093d66820f33ab032185": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Map entries are never removed, so each cached device stays alive for the process lifetime; confirm this is acceptable.",
-        "The test's early returns via skip_test can hide a missing WARP or GPU path, so a passing run may not exercise the check.",
-        "The test's CreateCommandList and CreateCommandAllocator calls use unwrap, so driver failures panic instead of reporting a clear error."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run argument_order_buffers_are_kept_per_device on a machine with a GPU and WARP. Confirm each device gets its own ExecuteIndirect ordering buffer and the first device's buffer is unchanged after the second device asks."
     },
     "3688:4ede28030c87b1a36518b25f7924f7073b952ced": {
       "gpu_targets": [
