@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T07:07:05Z",
+  "generated_at": "2026-12-02T07:18:44Z",
   "counts": {
     "total_open_scanned": 977,
     "gate_passing_candidates": 544,
     "needing_tests": 202,
     "ready_to_merge": 63,
     "llm_cached": 202,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1782,7 +1782,7 @@
       "author": "Foniass",
       "base": "main",
       "head_sha": "4afd8a55bd63e82cee8ac1d33a1941d78d50e456",
-      "updated_at": "2026-12-01T07:47:19Z",
+      "updated_at": "2026-12-02T07:14:03Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
