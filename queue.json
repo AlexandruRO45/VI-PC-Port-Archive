@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T11:21:48Z",
+  "generated_at": "2026-12-02T11:25:14Z",
   "counts": {
-    "total_open_scanned": 967,
-    "gate_passing_candidates": 536,
+    "total_open_scanned": 968,
+    "gate_passing_candidates": 535,
     "needing_tests": 169,
-    "ready_to_merge": 89,
+    "ready_to_merge": 88,
     "llm_cached": 169,
     "llm_calls_this_run": 0
   },
@@ -424,7 +424,7 @@
       "author": "CharlyRien",
       "base": "main",
       "head_sha": "0b4283d147b7bd5f93a9cc3d83433cdcdef9762f",
-      "updated_at": "2026-12-02T10:46:55Z",
+      "updated_at": "2026-12-02T11:23:38Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3696,7 +3696,7 @@
       "author": "KDenKC",
       "base": "main",
       "head_sha": "87c10e692424c5f212cadb99b88df0fb6b3f5e14",
-      "updated_at": "2026-12-02T11:19:46Z",
+      "updated_at": "2026-12-02T11:23:29Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -6137,16 +6137,6 @@
       "checked_by": [
         "Decodere",
         "throny"
-      ]
-    },
-    {
-      "number": 3566,
-      "title": "D3D12.X: cover tile mappings whose Signal failed",
-      "url": "https://github.com/xcl-dev/xcl/pull/3566",
-      "head_sha": "94b0d76108c326118783374a8a1fc7e5568a4129",
-      "checked_by": [
-        "Decodere",
-        "Foniass"
       ]
     },
     {
