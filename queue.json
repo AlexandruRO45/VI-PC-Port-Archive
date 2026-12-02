@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T11:09:37Z",
+  "generated_at": "2026-12-02T11:11:15Z",
   "counts": {
     "total_open_scanned": 967,
     "gate_passing_candidates": 535,
     "needing_tests": 171,
     "ready_to_merge": 88,
-    "llm_cached": 171,
-    "llm_calls_this_run": 1
+    "llm_cached": 170,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1767,6 +1767,42 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3038,
+      "title": "Recompiler: watertight ray/triangle test for BVH triangle nodes, behind XCL_BVH_WATERTIGHT",
+      "url": "https://github.com/xcl-dev/xcl/pull/3038",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "5b45711dde12f3877d669bea5200a24c0c2b800e",
+      "updated_at": "2026-12-02T09:42:38Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_BVH_WATERTIGHT=1, trace a ray through a shared triangle edge in a bvh_intersect shader and confirm at least one triangle hits. With the switch unset, confirm the emitted HLSL and DXC cache keys match main.",
+      "red_flags": [
+        "Diff is truncated mid-test ('fn t'), so the test coverage claimed in the summary cannot be verified from this text.",
+        "DXIL lowering off-branch byte equality with main is explicitly not covered by a test.",
+        "Ported code from a GPL-3.0-or-later source is added to the codebase; license compatibility needs review."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3016,
       "title": "Tests: list_x GPU fixtures use the XCL_ADAPTER adapter",
       "url": "https://github.com/xcl-dev/xcl/pull/3016",
@@ -2872,39 +2908,6 @@
         "Map entries are never removed, so each cached device stays alive for the process lifetime; confirm this is acceptable.",
         "The test's early returns via skip_test can hide a missing WARP or GPU path, so a passing run may not exercise the check.",
         "The test's CreateCommandList and CreateCommandAllocator calls use unwrap, so driver failures panic instead of reporting a clear error."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3656,
-      "title": "Recompiler: direct-DXIL Wave64 native ms_6_6 mesh translator and packed PS ISG1/MS OSG1",
-      "url": "https://github.com/xcl-dev/xcl/pull/3656",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "eafe8ae825202eeaccbb1c8da9757c6a788727c2",
-      "updated_at": "2026-12-02T08:49:13Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_NATIVE_MESH=1, verify 64- and 128-thread mesh shaders render identically to the HLSL fallback, with no hangs on Blackwell ms_6_6. Also check that PS ISG1 / MS OSG1 packing links correctly.",
-      "red_flags": [
-        "Changes signature row sort order in sig_part for all shaders, not only the new path; existing DXIL output may change",
-        "Stacked on unmerged #3327; the diff and summary are truncated, so the full change set cannot be reviewed",
-        "Relies on a 28 KiB TGSM budget and barrier-region analysis that need stress testing on real mesh workloads"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

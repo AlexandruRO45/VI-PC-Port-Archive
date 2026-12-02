@@ -2023,20 +2023,6 @@
       "test_tier": 3,
       "testing_hint": "Verify split wave64 compute dispatches (both wave64 emulation and native wave32 paths) produce correct results with XCL_WAVE64_IDIOMS=0 and default settings, including workgroup barriers and cross-half LDS exchanges, and"
     },
-    "3656:eafe8ae825202eeaccbb1c8da9757c6a788727c2": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Changes signature row sort order in sig_part for all shaders, not only the new path; existing DXIL output may change",
-        "Stacked on unmerged #3327; the diff and summary are truncated, so the full change set cannot be reviewed",
-        "Relies on a 28 KiB TGSM budget and barrier-region analysis that need stress testing on real mesh workloads"
-      ],
-      "test_tier": 3,
-      "testing_hint": "With XCL_NATIVE_MESH=1, verify 64- and 128-thread mesh shaders render identically to the HLSL fallback, with no hangs on Blackwell ms_6_6. Also check that PS ISG1 / MS OSG1 packing links correctly."
-    },
     "3685:01de8f39e9b36fbd82be093d66820f33ab032185": {
       "gpu_targets": [
         "nvidia",
