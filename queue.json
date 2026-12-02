@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T02:20:02Z",
+  "generated_at": "2026-12-02T02:21:46Z",
   "counts": {
     "total_open_scanned": 940,
-    "gate_passing_candidates": 510,
-    "needing_tests": 168,
+    "gate_passing_candidates": 512,
+    "needing_tests": 170,
     "ready_to_merge": 63,
-    "llm_cached": 168,
-    "llm_calls_this_run": 0
+    "llm_cached": 170,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -2692,6 +2692,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3594,
+      "title": "D3D12.X: under Wine read a few resident pages of the title's in one read",
+      "url": "https://github.com/xcl-dev/xcl/pull/3594",
+      "author": "Royalflamejlh",
+      "base": "main",
+      "head_sha": "26f4331469fb1a1709e77607612f5d6176e59dca",
+      "updated_at": "2026-12-02T02:18:32Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that Wine-path reads of up to 16 resident pages return the correct bytes, and that a range containing a guard page still falls back to region reads with the guard left intact. Confirm the new test passes on Window",
+      "red_flags": [
+        "The working-set check and the ReadProcessMemory call are separate steps, so a page's protection could change between them (e.g. by another t",
+        "The fast path is gated on a 16-page constant shared with pages_readable; changing one silently changes the other."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3591,
       "title": "Recompiler: pixel shaders run through execz skips with EXEC 0 on NVIDIA",
       "url": "https://github.com/xcl-dev/xcl/pull/3591",
@@ -2972,6 +3003,38 @@
         "Blob parsing hardcodes the VKB\\x05 magic, the 48-byte header, and chunk kind values (<=6, payload kinds <=3) without a visible spec; a vkd3d",
         "Under-Wine gating is applied via util::under_wine() at the call site, but the new test calls handed_back directly, so the build_with_blob in",
         "Unwalkable blobs return None and are silently treated as misses, so a format mismatch fails quietly into full recompiles with no logging or "
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3507,
+      "title": "D3D12.X: under Wine the driver blob cache answers a missing name from a listing",
+      "url": "https://github.com/xcl-dev/xcl/pull/3507",
+      "author": "Royalflamejlh",
+      "base": "main",
+      "head_sha": "716036beaf18cc42a9ac48431fe3d93620fbab10",
+      "updated_at": "2026-12-02T02:18:33Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Under Wine, confirm a blob written by another process is loaded once the 10 s listing ages out, and that repeated misses do not re-list the folder. Run shader/PSO load and cache tests.",
+      "red_flags": [
+        "Stale positive entries: names deleted by another process stay in the set until the next relist, so load tries to open a missing file.",
+        "Names map grows with every folder seen and is never bounded or cleared.",
+        "Test writes to a shared temp dir and cleans up only on success; a failed assert leaves the directory behind."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

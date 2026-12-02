@@ -1581,6 +1581,20 @@
       "test_tier": 2,
       "testing_hint": "Verify that equal shader bytes across graphics, stream, and compute descriptions share one pool copy, that copies outlive their descriptions, and that compute build keys remain stable after the Vec change."
     },
+    "3507:716036beaf18cc42a9ac48431fe3d93620fbab10": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Stale positive entries: names deleted by another process stay in the set until the next relist, so load tries to open a missing file.",
+        "Names map grows with every folder seen and is never bounded or cleared.",
+        "Test writes to a shared temp dir and cleans up only on success; a failed assert leaves the directory behind."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Under Wine, confirm a blob written by another process is loaded once the 10 s listing ages out, and that repeated misses do not re-list the folder. Run shader/PSO load and cache tests."
+    },
     "350:3d8246e1e756bf1d9bfedeedffc415bd7c246664": {
       "gpu_targets": [
         "nvidia",
@@ -1861,6 +1875,19 @@
       ],
       "test_tier": 3,
       "testing_hint": "On an NVIDIA adapter, confirm the synthetic all-lanes-skipped pixel test writes all 4,096 pixels, and that XCL_PS_SKIP_RUN_THROUGH=0 restores the old skip. On a non-NVIDIA adapter, confirm output is unchanged."
+    },
+    "3594:26f4331469fb1a1709e77607612f5d6176e59dca": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The working-set check and the ReadProcessMemory call are separate steps, so a page's protection could change between them (e.g. by another t",
+        "The fast path is gated on a 16-page constant shared with pages_readable; changing one silently changes the other."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify that Wine-path reads of up to 16 resident pages return the correct bytes, and that a range containing a guard page still falls back to region reads with the guard left intact. Confirm the new test passes on Window"
     },
     "3610:4a4ef436ef5fb987ed91728c64eea8fc1168da6f": {
       "gpu_targets": [],
