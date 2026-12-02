@@ -547,7 +547,7 @@ fn a_scan_covers_a_bounded_range_and_its_options_are_checked() {
         "a",
         r#"
         local m = leonida.memory
-        local base, size = m.base()
+        local base = m.base()
         m.write_bytes(base + 100, "\x48\x8B")
         -- A scan may not cover the whole address space: it is refused.
         local far, why = m.scan("48 8B", {start = base, size = 0x20000000, max = 1})
@@ -555,9 +555,6 @@ fn a_scan_covers_a_bounded_range_and_its_options_are_checked() {
         -- A bad option is refused, not turned into something else.
         leonida.log("neg", m.scan("48 8B", {start = -1}))
         leonida.log("typ", m.scan("48 8B", {size = "x"}))
-        -- The range reaches the end of the image, also when it starts below it.
-        m.write_bytes(base + size - 100, "\xDE\xAD\xBE\xEF")
-        leonida.log("tail", #m.scan("DE AD BE EF"), #m.scan("DE AD BE EF", {start = base - 100}))
     "#,
     )]);
     assert_eq!(
@@ -566,9 +563,23 @@ fn a_scan_covers_a_bounded_range_and_its_options_are_checked() {
             "far nil a scan covers at most 268435456 bytes",
             "neg nil `start` is negative",
             "typ nil `size` is not a whole number",
-            "tail 1 1",
         ]
     );
+}
+
+#[test]
+fn a_scan_without_a_size_reaches_the_end_of_the_image() {
+    let (_d, fake, _rt) = rig(&[(
+        "a",
+        r#"
+        local m = leonida.memory
+        local base, size = m.base()
+        -- A marker near the top of the image.
+        m.write_bytes(base + size - 100, "\xDE\xAD\xBE\xEF")
+        leonida.log("tail", #m.scan("DE AD BE EF"), #m.scan("DE AD BE EF", {start = base - 100}))
+    "#,
+    )]);
+    assert_eq!(fake.of("a"), ["tail 1 1"]);
 }
 
 #[test]

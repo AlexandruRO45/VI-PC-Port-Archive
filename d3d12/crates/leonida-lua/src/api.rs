@@ -896,7 +896,7 @@ fn memory_table(lua: &Lua, shared: &Rc_<Shared>, platform: &Rc<dyn Platform>) ->
                         .map_err(|_| format!("`{k}` is not a whole number")),
                 }
             };
-            // A number of bytes, or the default: a negative one is refused.
+            // An option's number, or its default: a negative one is refused.
             let bytes = |k: &str, default: usize| -> std::result::Result<usize, String> {
                 match get(k)? {
                     None => Ok(default),
