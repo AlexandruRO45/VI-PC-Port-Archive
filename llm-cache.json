@@ -799,6 +799,16 @@
       "test_tier": 0,
       "testing_hint": "Run scripts/test_coverage_gate.py and confirm the new U+0085, U+2028, and U+2029 subtests pass. Also confirm CRLF-terminated JSON output still parses and the last record is selected."
     },
+    "2654:cb360dcd7444d23c379116d128bbf9d47300be01": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test runs the real smoke.ps1 against a stub xcl and a nonexistent Game path, so it may fail for reasons unrelated to the dirty check.",
+        "Change relies on git status --untracked-files=normal behaving consistently across Git versions and on Windows path handling in the fixture."
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run scripts/test-smoke-dirty.tests.ps1 under both powershell.exe and pwsh.exe. Confirm an untracked crates .rs file marks the smoke commit line as uncommitted, while ignored and out-of-scope files do not."
+    },
     "2655:9d4d960e409e127dc8f2ccda8ebfd69172b73311": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -869,6 +879,15 @@
       "test_tier": 0,
       "testing_hint": "Run the new unittest to confirm a valid synthetic dictionary generates tables.rs and a mismatched repeated width exits non-zero without changing the prior output. Check that the BC7 entry 1 width-copy check still passes "
     },
+    "2667:6bacea44095c7fb9f362178bb5e391f2128c0ea0": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Mock XCL fixture is a Windows .cmd file, so the test only runs on Windows hosts"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run scripts/test-smoke-empty-log.tests.ps1 on Windows and confirm an empty or whitespace-only XCL log throws 'XCL log is empty' with the log path, instead of a regex null-input error."
+    },
     "2668:e9f200797c1484e03586c1dc01181a18585c2cb5": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -889,6 +908,16 @@
       "test_tier": 0,
       "testing_hint": "Run the new saved-report test and confirm UTF-8, UTF-8 BOM, and UTF-16 BOM sweep files each pass the gate with no regressions against the same baseline."
     },
+    "2672:da683503aab15e09aef38dc6183b8709e843b3ca": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test asserts a specific smoke output string ('frames shown: 1 (PresentX 1)') that depends on smoke.ps1 formatting not shown in this diff",
+        "Test uses a mock launcher, so it does not exercise a real xcl build or GPU path"
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run scripts/test-smoke-relative-xcl.tests.ps1 under both powershell.exe and pwsh.exe and confirm it prints 'smoke-relative-xcl: ok'. Also confirm smoke.ps1 with a relative -Xcl launches the intended file after Push-Locat"
+    },
     "2674:72e160e05d343783f97836f627b154aa3e03b12f": {
       "gpu_targets": [
         "amd"
@@ -899,6 +928,16 @@
       ],
       "test_tier": 0,
       "testing_hint": "Run scripts/test_rdna2_instruction_flags.py and confirm padded and compact InstructionFlags XML produce identical generated Rust output with flags: 11 for the synthetic branch instruction."
+    },
+    "2676:23c12a4200bfef126cda93c97fd190d9c21df74a": {
+      "gpu_targets": [],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The new test depends on a Windows cargo.cmd stand-in and PATH manipulation, so it will not run on non-Windows hosts.",
+        "The Rust 1.99.0 and 1.100.0 libtest behavior described in the summary is not verified by any test in this PR."
+      ],
+      "test_tier": 0,
+      "testing_hint": "Run scripts/test-test-threads.tests.ps1 and confirm it prints 'test-threads: ok'. Then check that RUST_TEST_THREADS is restored to its prior value after a real run of scripts/test.ps1."
     },
     "2677:4255b2f0f17813f5233a33c31f63bea4511a5651": {
       "gpu_targets": [],
@@ -1654,20 +1693,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "Verify texture download publish into reserved, free, and lazily-committed pages completes without hanging the fence, and that mapped-page downloads write only changed bytes to current homes. Confirm read-only or guarded "
-    },
-    "3550:443ad6381509f78a63bffadf049c151e39c8cedd": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Base alignment change applies to every format, so uncompressed multi-mip downloads change behavior beyond block-compressed mip tails.",
-        "Long unformatted line in reverse_layout_subresource; the test module also gains a stray double blank line.",
-        "validate_download_layout's doc contract changed; callers relying on the old 'never enlarge the work' guarantee need review."
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify the new BC3 (12 mips) and RGBA8 (8 mips) GPU download tests pass, and that a GPU-written texture's small mips copy back byte-exact after the title fence. Check the uncompressed path too, since base alignment appli"
     },
     "3553:5800b721b3c7ae0e1fe80afa5bb4b86777c8a959": {
       "gpu_targets": [
