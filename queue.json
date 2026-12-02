@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T20:09:14Z",
+  "generated_at": "2026-12-02T20:10:40Z",
   "counts": {
-    "total_open_scanned": 893,
+    "total_open_scanned": 895,
     "gate_passing_candidates": 481,
-    "needing_tests": 209,
+    "needing_tests": 207,
     "ready_to_merge": 3,
-    "llm_cached": 209,
+    "llm_cached": 207,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -3572,70 +3572,6 @@
         "pixel_history.rs is a new 942-line file, but the diff shows only its header comment, so the implementation cannot be reviewed from this text",
         "Before/after readback copies run around every draw in the hot path when enabled, with a 64 MiB readback budget; overhead and memory impact a",
         "graphics_bound and the indirect path now early-return on XCL_SKIP_PS, which changes draw counts and binding state for skipped draws"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3638,
-      "title": "D3D12.X: XCL_INDIRECT_CPU=1 logs the CPU's counts next to bad indirect counts",
-      "url": "https://github.com/xcl-dev/xcl/pull/3638",
-      "author": "vasanex",
-      "base": "main",
-      "head_sha": "3d9f2251a6705093d1899c28be4559843d1664f3",
-      "updated_at": "2026-12-02T19:34:32Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_INDIRECT_CPU=1, out-of-range ExecuteIndirect lines should gain the CPU-side counts and sent state, and unset output should be unchanged. Also run the indirect_guard and sparse unit tests.",
-      "red_flags": [
-        "Diff is truncated mid-assert at the end of the new unit test, so the test as shown does not compile.",
-        "report_now (watchdog path) still locks CPU_SIDE via CpuSide::text, which the description says must not block the watchdog.",
-        "CPU_SIDE allocates 65536 slots lazily under a global Mutex on every recorded check when the env var is set."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3637,
-      "title": "D3D12.X: log PresentX waits that time out; XCL_PRESENT_WAIT_MS",
-      "url": "https://github.com/xcl-dev/xcl/pull/3637",
-      "author": "vasanex",
-      "base": "main",
-      "head_sha": "11d7ddd0c5cb6d3d0cced65efde33cccf303ae5c",
-      "updated_at": "2026-12-02T19:46:43Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Force a PresentX copy wait to time out and confirm the warning appears with an incrementing count. Set XCL_PRESENT_WAIT_MS to a valid, invalid, and over-60000 value and confirm the logged wait and clamping.",
-      "red_flags": [
-        "Timeout warning is logged on every occurrence with no rate limit, so a stalled title could flood xcl.log.",
-        "The counter is a process-wide static rather than per-presenter, so it is not reset per device or session."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
