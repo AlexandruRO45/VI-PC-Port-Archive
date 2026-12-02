@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T12:52:17Z",
+  "generated_at": "2026-12-02T12:56:50Z",
   "counts": {
     "total_open_scanned": 967,
     "gate_passing_candidates": 536,
@@ -1177,6 +1177,38 @@
       "red_flags": [
         "Test returns early via skip_test when wave32 or DXC is missing, so it can pass without exercising the GPU path.",
         "Change depends on #842 ordering; if #842 lands first the code change overlaps and only the test remains new."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3636,
+      "title": "Tests: the texture upload GPU test waits for tests that count video memory",
+      "url": "https://github.com/xcl-dev/xcl/pull/3636",
+      "author": "vasanex",
+      "base": "main",
+      "head_sha": "4ecff80a7c07ac9d95899b99438dc27de730a0c7",
+      "updated_at": "2026-12-02T12:55:17Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "thehollowedone"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the texture upload and title texture GPU tests together repeatedly, including the placed-texture test beside the unaligned-level test. Confirm no reclaim or poisoned-lock failures appear.",
+      "red_flags": [
+        "Serializes tests on VRAM_TEST_LOCK without fixing the reclaim timing; the underlying queue wait behavior is unchanged",
+        "TEST_LOCK still uses unwrap() in the edited tests, so a panic there can still poison and cascade failures"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3091,36 +3123,6 @@
       "red_flags": [
         "Warning counter is a process-wide static, not per-Presenter, so counts span presenter instances",
         "XCL_PRESENT_WAIT_MS accepts large values that can block PresentX on the calling thread for that long"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3636,
-      "title": "Tests: the texture upload GPU test waits for tests that count video memory",
-      "url": "https://github.com/xcl-dev/xcl/pull/3636",
-      "author": "vasanex",
-      "base": "main",
-      "head_sha": "4ecff80a7c07ac9d95899b99438dc27de730a0c7",
-      "updated_at": "2026-12-02T12:48:59Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the texture upload and title texture GPU tests together repeatedly, including the placed-texture test beside the unaligned-level test. Confirm no reclaim or poisoned-lock failures appear.",
-      "red_flags": [
-        "Serializes tests on VRAM_TEST_LOCK without fixing the reclaim timing; the underlying queue wait behavior is unchanged",
-        "TEST_LOCK still uses unwrap() in the edited tests, so a panic there can still poison and cascade failures"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
