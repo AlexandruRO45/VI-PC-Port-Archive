@@ -750,20 +750,6 @@
       "test_tier": 3,
       "testing_hint": "On a GPU with 64-bit typed and heap atomic support, run the three gpu_image_atomic64 tests in wave32 and wave64 (split) modes. Confirm the 64-bit results and inactive-lane preservation match expectations, and that the te"
     },
-    "2506:98566154f02cef5038cf104778100cf4f23afc51": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "own_write_meets returns true when no value is recorded, so writes of 3+ words or past MAX_WRITTEN_VALUES drop waits that should be kept",
-        "Write64 fallback path (SplitAfterWrite64) has no dedicated test",
-        "Diff is truncated in the provided text, so the full test coverage cannot be confirmed"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify that a same-list counter reset to 0 followed by a wait for >=1 keeps the wait, while a wait the list's own last write meets is still dropped, including after a mid-list split. Run the D3D12.X smoke test."
-    },
     "2511:ba93ea4418e3b8440fc563ad3b270e4f328cd166": {
       "gpu_targets": [
         "nvidia",
@@ -2162,6 +2148,20 @@
       ],
       "test_tier": 3,
       "testing_hint": "With XCL_SHADER_MEM_STATS=1, XCL_HEAP_WINDOWS=1 and XCL_WINDOW_STATS set, confirm programs still compile and run, the per-line writer lists appear, and output matches a run without the switch."
+    },
+    "3633:e39ea9ffde0abac537334badf445558b4a06addf": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff and description are truncated mid-sentence; pipeline_library.rs, warm_library.rs and the receipt logic are not fully visible for review",
+        "end_title leaves flush threads unsuspended after a 5 s timeout, so a flush can still run during shutdown and touch the D3D12 library lock.",
+        "Runtime library is held in RAM with 1-2x commit overhead at the 2048 MiB default cap, which risks memory pressure on large titles."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Run a prepared title twice on the same driver and confirm the second run imports prepared and runtime libraries with no driver builds. Check the 'Pipelines:' log line and that runtime.plib is flushed on shutdown."
     },
     "3635:6c6c73b0d847c91dfb66fbf3a23c902012a86931": {
       "gpu_targets": [
