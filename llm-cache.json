@@ -1405,6 +1405,20 @@
       "test_tier": 2,
       "testing_hint": "With XCL_PAIR_PAGES=1, verify a sampled view placed over a live written texture keeps its texels after a neighbour placement; with it unset, confirm output matches main."
     },
+    "3282:ea91c5f450620540e29f9b05f1ed0e0a769561d6": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Scope is broader than the reported case: with the switch on, every qualifying UAV texture moves to shared pages, not only the two in the rep",
+        "Test expectations in xg.rs are values measured from a vendor layout DLL, which raises provenance and licensing questions",
+        "Diff is truncated, so the remaining test coverage and the placements.rs test bodies could not be fully reviewed"
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_PAIR_PAGES=1, confirm a GPU-owned UAV texture at a non-64 KiB-aligned address shares pages and a later placed texture no longer blanks an R9G9B9E5 view. With the switch off, behavior should match main."
+    },
     "3310:cf735734a83ceef280d408d981d64afad0c1499d": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",

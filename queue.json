@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T03:26:15Z",
+  "generated_at": "2026-12-02T03:29:57Z",
   "counts": {
     "total_open_scanned": 951,
-    "gate_passing_candidates": 526,
-    "needing_tests": 185,
+    "gate_passing_candidates": 527,
+    "needing_tests": 186,
     "ready_to_merge": 63,
-    "llm_cached": 185,
+    "llm_cached": 186,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -3545,6 +3545,39 @@
       "red_flags": [
         "Group layouts are derived from mode names only and were not checked against a real title, console output, or reference data.",
         "execute() slices unpacked[..n] without a length check; a short zlib or BCPack output could panic instead of returning an error."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3282,
+      "title": "D3D12.X: XCL_PAIR_PAGES=1 puts a GPU-owned texture on pages at an address its layout allows",
+      "url": "https://github.com/xcl-dev/xcl/pull/3282",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "ea91c5f450620540e29f9b05f1ed0e0a769561d6",
+      "updated_at": "2026-12-02T03:16:44Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_PAIR_PAGES=1, confirm a GPU-owned UAV texture at a non-64 KiB-aligned address shares pages and a later placed texture no longer blanks an R9G9B9E5 view. With the switch off, behavior should match main.",
+      "red_flags": [
+        "Scope is broader than the reported case: with the switch on, every qualifying UAV texture moves to shared pages, not only the two in the rep",
+        "Test expectations in xg.rs are values measured from a vendor layout DLL, which raises provenance and licensing questions",
+        "Diff is truncated, so the remaining test coverage and the placements.rs test bodies could not be fully reviewed"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
