@@ -6,8 +6,8 @@ scripts/play-d3d12.ps1), Mods (the enabled switches of mods/*/mod.json), Tools (
 runtime, open folders) and About. Settings are kept in a JSON file under the user's config folder
 (%APPDATA%\\Leonida\\launcher.json, ~/.config/leonida/launcher.json).
 
-Standard library only (Tkinter for the window). Its look is the launcher mockup's: indigo, violet and pink, with the
-project's picture (assets/mandy.png) at the top of the rail. No company logos;
+Standard library only (Tkinter for the window). Its look is the launcher mockup's: indigo, violet and pink, , drawn by the
+window itself. No picture files, no artwork of the game, no company logos;
 the hero picture is the newest screenshot the user has made, read at run time, else a generated gradient.
 
     python -I tools/leonida_launcher.py           (Windows: Launcher.bat)
@@ -726,16 +726,6 @@ def open_folder(path: str) -> None:
         subprocess.Popen(["xdg-open", path])
 
 
-def load_picture(tk, path: str, size: int):
-    """A square PNG scaled down to about `size` pixels (Tk 8.6 reads PNG), or None if it cannot be read."""
-    try:
-        image = tk.PhotoImage(file=path)
-        factor = max(1, image.width() // max(1, size))
-        return image.subsample(factor, factor) if factor > 1 else image
-    except (tk.TclError, OSError):
-        return None
-
-
 # ---------------------------------------------------------------- the window
 
 # The mockup's palette (leonida-notes/launcher_mockup.html): indigo, a violet accent and a pink one.
@@ -1040,13 +1030,8 @@ def run_gui() -> int:
             nav.grid(row=0, column=0, sticky="ns")
             nav.grid_propagate(False)
             nav.pack_propagate(False)
-            # The project's picture (assets/mandy.png, as in #3064) above the name; the name alone if it cannot be read.
-            self.nav_art = load_picture(tk, os.path.join(REPO, "assets", "mandy.png"), px(110))
-            if self.nav_art is not None:
-                tk.Label(nav, image=self.nav_art, bg=NAV, borderwidth=0).pack(anchor="w", padx=px(20),
-                                                                              pady=(px(20), px(8)))
             brand = tk.Canvas(nav, bg=NAV, highlightthickness=0, height=px(30))
-            brand.pack(fill="x", padx=px(20), pady=(0 if self.nav_art is not None else px(20), 0))
+            brand.pack(fill="x", padx=px(20), pady=(px(20), 0))
             x = 0
             import tkinter.font as tkfont
             font = tkfont.Font(family="Segoe UI", size=15, weight="bold")
