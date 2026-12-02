@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T03:31:47Z",
+  "generated_at": "2026-12-02T03:34:35Z",
   "counts": {
     "total_open_scanned": 952,
-    "gate_passing_candidates": 527,
-    "needing_tests": 186,
+    "gate_passing_candidates": 528,
+    "needing_tests": 187,
     "ready_to_merge": 63,
-    "llm_cached": 186,
-    "llm_calls_this_run": 0
+    "llm_cached": 187,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2601,6 +2601,38 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3645,
+      "title": "Recompiler: compact DXIL bitcode tables, types, and interned constants",
+      "url": "https://github.com/xcl-dev/xcl/pull/3645",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "bc47921593dd57fb16cb30bad78c4a256f7640a7",
+      "updated_at": "2026-12-02T03:21:31Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm emitted DXIL still passes validation and renders identically across a broad shader set, including compute and graphics. Run the char6 round-trip and compute_omits_rodata_without_s_getpc tests.",
+      "red_flags": [
+        "Tightened function operand VBR widths and fixed-width fields may overflow on large operand values; no bounds checks are visible in the diff.",
+        "encode_char6(...).expect() panics on non-Char6 symbol or metadata names; the diff does not show a fallback path.",
+        "Diff is truncated; the dx_ops overload cache and small_words interning need review for stale or wrong overload reuse."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
