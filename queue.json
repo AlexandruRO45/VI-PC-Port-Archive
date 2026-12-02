@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T14:30:46Z",
+  "generated_at": "2026-12-02T14:32:20Z",
   "counts": {
     "total_open_scanned": 957,
-    "gate_passing_candidates": 518,
-    "needing_tests": 152,
+    "gate_passing_candidates": 519,
+    "needing_tests": 153,
     "ready_to_merge": 81,
-    "llm_cached": 152,
-    "llm_calls_this_run": 0
+    "llm_cached": 153,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2835,6 +2835,37 @@
         "The synchronous path now uses a kernel write for non-sparse destinations where it previously used a plain copy, which may change performance",
         "Parallel retirement no longer calls in_sparse_memory or writable directly; confirm the shared deliver_virtual check covers the same cases.",
         "The diff is truncated, so the full test set and the #[cfg(test)] hook wiring could not be fully reviewed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3646,
+      "title": "Recompiler: speed up DXIL optimization, value numbering, and signature tracing",
+      "url": "https://github.com/xcl-dev/xcl/pull/3646",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "4dc1389b58fac2e1e07bdbb440168089c139f4f6",
+      "updated_at": "2026-12-02T14:18:56Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Compile and render a broad shader set (graphics and compute, including loops, phis, and geometry/primitive outputs) and confirm output matches main. Check that input-to-output signature dependencies are unchanged.",
+      "red_flags": [
+        "Unsigned compare endpoint folds (x <u 0, x <=u MAX, etc.) change emitted DXIL and need semantic checks at widths 1 through 32.",
+        "Optimizer iteration stop rule changed in both directions, so some shaders may stop early or run extra passes; verify convergence and output ",
+        "compute_deps is rewritten as a worklist with pass-indexed seen arrays and unchecked const_u64().unwrap() calls; missed dependencies in loop/"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
