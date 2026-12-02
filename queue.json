@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T18:17:54Z",
+  "generated_at": "2026-12-02T18:19:35Z",
   "counts": {
     "total_open_scanned": 958,
-    "gate_passing_candidates": 524,
+    "gate_passing_candidates": 523,
     "needing_tests": 156,
     "ready_to_merge": 83,
     "llm_cached": 156,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -43,6 +43,39 @@
         "Changes rasterization coverage for every pipeline that requests conservative raster on unsupported GPUs; rendering output differs and needs ",
         "The GPU-dependent unit test skips without a GPU and only exercises the drop path on hardware lacking the tier",
         "Calls CheckFeatureSupport on every pipeline creation with no caching; the PR text is also truncated mid-sentence at the log description"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1944,
+      "title": "D3D12.X: forward RSSetShadingRate to ID3D12GraphicsCommandList5",
+      "url": "https://github.com/xcl-dev/xcl/pull/1944",
+      "author": "fixgep",
+      "base": "main",
+      "head_sha": "c27fd113cd29aff672cc6f7febe43587bd15809b",
+      "updated_at": "2026-12-02T18:18:09Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "vasanex"
+      ],
+      "disagrees": true,
+      "testing_hint": "Verify that console RSSetShadingRate (#124/#126) is a no-op without host VRS and forwards sanitized rates and combiners with VRS present, and that state is restored after KickoffX and mid-list splits.",
+      "red_flags": [
+        "Axis clamp uses min(2) with additional rates, but D3D12_AXIS_SHADING_RATE encodes 4X as 3, so 4X can become invalid value 2.",
+        "Test expects 4x4 to encode as 0xA, which conflicts with the D3D12 axis encoding (1X=0, 2X=1, 4X=3).",
+        "VRS probe failure is not cached, so vrs() re-queries CheckFeatureSupport on every call on unsupported hosts."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -143,39 +176,6 @@
         "Test file diff is truncated, so the full batching assertions could not be reviewed",
         "may_use_lds pre-scan heuristic (DS op classification, GDS check) gates batching; a miss could expand XCL_X_SLOT into LDS",
         "Single first_lane(exec) call is shared across the batch; correctness depends on no batched instruction writing EXEC"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1944,
-      "title": "D3D12.X: forward RSSetShadingRate to ID3D12GraphicsCommandList5",
-      "url": "https://github.com/xcl-dev/xcl/pull/1944",
-      "author": "fixgep",
-      "base": "main",
-      "head_sha": "c27fd113cd29aff672cc6f7febe43587bd15809b",
-      "updated_at": "2026-12-02T18:09:33Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "vasanex"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that console RSSetShadingRate (#124/#126) is a no-op without host VRS and forwards sanitized rates and combiners with VRS present, and that state is restored after KickoffX and mid-list splits.",
-      "red_flags": [
-        "Axis clamp uses min(2) with additional rates, but D3D12_AXIS_SHADING_RATE encodes 4X as 3, so 4X can become invalid value 2.",
-        "Test expects 4x4 to encode as 0xA, which conflicts with the D3D12 axis encoding (1X=0, 2X=1, 4X=3).",
-        "VRS probe failure is not cached, so vrs() re-queries CheckFeatureSupport on every call on unsupported hosts."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -416,6 +416,40 @@
         "Cost of re-uploading whole textures after a GPU copy-back is explicitly unmeasured",
         "HotBlocks/new_blocks refactor is outside the stated texture-remap scope and is not covered by the description",
         "Diff is truncated in refresh_parts, so the call-site logic for recheck cannot be fully verified"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3475,
+      "title": "Recompiler: compact block-PC table reads one word, and words() counts it",
+      "url": "https://github.com/xcl-dev/xcl/pull/3475",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "70ed9c603b013e6726461378c6c1123e00db61f8",
+      "updated_at": "2026-12-02T18:17:55Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 1,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": true,
+      "testing_hint": "Check that compact-form block-PC and literal reads match the plain form on both GPUs, that words() equals the emitted table sizes, and that the 16121-word program builds within memory at MAX_TABLE_WORDS 32768 on AMD.",
+      "red_flags": [
+        "MAX_TABLE_WORDS raised 12288 to 32768 on all GPUs; AMD build memory for the 16121-word program is unmeasured",
+        "Plan emission changes (two-word to one-word PC/literal reads, no literal tables when unused) alter shader output and need GPU validation",
+        "Doc comment changed to >=2 repeated-op split threshold; confirm this matches the intended behavior rather than just the code"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1205,40 +1239,6 @@
         "Stacked on unmerged #3349; the null view is only a buffer once that lands, so this is not standalone-testable on main",
         "Diff is truncated in the console_heap.rs hunk; the full shared_heap write order cannot be verified from the provided text",
         "DXC-dependent test returns early via skip_test when DXC is absent, so the scalar flat-read assertion may silently not run"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3475,
-      "title": "Recompiler: compact block-PC table reads one word, and words() counts it",
-      "url": "https://github.com/xcl-dev/xcl/pull/3475",
-      "author": "Foniass",
-      "base": "main",
-      "head_sha": "70ed9c603b013e6726461378c6c1123e00db61f8",
-      "updated_at": "2026-12-02T18:15:33Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Check that compact-form block-PC and literal reads match the plain form on both GPUs, that words() equals the emitted table sizes, and that the 16121-word program builds within memory at MAX_TABLE_WORDS 32768 on AMD.",
-      "red_flags": [
-        "MAX_TABLE_WORDS raised 12288 to 32768 on all GPUs; AMD build memory for the 16121-word program is unmeasured",
-        "Plan emission changes (two-word to one-word PC/literal reads, no literal tables when unused) alter shader output and need GPU validation",
-        "Doc comment changed to >=2 repeated-op split threshold; confirm this matches the intended behavior rather than just the code"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
