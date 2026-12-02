@@ -1,11 +1,10 @@
 //! The card's memory as both of its users see it. Host copies of textures
 //! are let go by the process's whole use of the card
 //! ([`crate::host::vram_keep`]), and title memory on the card counts in
-//! that use: given 3.5 GB more of it (`VICTORY_UM_VRAM_MB`, issue #119),
+//! that use: given 3.5 GB more of it (a trial on a 12 GB card, issue #119),
 //! the title ran 10 % faster and copies idle for a second went, so textures
 //! came back blurred or not at all. The texture side says here what it
-//! compares; the title's paging reads it; both are counted for the `vram`
-//! line.
+//! compares, and both users are counted for the `vram` line.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
@@ -127,10 +126,6 @@ pub(crate) static ROOM_NOW: AtomicU64 = AtomicU64::new(0);
 /// title memory past its room).
 pub(crate) static PRESSED: AtomicBool = AtomicBool::new(false);
 
-/// Bytes of title memory on the card above its room, on their way down:
-/// not counted by the texture side while they leave.
-pub(crate) static LEAVING: AtomicU64 = AtomicU64::new(0);
-
 /// A second of frames with this many draws each or more is the world:
 /// menus and loading screens draw under 500.
 const WORLD_DRAWS: f64 = 2_000.0;
@@ -247,7 +242,6 @@ pub(crate) fn line() {
         title_room_mb = mb(ROOM_NOW.load(Relaxed)),
         held_back,
         pressed = u8::from(PRESSED.load(Relaxed)),
-        leaving_mb = mb(LEAVING.load(Relaxed)),
         copies_mb = mb(copies),
         idle_copies_mb = mb(crate::resource::LET_GO_FOR[4].load(Relaxed)),
         targets_mb = mb(targets),

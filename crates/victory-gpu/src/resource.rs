@@ -1684,7 +1684,11 @@ pub(crate) fn title_fills(this: This) -> bool {
 /// ([`let_go_idle`]).
 #[cfg(windows)]
 pub(crate) fn was_let_go(this: This) -> bool {
-    !this.is_null() && resource(this).host.gone.load(std::sync::atomic::Ordering::Relaxed)
+    !this.is_null()
+        && resource(this)
+            .host
+            .gone
+            .load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Whether `this` is a texture whose host copy is not made yet (and may
@@ -1950,7 +1954,11 @@ pub(crate) fn targets_room_kept() -> u64 {
             return 0;
         }
         let world = crate::vram::WORLD_MS.load(Relaxed);
-        let world_for = if world == 0 { 0 } else { now.saturating_sub(world) };
+        let world_for = if world == 0 {
+            0
+        } else {
+            now.saturating_sub(world)
+        };
         if crate::vram::give_back(targets, most, now.saturating_sub(since), world_for) {
             if !GIVEN.swap(true, Relaxed) {
                 tracing::info!(
@@ -2634,7 +2642,9 @@ fn take_idle(
         if !r.host.gone.swap(true, Relaxed) {
             crate::vram::TEXTURES_LET_GO.fetch_add(1, Relaxed);
         }
-        r.host.let_go_ms.store(crate::host::now_ms().max(1), Relaxed);
+        r.host
+            .let_go_ms
+            .store(crate::host::now_ms().max(1), Relaxed);
         // Slice 2b: with the switch, it comes back small first if it can
         // (under the lock: the next copy is made after this).
         if crate::vram::small_first() {
