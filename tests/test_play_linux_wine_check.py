@@ -102,6 +102,8 @@ class PlayLinuxWineCheckTest(unittest.TestCase):
                                                        layout=layout, linked=linked), False)
                     self.assert_note(self.run_launcher("wine-11.0", "6.18.44-generic", ntdll=without,
                                                        layout=layout, linked=linked), True)
+        # The code is there, but the kernel cannot run it: still signals.
+        self.assert_note(self.run_launcher("wine-10.0", "6.6.58-1-lts", ntdll=with_path), True)
 
     def test_an_unknown_wine_says_nothing(self):
         self.assert_note(self.run_launcher("wine-test", "6.18.44-generic"), False)

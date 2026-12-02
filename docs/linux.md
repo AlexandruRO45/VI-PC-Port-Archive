@@ -122,15 +122,16 @@ ways to answer:
   lacks it, Wine falls back to signals by itself.
   Linux 6.7 is needed but not always enough: a kernel built without userfaultfd write protection, or a sandbox that
   blocks `userfaultfd` (such as Docker's default seccomp profile), still gets signals.
-- **With signals**: Wine 9.0 and 10.0 (up to 10.6), or any Wine on a kernel older than 6.7. Every watched page is made read-only
-  at each reset, and the first write to it after that is a `SIGSEGV` that Wine handles before the title's code goes on.
+- **With signals**: Wine 9.0 and 10.0 (up to 10.6), or any Wine on a kernel older than 6.7. Every watched page is
+  made read-only at each reset, and the first write to it after that is a `SIGSEGV` that Wine handles before the
+  title's code goes on.
 
 Measured with `scripts/write_watch_bench.c` (it builds a small Windows program; the command is in its header) and a
 native Linux program that does the same through userfaultfd (not kept in the repository; it was not measured under
-Wine 10.7+ or Proton itself). Both ran on a 4-core cloud VM, Linux 6.18, over 256 MiB
-and 1 GiB of our own memory, in three runs:
+Wine 10.7+ or Proton itself). Both ran on a 4-core cloud VM, Linux 6.18, over 256 MiB and 1 GiB of our own memory,
+in three runs:
 
-| Per page | Wine 9.0 (Ubuntu 24.04), signals | userfaultfd and `PAGEMAP_SCAN`, native (what Wine 10.7+ and Proton use) |
+| Per page | Wine 9.0 (Ubuntu 24.04), signals | userfaultfd and `PAGEMAP_SCAN` natively (Wine 10.7+, Proton) |
 |---|---|---|
 | first write after a reset | 2.3-3.8 us | 0.7-0.85 us |
 | a later write | 0.02-0.03 us | 0.02-0.04 us |
@@ -141,8 +142,9 @@ was not measured under Wine. Bare metal is expected to handle faults faster than
 lower both columns.
 
 `scripts/play-linux.sh` says so in one line when the `ntdll.so` beside its `wine` has no `PAGEMAP_SCAN` (or, with no
-`ntdll.so` found, when `wine --version` is older than 10.7), or when the kernel is older than 6.7. It still starts the game. `LEONIDA_WINE_CHECK=0` leaves the line out. Ubuntu
-24.04 ships Wine 9.0 and Debian 13 ships 10.0. There, put Proton's `files/bin` or a Wine 11 build first on `PATH`.
+`ntdll.so` found, when `wine --version` is older than 10.7), or when the kernel is older than 6.7. It still starts
+the game. `LEONIDA_WINE_CHECK=0` leaves the line out. Ubuntu 24.04 ships Wine 9.0 and Debian 13 ships 10.0. There,
+put Proton's `files/bin` or a Wine 11 build first on `PATH`.
 
 ### Why there is no native Linux `gta6rt`
 

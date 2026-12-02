@@ -43,8 +43,8 @@ command -v wine >/dev/null 2>&1 || { echo "Wine is needed (your distribution's w
 
 # The title's graphics memory is write-watched (MEM_WRITE_WATCH). Wine 10.7 and newer and Proton's Wine track those
 # writes in the kernel (userfaultfd and PAGEMAP_SCAN, Linux 6.7 or newer); older Wine, or an older kernel, takes a
-# signal at the first write to every watched page after each reset, 3 to 5 times the cost (docs/linux.md, "Which
-# Wine"). Said once, never fatal; LEONIDA_WINE_CHECK=0 leaves it out.
+# signal at the first write to every watched page after each reset: about 3 to 5 times the cost of the kernel's
+# path measured natively (docs/linux.md, "Which Wine"). Said once, never fatal; LEONIDA_WINE_CHECK=0 leaves it out.
 # Prints "kernel", "signals" or "unknown" for the Wine at $1 whose `wine --version` is $2, on kernel release $3. An
 # ntdll.so found beside that Wine decides: the kernel path's code names PAGEMAP_SCAN in its messages (upstream and
 # Proton alike). Without one the version does: 10.7 is the first release with that code.

@@ -36,7 +36,10 @@ int main(int argc, char **argv) {
     QueryPerformanceFrequency(&freq);
     int mib_arg = argc > 1 ? atoi(argv[1]) : 256;
     int rounds = argc > 2 ? atoi(argv[2]) : 3;
-    if (mib_arg < 1 || mib_arg > 65536 || rounds < 1) { printf("usage: write_watch_bench [MiB 1-65536] [rounds]\n"); return 2; }
+    if (mib_arg < 1 || mib_arg > 65536 || rounds < 1 || rounds > 1000) {
+        printf("usage: write_watch_bench [MiB 1-65536] [rounds 1-1000]\n");
+        return 2;
+    }
     SIZE_T mib = (SIZE_T)mib_arg;
     SIZE_T len = mib << 20, pages = len >> 12;
     HMODULE ntdll = GetModuleHandleA("ntdll.dll");
