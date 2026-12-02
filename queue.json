@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T21:45:38Z",
+  "generated_at": "2026-12-02T21:47:12Z",
   "counts": {
     "total_open_scanned": 888,
-    "gate_passing_candidates": 463,
-    "needing_tests": 190,
+    "gate_passing_candidates": 465,
+    "needing_tests": 192,
     "ready_to_merge": 14,
-    "llm_cached": 190,
-    "llm_calls_this_run": 1
+    "llm_cached": 192,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -2879,6 +2879,69 @@
         "Summary is truncated mid-sentence at the #1607 overlap note ('remap for **'), so the scope rationale is incomplete",
         "Changes #148 hook ABI from usize to u32 params and makes allocate_upload_memory a non-extern unsafe fn; check all callers and transmuted cal",
         "Tests mutate global LISTS state and use transmute on raw function pointers; they may be flaky or interfere with other tests"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3725,
+      "title": "D3D12.X: streamed textures read through their pages are rechecked there",
+      "url": "https://github.com/xcl-dev/xcl/pull/3725",
+      "author": "Lakanya",
+      "base": "main",
+      "head_sha": "7a59f45ea066bb16574d70b1d7d5ad73c2025f2d",
+      "updated_at": "2026-12-02T21:45:34Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that paged streamed textures are rechecked at milestones and that a late write under a moved page queues a re-upload. Confirm partial uploads don't trigger whole uploads and frame time stays stable.",
+      "red_flags": [
+        "The new unit test body is truncated mid-statement in the diff, so its assertions cannot be verified.",
+        "Up to 3 MiB of fingerprint reads per frame are added to the milestone path; frame-time cost is not measured.",
+        "Paged textures over the 32-per-frame budget stay due, so recheck latency can grow under heavy seeding; no test covers this."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3722,
+      "title": "D3D12.X: XCL's own list Resets leave their releases to the late-release thread",
+      "url": "https://github.com/xcl-dev/xcl/pull/3722",
+      "author": "Lakanya",
+      "base": "main",
+      "head_sha": "64867b877244f30f46cc946d9791e3a43ffef607",
+      "updated_at": "2026-12-02T21:44:46Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run XCL_DRED=1 over repeated sessions exercising sparse upload/readback, texture uploads, and present, and confirm no XCL thread freeze. Check that DRED breadcrumb buffers are still released.",
+      "red_flags": [
+        "Unit tests only assert the InListReset flag is set inside the closure. They do not reproduce the lock-order cycle or the 3-in-14 freeze.",
+        "present_now passes a closure returning true on error, so the `if` condition inverts meaning. This is correct but hard to read and easy to br",
+        "The guard now covers all native Resets on XCL's own lists, including readback and uma VRAM reads, widening the late-release path beyond the "
       ],
       "triaged_by": "claude-haiku-5-5"
     },

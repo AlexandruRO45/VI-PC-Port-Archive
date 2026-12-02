@@ -2234,6 +2234,34 @@
       "test_tier": 2,
       "testing_hint": "Verify that ordinary draw and dispatch bind constants reach the command-list arena byte-identical to the previous to_le_bytes path, and that the new abi_io_bytes unit test and the pipeline-resolution-bench feature build "
     },
+    "3722:64867b877244f30f46cc946d9791e3a43ffef607": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Unit tests only assert the InListReset flag is set inside the closure. They do not reproduce the lock-order cycle or the 3-in-14 freeze.",
+        "present_now passes a closure returning true on error, so the `if` condition inverts meaning. This is correct but hard to read and easy to br",
+        "The guard now covers all native Resets on XCL's own lists, including readback and uma VRAM reads, widening the late-release path beyond the "
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run XCL_DRED=1 over repeated sessions exercising sparse upload/readback, texture uploads, and present, and confirm no XCL thread freeze. Check that DRED breadcrumb buffers are still released."
+    },
+    "3725:7a59f45ea066bb16574d70b1d7d5ad73c2025f2d": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The new unit test body is truncated mid-statement in the diff, so its assertions cannot be verified.",
+        "Up to 3 MiB of fingerprint reads per frame are added to the milestone path; frame-time cost is not measured.",
+        "Paged textures over the 32-per-frame budget stay due, so recheck latency can grow under heavy seeding; no test covers this."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify that paged streamed textures are rechecked at milestones and that a late write under a moved page queues a re-upload. Confirm partial uploads don't trigger whole uploads and frame time stays stable."
+    },
     "3727:7d99466f5ec5feaa94843440e111c096e9c170fd": {
       "gpu_targets": [
         "nvidia",
