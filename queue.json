@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T03:57:11Z",
+  "generated_at": "2026-12-02T04:00:23Z",
   "counts": {
     "total_open_scanned": 956,
-    "gate_passing_candidates": 530,
-    "needing_tests": 189,
+    "gate_passing_candidates": 531,
+    "needing_tests": 190,
     "ready_to_merge": 63,
-    "llm_cached": 189,
+    "llm_cached": 190,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -2601,6 +2601,37 @@
       "red_flags": [
         "Per-component to_lowercase uses full Unicode lowercasing (e.g. \u0130 expands to two code points), which may not match NTFS simple case-folding; ",
         "Case-insensitive matching splits root_lc on '\\' without handling empty components, so roots with repeated separators may behave unexpectedly"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3651,
+      "title": "D3D12.X: GPU compute detiling directly from coherent UMA windows",
+      "url": "https://github.com/xcl-dev/xcl/pull/3651",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "d2a7bdba3b81396bae98df5d25f797bf8fab66db",
+      "updated_at": "2026-12-02T03:46:21Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Compare GPU-detiled output byte-for-byte with the CPU path for each element size, including mip tails. Confirm XCL_GPU_DETILE=0 and XCL_GPU_DETILE_DIRECT=0 fall back correctly.",
+      "red_flags": [
+        "Diff is truncated: real.rs, texture_upload.rs, and mod.rs changes, including the direct_va device guard, are not visible for review.",
+        "Packed 1/2-byte path loads source dwords at s & ~3u with no visible bounds check against the source buffer end.",
+        "Direct UMA reads skip the copy and hash path; no visible synchronization against concurrent CPU writes to the window."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
