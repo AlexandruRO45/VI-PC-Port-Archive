@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T03:51:21Z",
+  "generated_at": "2026-12-02T03:52:42Z",
   "counts": {
-    "total_open_scanned": 955,
-    "gate_passing_candidates": 530,
-    "needing_tests": 189,
+    "total_open_scanned": 956,
+    "gate_passing_candidates": 531,
+    "needing_tests": 190,
     "ready_to_merge": 63,
     "llm_cached": 189,
     "llm_calls_this_run": 0
@@ -4199,6 +4199,35 @@
       "disagrees": false,
       "testing_hint": "Confirm the README wording for XCL_SKIP_BINK matches the parser's actual behavior for empty, whitespace-padded, and mixed-case values. Docs-only change; no runtime retest needed.",
       "red_flags": [],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2676,
+      "title": "Allow test runner thread overrides",
+      "url": "https://github.com/xcl-dev/xcl/pull/2676",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "23c12a4200bfef126cda93c97fd190d9c21df74a",
+      "updated_at": "2026-12-01T08:40:48Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test-test-threads.tests.ps1 under both powershell.exe and pwsh, then confirm an explicit --test-threads in test.ps1 overrides the four-thread default and RUST_TEST_THREADS is restored afterward.",
+      "red_flags": [
+        "Fixture depends on a Windows cmd.exe cargo shim on PATH; not portable to non-Windows runners",
+        "New .tests.ps1 file is not shown wired into any CI or runner entry point, so it may never execute",
+        "Relies on libtest giving CLI --test-threads precedence over RUST_TEST_THREADS; the test checks forwarding, not the actual thread count"
+      ],
       "triaged_by": "claude-haiku-5-5"
     },
     {
