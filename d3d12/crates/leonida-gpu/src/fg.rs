@@ -144,6 +144,11 @@ mod follow_rules {
     /// (from 10 to 26 rendered frames a second in 8 windows) instead of more than a minute (RTX 5070, #3062).
     pub(super) const PROBE_STEP: f64 = 0.05;
     pub(super) const PROBE_MOST: f64 = 0.4;
+    /// Larger tries only while the limit is this much slower than the fastest rate the frames settled at
+    /// before (`Follow::best`): near it they stay at `PROBE_STEP`. Without this, in a steady scene each round of
+    /// tries overshot by up to 40 % and the limit swung between about 15 and 28 rendered frames a second every
+    /// ~20 s (RTX 4070 Laptop, 2026-12-02).
+    pub(super) const FAR_FROM_BEST: f64 = 1.15;
     pub(super) const PROBE_AFTER: u32 = 3;
     pub(super) const BACKOFF: u32 = 10;
     pub(super) const KEEP: f64 = 0.03;
@@ -168,6 +173,8 @@ struct Follow {
     probed: bool,
     /// Faster tries in a row that held: the next one is `PROBE_STEP` doubled that many times.
     climb: u32,
+    /// The shortest interval the limit settled at so far (0: none yet).
+    best: u32,
     /// Frames shown per rendered one when the limit was last given to Reflex.
     sent_shown: u32,
     last: Option<std::time::Instant>,
@@ -200,6 +207,7 @@ impl Follow {
         use follow_rules::*;
         let clamp = |us: f64| (us.round() as u32).clamp(FASTEST_US, SLOWEST_US);
         let settle = clamp(f64::from(median) * HEADROOM);
+        let far = self.best != 0 && f64::from(self.limit) > f64::from(self.best) * FAR_FROM_BEST;
         let mut new = self.limit;
         if self.limit == 0 {
             new = settle;
@@ -208,13 +216,15 @@ impl Follow {
             // The frames kept up with the limit (a faster try that held stays, and the next one is larger and
             // sooner).
             let held = self.probed;
-            if held {
+            if held && far {
                 self.climb += 1;
+            } else if !far {
+                self.climb = 0;
             }
             self.probed = false;
             self.at_limit += 1;
             self.hold = self.hold.saturating_sub(1);
-            let after = if held { 1 } else { PROBE_AFTER };
+            let after = if held && far { 1 } else { PROBE_AFTER };
             if self.at_limit >= after && self.hold == 0 {
                 let step = (PROBE_STEP * f64::from(1u32 << self.climb.min(8))).min(PROBE_MOST);
                 new = clamp(f64::from(self.limit) * (1.0 - step));
@@ -227,6 +237,9 @@ impl Follow {
             }
             new = settle;
             (self.at_limit, self.probed, self.climb) = (0, false, 0);
+        }
+        if new == settle && (self.best == 0 || settle < self.best) {
+            self.best = settle;
         }
         let moved = (f64::from(new) - f64::from(self.limit)).abs();
         if self.limit == 0 || moved > f64::from(self.limit) * KEEP {
@@ -256,15 +269,20 @@ mod follow_tests {
         }
         f.next(42_400);
         assert_eq!(f.limit, 40_280);
-        // It held: the next try comes one window later and is twice as large (10 %).
+        // It held, near the best rate the frames settled at: the next try is again 5 %, after PROBE_AFTER windows.
+        for _ in 0..PROBE_AFTER - 1 {
+            f.next(40_280);
+            assert_eq!(f.limit, 40_280);
+        }
         f.next(40_280);
-        assert_eq!(f.limit, 36_252);
+        assert_eq!(f.limit, 38_266);
     }
 
     #[test]
     fn a_limit_left_low_by_a_load_climbs_back_in_a_few_windows() {
-        // A load's dip left the limit at the slowest; the machine now renders 38 ms apart.
-        let mut f = Follow { limit: SLOWEST_US, ..Follow::default() };
+        // A load's dip left the limit at the slowest; the frames had settled at 40 ms before it, and the machine
+        // now renders 38 ms apart.
+        let mut f = Follow { limit: SLOWEST_US, best: 40_000, ..Follow::default() };
         let mut windows = 0;
         while f.limit > 45_000 && windows < 40 {
             // Frames come at the limit while it is slower than the machine, else at 38 ms.
@@ -273,11 +291,11 @@ mod follow_tests {
             windows += 1;
         }
         assert!(windows <= 10, "{windows} windows to climb back");
-        // The next try overshoots the machine; the frames come later and the limit settles a little under them.
+        // Back near the best rate: no more large tries, the limit stays a little under the machine's rate.
         f.next(38_000);
         f.next(38_000);
-        assert_eq!(f.limit, 40_280);
-        assert_eq!(f.hold, BACKOFF);
+        assert_eq!(f.limit, 41_040);
+        assert!(!f.probed);
     }
 
     #[test]
