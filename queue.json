@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T08:23:01Z",
+  "generated_at": "2026-12-02T08:24:52Z",
   "counts": {
     "total_open_scanned": 968,
-    "gate_passing_candidates": 535,
+    "gate_passing_candidates": 536,
     "needing_tests": 198,
-    "ready_to_merge": 64,
+    "ready_to_merge": 65,
     "llm_cached": 198,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -207,6 +207,40 @@
         "Axis clamp uses min(2) with additional rates, but D3D12_AXIS_SHADING_RATE encodes 4X as 3, so 4X can become invalid value 2.",
         "Test expects 4x4 to encode as 0xA, which conflicts with the D3D12 axis encoding (1X=0, 2X=1, 4X=3).",
         "VRS probe failure is not cached, so vrs() re-queries CheckFeatureSupport on every call on unsupported hosts."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1860,
+      "title": "Recompiler: direct DXIL gives every loop head and block one back edge",
+      "url": "https://github.com/xcl-dev/xcl/pull/1860",
+      "author": "Royalflamejlh",
+      "base": "main",
+      "head_sha": "f404cfe99882db5365c5197d2f8200845297a10a",
+      "updated_at": "2026-12-02T08:21:32Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the cfg.rs unit tests and the opt.rs simplify_cfg back-edge test, then the core_tests latch GPU test in wave32 and wave64-split forms where wave32 and DXC are available. Confirm that the GPU results match the HLSL re",
+      "red_flags": [
+        "The opt.rs hunk is truncated mid-line at `let mut phi_repl: Vec<Option<Value>> =`, so the simplify_cfg change and its test cannot be fully r",
+        "The dxil-spirv failure mechanism is described as the author's reading and is explicitly unchecked per program.",
+        "The GPU test depends on wave32 support and DXC; if either is missing it silently skips, so it may not run in CI."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1202,41 +1236,6 @@
       "red_flags": [
         "The working-set check and the ReadProcessMemory call are separate steps, so a page's protection could change between them (e.g. by another t",
         "The fast path is gated on a 16-page constant shared with pages_readable; changing one silently changes the other."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3591,
-      "title": "Recompiler: pixel shaders run through execz skips with EXEC 0 on NVIDIA",
-      "url": "https://github.com/xcl-dev/xcl/pull/3591",
-      "author": "Royalflamejlh",
-      "base": "main",
-      "head_sha": "f6a07c8729885abef3b3bfec4bcda36ec28d1223",
-      "updated_at": "2026-12-02T08:12:43Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler",
-        "area:shaders",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "On an NVIDIA adapter, confirm the synthetic all-lanes-skipped pixel test writes all 4,096 pixels, and that XCL_PS_SKIP_RUN_THROUGH=0 restores the old skip. On a non-NVIDIA adapter, confirm output is unchanged.",
-      "red_flags": [
-        "Diff is truncated mid-function in ps_masks.rs (forms body cut off), so flat_skips' safety conditions cannot be verified from the diff.",
-        "vendor() creates a DXGI factory and probes device creation via device_supported at first use, adding startup side effects and cost.",
-        "Translated-cache identity now depends on adapter vendor; stale-cache or cross-adapter reuse needs checking."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6818,6 +6817,16 @@
       "checked_by": [
         "Foniass",
         "fromthemoonx"
+      ]
+    },
+    {
+      "number": 3591,
+      "title": "Recompiler: pixel shaders run through execz skips with EXEC 0 on NVIDIA",
+      "url": "https://github.com/xcl-dev/xcl/pull/3591",
+      "head_sha": "f6a07c8729885abef3b3bfec4bcda36ec28d1223",
+      "checked_by": [
+        "Decodere",
+        "throny"
       ]
     },
     {
