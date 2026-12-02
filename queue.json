@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T14:17:34Z",
+  "generated_at": "2026-12-02T14:20:24Z",
   "counts": {
     "total_open_scanned": 957,
-    "gate_passing_candidates": 519,
+    "gate_passing_candidates": 518,
     "needing_tests": 149,
-    "ready_to_merge": 83,
+    "ready_to_merge": 82,
     "llm_cached": 149,
     "llm_calls_this_run": 0
   },
@@ -5471,17 +5471,6 @@
       "checked_by": [
         "fromthemoonx",
         "jsalzy"
-      ]
-    },
-    {
-      "number": 3646,
-      "title": "Recompiler: speed up DXIL optimization, value numbering, and signature tracing",
-      "url": "https://github.com/xcl-dev/xcl/pull/3646",
-      "head_sha": "e3defbb0e755c713627ad54a1673b572db225b4c",
-      "checked_by": [
-        "Decodere",
-        "Foniass",
-        "vasanex"
       ]
     },
     {
