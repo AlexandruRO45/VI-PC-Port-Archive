@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import py_compile
 import subprocess
 import sys
 import tempfile
@@ -234,6 +235,36 @@ class Python(unittest.TestCase):
         self.assertEqual(r["verdict"], "red does not build", r)
         self.assertIn("does not import", r["red"]["no_build"][0])
         self.assertEqual(code, 1)
+
+    # The same test, and once more in a process it starts, as the tests of a command-line tool do.
+    CHILD_TEST = TEST + (
+        "\n    def test_two_in_a_child(self):\n"
+        "        import subprocess\n"
+        "        tools = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'tools')\n"
+        "        code = 'import sys; sys.path.insert(0, sys.argv[1]); import bar; print(bar.two())'\n"
+        "        out = subprocess.run([sys.executable, '-I', '-c', code, tools], capture_output=True, text=True)\n"
+        "        self.assertEqual(out.stdout.strip(), '2')\n")
+
+    def test_stale_bytecode_in_the_work_tree_is_never_run(self):
+        repo = Repo(self)
+        repo.commit("base", {".gitignore": "__pycache__/\n", "tools/bar.py": "def two():\n    return 1\n"})
+        repo.git("switch", "-q", "-c", "pr")
+        repo.commit("fix", {"tools/bar.py": "def two():\n    return 2\n", "tests/test_bar.py": self.CHILD_TEST})
+        self.assertEqual(repo.run("--no-cargo")[1]["verdict"], "red then green")
+        # An ignored .pyc of the fixed bar.py left in the work tree (`git clean` keeps ignored files). An unchecked-hash
+        # .pyc is taken without looking at the source, like a timestamp one whose time and size still match.
+        tools = os.path.join(repo.dir, ".git", "red-green", "tree", "tools")
+        src = os.path.join(repo.tmp.name, "bar_fixed.py")
+        with open(src, "w", encoding="utf-8", newline="\n") as f:
+            f.write("def two():\n    return 2\n")
+        py_compile.compile(src, cfile=os.path.join(tools, "__pycache__", f"bar.{sys.implementation.cache_tag}.pyc"),
+                           doraise=True, invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+        code, r, _ = repo.run("--no-cargo", "--mutate")
+        # Read, it would make red pass in both processes and the undone fix not caught.
+        self.assertEqual((code, r["verdict"]), (0, "red then green"), r)
+        self.assertEqual(r["rows"]["red_to_green"], ["tests/test_bar.py::test_bar.T.test_two",
+                                                     "tests/test_bar.py::test_bar.T.test_two_in_a_child"])
+        self.assertEqual([(m["file"], m["result"]) for m in r["mutations"]], [("tools/bar.py", "caught")])
 
 
 class Mutation(unittest.TestCase):

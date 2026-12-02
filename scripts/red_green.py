@@ -32,6 +32,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -322,11 +323,21 @@ PY_TEST = re.compile(r"^(\w+) \(([\w.]+)\)(?:\n[^\n]*?)? \.\.\. (ok|FAIL|ERROR|s
                      re.M)
 
 
+def drop_bytecode(tree: Path) -> None:
+    """Removes every `__pycache__` folder of the work tree. Python runs a .pyc instead of its source when the source
+    time and size it records still match (an undone change of the same size within the same second) or when it is an
+    unchecked-hash one, and `git clean` keeps them (they are ignored). An option of the run's own Python, such as
+    `-X pycache_prefix`, would not reach the processes its tests start."""
+    for folder in [p for p in tree.rglob("__pycache__") if p.is_dir()]:
+        shutil.rmtree(folder)
+
+
 def python_tests(tree: Path, files: list[str]) -> dict:
     tests, no_build = {}, []
+    drop_bytecode(tree)
     for f in files:
         start = "tests/semantic" if f.startswith("tests/semantic/") else str(Path(f).parent)
-        # -B: no bytecode. An undone change of the same size within the same second would run the stale .pyc.
+        # -B only stops writing bytecode, not reading it: drop_bytecode() above keeps stale bytecode out.
         r = subprocess.run([sys.executable, "-I", "-B", "-m", "unittest", "discover", "-s", start, "-p", Path(f).name,
                             "-v"],
                            cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
