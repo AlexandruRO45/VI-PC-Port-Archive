@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T10:18:43Z",
+  "generated_at": "2026-12-02T10:20:20Z",
   "counts": {
-    "total_open_scanned": 969,
-    "gate_passing_candidates": 534,
+    "total_open_scanned": 966,
+    "gate_passing_candidates": 532,
     "needing_tests": 184,
-    "ready_to_merge": 76,
+    "ready_to_merge": 77,
     "llm_cached": 184,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1823,39 +1823,6 @@
       "red_flags": [
         "Dropping split-barrier flags on UAV barriers removes Xbox-side ordering hints; sync behavior change is not verified against a real PC runtim",
         "Unit tests check only captured barrier output, not D3D12 validation results or rendering correctness"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3146,
-      "title": "Frame clock: XCL_FRAME_PERIOD=1 holds an origin while the period's frames are unflipped",
-      "url": "https://github.com/xcl-dev/xcl/pull/3146",
-      "author": "KOLESNiii",
-      "base": "main",
-      "head_sha": "559bf786ffd0982a76a0975e9f163e94cf2430ba",
-      "updated_at": "2026-12-02T10:14:28Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "With XCL_FRAME_PERIOD=1, confirm SetFrameIntervalX periodicity 0 or above 4 returns E_INVALIDARG and that a GPU-bound title's frames in flight stay within the periodicity. Also confirm default behaviour is unchanged with",
-      "red_flags": [
-        "PR states the periodicity semantics are an unverified guess with no title or documentation confirmation",
-        "Clock thread now takes ISSUED and FLIPPED mutex locks per origin; check for contention and lock ordering against the flip and wait paths",
-        "Held origins are force-released after MAX_HELD_ORIGINS, so the bound is not strict; latency and memory effects are unmeasured"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4357,6 +4324,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3317,
+      "title": "D3D12.X: keep the first indirect scaling pipeline per device",
+      "url": "https://github.com/xcl-dev/xcl/pull/3317",
+      "author": "KDenKC",
+      "base": "main",
+      "head_sha": "8afcf47863b6b20faf4694b57569cf0070fe3a6f",
+      "updated_at": "2026-12-02T10:18:35Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm the first published scaling pipeline pair is the one returned to all callers, including a late caller whose build fails. Run the new cache unit tests, then an ExecuteIndirect two-pass workload.",
+      "red_flags": [
+        "scale_indirect_pipeline is no longer unsafe, and its unsafe COM and ManuallyDrop calls are now wrapped internally",
+        "The cache entry clones the device, extending its lifetime and changing release ordering on the device path",
+        "The GPU test skips when no device or DXC is available, so the first-wins path may go unexercised in CI"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3282,
       "title": "D3D12.X: XCL_PAIR_PAGES=1 puts a GPU-owned texture on pages at an address its layout allows",
       "url": "https://github.com/xcl-dev/xcl/pull/3282",
@@ -6292,6 +6290,16 @@
       "checked_by": [
         "Foniass",
         "fromthemoonx"
+      ]
+    },
+    {
+      "number": 3146,
+      "title": "Frame clock: XCL_FRAME_PERIOD=1 holds an origin while the period's frames are unflipped",
+      "url": "https://github.com/xcl-dev/xcl/pull/3146",
+      "head_sha": "559bf786ffd0982a76a0975e9f163e94cf2430ba",
+      "checked_by": [
+        "Decodere",
+        "Foniass"
       ]
     },
     {

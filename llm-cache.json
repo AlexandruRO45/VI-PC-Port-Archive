@@ -1183,20 +1183,6 @@
       "test_tier": 3,
       "testing_hint": "With XCL_INDIRECT_GUARD_BATCH=1, confirm ExecuteIndirect draws produce the same output as with the switch off, including re-submitted lists and batch ends at dispatches, DispatchMesh, and Close/Reset."
     },
-    "3146:559bf786ffd0982a76a0975e9f163e94cf2430ba": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "PR states the periodicity semantics are an unverified guess with no title or documentation confirmation",
-        "Clock thread now takes ISSUED and FLIPPED mutex locks per origin; check for contention and lock ordering against the flip and wait paths",
-        "Held origins are force-released after MAX_HELD_ORIGINS, so the bound is not strict; latency and memory effects are unmeasured"
-      ],
-      "test_tier": 2,
-      "testing_hint": "With XCL_FRAME_PERIOD=1, confirm SetFrameIntervalX periodicity 0 or above 4 returns E_INVALIDARG and that a GPU-bound title's frames in flight stay within the periodicity. Also confirm default behaviour is unchanged with"
-    },
     "3169:e3a81f9141e68facc14ffba92567310220affd7f": {
       "gpu_targets": [
         "nvidia",
@@ -1356,6 +1342,20 @@
       ],
       "test_tier": 2,
       "testing_hint": "Verify console-list buffer and texture copies on shifted UMA buffers land at the correct offsets, and that null-pointer recordings are skipped without crashing. Then run the D3D12.X smoke test."
+    },
+    "3317:8afcf47863b6b20faf4694b57569cf0070fe3a6f": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "scale_indirect_pipeline is no longer unsafe, and its unsafe COM and ManuallyDrop calls are now wrapped internally",
+        "The cache entry clones the device, extending its lifetime and changing release ordering on the device path",
+        "The GPU test skips when no device or DXC is available, so the first-wins path may go unexercised in CI"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Confirm the first published scaling pipeline pair is the one returned to all callers, including a late caller whose build fails. Run the new cache unit tests, then an ExecuteIndirect two-pass workload."
     },
     "3349:5dc64ea70b240d48ee0da31b1deff64ae1260710": {
       "gpu_targets": [
