@@ -4699,6 +4699,13 @@ impl<'a> Lower<'a> {
             139,
             &[directory, at, iu, both, align],
         );
+        // The directory shaders read is the host's own copy on the card,
+        // which only the host's copies ahead of a submission change: an
+        // entry reads the same all through a dispatch, whatever the program
+        // stores (the note below, for one, which else parts every access
+        // from the one before it). So the entry of an address looked up
+        // before serves again.
+        self.s.m.mark_pure(entry);
         let (copy, start) = (self.s.m.extract(c, entry, 0), self.s.m.extract(c, entry, 1));
         let (number, start) = (self.as_int(copy), self.as_int(start));
         let mask = k(self, !MEMORY_READ_ONLY);
@@ -7893,6 +7900,20 @@ impl<'a> Lower<'a> {
         if self.sick && r.is_ok() {
             self.sick_after(inst, b, i);
         }
+        if r.is_ok()
+            && self.s.pixel
+            && inst.machine.offset as u32 == super::glass_dither::AT
+            && super::glass_dither::current()
+        {
+            self.pin_const(inst, b, i, 0);
+        }
+        if r.is_ok()
+            && self.s.pixel
+            && inst.machine.offset as u32 == super::glass_dirt::AT
+            && let Some(bits) = super::glass_dirt::current()
+        {
+            self.pin_const(inst, b, i, bits);
+        }
         match r {
             Ok(()) => Ok(()),
             Err(why)
@@ -7913,6 +7934,40 @@ impl<'a> Lower<'a> {
                 }
                 Ok(())
             }
+        }
+    }
+
+    /// Every vector register `inst` writes becomes `bits` where the lane ran it.
+    /// The value is computed from the result (`x & 0 | bits`), not a constant:
+    /// with a constant here the host refused the glass pipeline (2026-12-02).
+    fn pin_const(&mut self, inst: &Inst, b: usize, i: usize, bits: u32) {
+        let guard = match self.x.st.guards[b][i] {
+            None => None,
+            Some(g) => self.boolean(g, self.cur).ok(),
+        };
+        let wrote: Vec<Value> = inst
+            .writes
+            .iter()
+            .filter_map(|&(r, v)| matches!(r, Reg::V(_)).then_some(v))
+            .collect();
+        for value in wrote {
+            let Ok(x) = self.i32_of(value) else {
+                continue;
+            };
+            let c = self.cur;
+            let zero = self.s.m.i32(0);
+            let k = self.s.m.bin(c, Bin::And, x, zero);
+            let k = if bits == 0 {
+                k
+            } else {
+                let b2 = self.s.m.i32(bits);
+                self.s.m.bin(c, Bin::Or, k, b2)
+            };
+            let y = match guard {
+                Some(g) => self.s.m.select(c, g, k, x),
+                None => k,
+            };
+            self.vals.insert(value, Val::I32(y));
         }
     }
 
@@ -11966,6 +12021,7 @@ impl<'a> Lower<'a> {
             139,
             &[h, at, u, mask, al],
         );
+        self.s.m.mark_pure(r);
         [0, 1, 2, 3].map(|n| {
             let x = self.s.m.extract(c, r, n);
             self.as_int(x)
