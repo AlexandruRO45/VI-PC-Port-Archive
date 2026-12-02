@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T15:35:41Z",
+  "generated_at": "2026-12-02T15:39:11Z",
   "counts": {
-    "total_open_scanned": 960,
+    "total_open_scanned": 961,
     "gate_passing_candidates": 528,
-    "needing_tests": 170,
-    "ready_to_merge": 84,
-    "llm_cached": 170,
+    "needing_tests": 171,
+    "ready_to_merge": 83,
+    "llm_cached": 171,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -3686,6 +3686,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3527,
+      "title": "D3D12.X: a new texture leaves the undefined layout from its creation state",
+      "url": "https://github.com/xcl-dev/xcl/pull/3527",
+      "author": "afpruivo",
+      "base": "main",
+      "head_sha": "7c10aff751f42c451947639bc427562d53138494",
+      "updated_at": "2026-12-02T15:28:14Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify no debug layer errors 538/527 when a render target or depth buffer created in COMMON is drawn or cleared before its first barrier, and that barrier-heavy titles run a 60s smoke clean.",
+      "red_flags": [
+        "Diff is truncated; the rest of transitions_of, note_discards, and the depth_uav/device_x/real.rs/sharded.rs changes could not be reviewed.",
+        "note_created now records every non-buffer texture at creation even when no barrier group is used, and LAST.update drops the COUNTS gate, whi",
+        "Partial-plane legacy transitions now set the state to unknown, so later barriers from the undefined layout silently move nothing for that te"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3507,
       "title": "D3D12.X: under Wine the driver blob cache answers a missing name from a listing",
       "url": "https://github.com/xcl-dev/xcl/pull/3507",
@@ -5431,16 +5462,6 @@
       "checked_by": [
         "BBareth",
         "cj-tomlin"
-      ]
-    },
-    {
-      "number": 1202,
-      "title": "XGameRuntime: avoid signed overflow in XUserCompare",
-      "url": "https://github.com/xcl-dev/xcl/pull/1202",
-      "head_sha": "859e6ae0aaa7ceec963f8c0f7d50978558c52ce4",
-      "checked_by": [
-        "BBareth",
-        "Decodere"
       ]
     },
     {
