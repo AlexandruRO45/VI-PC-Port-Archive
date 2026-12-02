@@ -1799,20 +1799,6 @@
       "test_tier": 3,
       "testing_hint": "Compare wave64 compute and mesh shader output with XCL_WAVE64_IDIOMS=0 against the default build, covering programs with execz-guarded lane work and readfirstlane of uniform values. Outputs should match exactly."
     },
-    "3566:94b0d76108c326118783374a8a1fc7e5568a4129": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The diff is truncated mid-file (ends at 'diff --git a/cr'), so the vram.rs changes (signal_now, mark, before_execute, recycle_ready) cannot ",
-        "Failure-path behavior (forced Signal failure, UNMARKED recycling) is hard to exercise in normal runs and is not described as covered by test",
-        "upload_all now returns a PreparationOutcome and calls before_execute after lazy-level preparation, which changes queue wait ordering on the "
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify that sparse texture tile-mapping workloads still submit and retire normally, and that a forced Signal failure stops the title with the new MappingUnmarked message instead of hanging on an unreachable fence value. "
-    },
     "3569:66acb9c27d9065811fa2a7942083e8ffa5d5010f": {
       "gpu_targets": [
         "nvidia",

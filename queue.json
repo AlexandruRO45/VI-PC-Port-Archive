@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T08:54:51Z",
+  "generated_at": "2026-12-02T08:58:17Z",
   "counts": {
     "total_open_scanned": 972,
     "gate_passing_candidates": 537,
-    "needing_tests": 196,
-    "ready_to_merge": 68,
-    "llm_cached": 196,
+    "needing_tests": 195,
+    "ready_to_merge": 69,
+    "llm_cached": 195,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1142,6 +1142,35 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3610,
+      "title": "Tests: the Discord mirror tests pass on Windows",
+      "url": "https://github.com/xcl-dev/xcl/pull/3610",
+      "author": "fromthemoonx",
+      "base": "main",
+      "head_sha": "4a4ef436ef5fb987ed91728c64eea8fc1168da6f",
+      "updated_at": "2026-12-01T20:23:59Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Decodere"
+      ],
+      "disagrees": false,
+      "testing_hint": "On Windows, run `python -m unittest discover -s scripts -p \"test_*.py\"` and confirm the 8 test_discord_mirror errors are gone. Also check that the before_first_write shell test still exercises the failure path.",
+      "red_flags": [
+        "The diff does not show an `import io` in test_discord_mirror.py; confirm it exists or the new setUp will raise NameError.",
+        "Patching sys.stdout for every test may hide output from code that binds its stream at import time; confirm the log really goes through the p"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3594,
       "title": "D3D12.X: under Wine read a few resident pages of the title's in one read",
       "url": "https://github.com/xcl-dev/xcl/pull/3594",
@@ -1171,40 +1200,6 @@
       "red_flags": [
         "The working-set check and the ReadProcessMemory call are separate steps, so a page's protection could change between them (e.g. by another t",
         "The fast path is gated on a 16-page constant shared with pages_readable; changing one silently changes the other."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3566,
-      "title": "D3D12.X: cover tile mappings whose Signal failed",
-      "url": "https://github.com/xcl-dev/xcl/pull/3566",
-      "author": "lucsoft",
-      "base": "main",
-      "head_sha": "94b0d76108c326118783374a8a1fc7e5568a4129",
-      "updated_at": "2026-12-02T08:46:51Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that sparse texture tile-mapping workloads still submit and retire normally, and that a forced Signal failure stops the title with the new MappingUnmarked message instead of hanging on an unreachable fence value. ",
-      "red_flags": [
-        "The diff is truncated mid-file (ends at 'diff --git a/cr'), so the vram.rs changes (signal_now, mark, before_execute, recycle_ready) cannot ",
-        "Failure-path behavior (forced Signal failure, UNMARKED recycling) is hard to exercise in normal runs and is not described as covered by test",
-        "upload_all now returns a PreparationOutcome and calls before_execute after lazy-level preparation, which changes queue wait ordering on the "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1413,7 +1408,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "8b9d8dfe4c7a0a6d56ff94d7f2d9b25988f8dff3",
-      "updated_at": "2026-12-02T08:35:40Z",
+      "updated_at": "2026-12-02T08:56:53Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2587,7 +2582,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "a69189b894a5e0127eb543de55c29836367b0e9d",
-      "updated_at": "2026-12-02T08:36:34Z",
+      "updated_at": "2026-12-02T08:56:53Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2722,7 +2717,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "03d8adeb89ab1492a718ff3bc07f3bf86355cbd3",
-      "updated_at": "2026-12-02T08:45:19Z",
+      "updated_at": "2026-12-02T08:56:50Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3502,33 +3497,6 @@
         "Any non-OOM CreateHeap error permanently disables L0 spill for the process, so a transient failure could silently turn the feature off.",
         "Diff is truncated; the texture-pool fallback path and remaining call sites cannot be fully verified.",
         "Sparse L0 heap keeps DENY_NON_RT_DS flags while texture L0 heap denies buffers instead; the flag policy differs between the two paths and sh"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3610,
-      "title": "Tests: the Discord mirror tests pass on Windows",
-      "url": "https://github.com/xcl-dev/xcl/pull/3610",
-      "author": "fromthemoonx",
-      "base": "main",
-      "head_sha": "4a4ef436ef5fb987ed91728c64eea8fc1168da6f",
-      "updated_at": "2026-12-01T20:23:59Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "On Windows, run `python -m unittest discover -s scripts -p \"test_*.py\"` and confirm the 8 test_discord_mirror errors are gone. Also check that the before_first_write shell test still exercises the failure path.",
-      "red_flags": [
-        "The diff does not show an `import io` in test_discord_mirror.py; confirm it exists or the new setUp will raise NameError.",
-        "Patching sys.stdout for every test may hide output from code that binds its stream at import time; confirm the log really goes through the p"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6786,6 +6754,16 @@
       "checked_by": [
         "Foniass",
         "fromthemoonx"
+      ]
+    },
+    {
+      "number": 3566,
+      "title": "D3D12.X: cover tile mappings whose Signal failed",
+      "url": "https://github.com/xcl-dev/xcl/pull/3566",
+      "head_sha": "94b0d76108c326118783374a8a1fc7e5568a4129",
+      "checked_by": [
+        "Decodere",
+        "Foniass"
       ]
     },
     {
