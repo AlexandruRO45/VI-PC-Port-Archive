@@ -1,9 +1,9 @@
 {
  "leonida-new": {
-  "issues": 128,
+  "issues": 130,
   "prs": 542,
-  "comments": 17334,
-  "updated": 1796169023
+  "comments": 17468,
+  "updated": 1796172460
  },
  "leonida-old": {
   "issues": 371,
@@ -14,7 +14,7 @@
  "xcl": {
   "issues": 636,
   "prs": 658,
-  "comments": 23993,
+  "comments": 24022,
   "updated": 1796162837
  },
  "victory": {
@@ -26,13 +26,13 @@
  "xbox2windows": {
   "issues": 507,
   "prs": 1137,
-  "comments": 8472,
+  "comments": 8476,
   "updated": 1796144853
  },
  "tuxbox": {
   "issues": 62,
   "prs": 68,
-  "comments": 1088,
+  "comments": 1091,
   "updated": 1796168927
  },
  "hyphenn": {
