@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T08:14:18Z",
+  "generated_at": "2026-12-02T08:15:51Z",
   "counts": {
     "total_open_scanned": 968,
     "gate_passing_candidates": 536,
-    "needing_tests": 201,
-    "ready_to_merge": 63,
-    "llm_cached": 201,
+    "needing_tests": 199,
+    "ready_to_merge": 64,
+    "llm_cached": 199,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -241,40 +241,6 @@
         "The opt.rs hunk is truncated mid-line, so the simplify_cfg change and its claimed red-without-fix test cannot be verified from the diff.",
         "core_tests latch test returns early via skip_test when wave32 or DXC is unavailable, so it may pass without executing on GPU.",
         "The dxil-spirv failure mechanism is stated as the author's reading of the code and is not checked per program."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1852,
-      "title": "Direct DXIL: make compute_deps and is_const_global_ptr iterative (#1805)",
-      "url": "https://github.com/xcl-dev/xcl/pull/1852",
-      "author": "fixgep",
-      "base": "main",
-      "head_sha": "1fbdea91a556b73e503baab65aa24235193115d2",
-      "updated_at": "2026-12-02T08:07:09Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify compute_deps output (input dependency sets for outputs, prims, and phi/loop cases) matches the pre-change recursive results on existing graphics tests, and that the new deep-chain tests pass on a bounded stack.",
-      "red_flags": [
-        "Diff is truncated, so the full iterative eval_dep logic and Sets open/close fixpoint behavior cannot be fully verified from the visible port",
-        "Adds compute_deps_with_peak wrapper and peak_children tracking that appear to exist mainly for tests, extending the change's surface.",
-        "Iterative rewrite of a recursive fixpoint with lazy DepChildren::Writes cursors risks subtle ordering or cycle-handling differences from the"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2942,38 +2908,6 @@
         "Diff is truncated mid-statement (views.0.ins) and the file list omits some described files, so the change cannot be fully reviewed",
         "gpu_sparse_vram test now silently skips when the coherent window is not window 3, which can hide coverage loss",
         "Default sparse window count for 16-window layout changes from 3 to 4, reducing coherent and view window capacity"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3652,
-      "title": "Recompiler: signal Partner::Spin exit bit (0x4000_0000) and cap spin/barrier timeouts",
-      "url": "https://github.com/xcl-dev/xcl/pull/3652",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "032557e79bcc68a45846b55c8dac91f216dff8f6",
-      "updated_at": "2026-12-02T08:08:52Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the split wave64 compute and mesh shader suite on a wave32-capable GPU, checking that divergent early-exit kernels finish without TDR and that normal spin exchanges still complete. Confirm the new gpu_spin_exchange_e",
-      "red_flags": [
-        "Spin budget cut from 1<<20 to 1<<12 and barrier budget to 1<<16 may cause false timeouts for valid exchanges under heavy load",
-        "Existing unit test expectations changed (atomic counts 2 to 3) and the new GPU test description is truncated in the diff, so coverage is unv",
-        "Exit signal relies on emission order (has_spin_exchange, spin_entered) and ITS-dependent guard logic, which is subtle and needs review for r"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6597,6 +6531,16 @@
       "checked_by": [
         "Pipodi",
         "saintwolf"
+      ]
+    },
+    {
+      "number": 1852,
+      "title": "Direct DXIL: make compute_deps and is_const_global_ptr iterative (#1805)",
+      "url": "https://github.com/xcl-dev/xcl/pull/1852",
+      "head_sha": "1fbdea91a556b73e503baab65aa24235193115d2",
+      "checked_by": [
+        "Decodere",
+        "fromthemoonx"
       ]
     },
     {
