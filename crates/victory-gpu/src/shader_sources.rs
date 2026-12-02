@@ -36,7 +36,8 @@ float4 ps(V v) : SV_Target {
 "#;
 
 pub(crate) const COMPOSE_WIDE: &str = r#"
-#define RS "RootConstants(num32BitConstants=19, b0), DescriptorTable(SRV(t0, numDescriptors=4), UAV(u0)), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
+#define RS "RootConstants(num32BitConstants=19, b0), DescriptorTable(SRV(t0, numDescriptors=4), visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
+#define SPLIT_RS "RootConstants(num32BitConstants=19, b0), DescriptorTable(SRV(t1, offset=1), UAV(u0, offset=4))"
 Texture2D<float4> scene : register(t0);
 Texture2D<float4> over : register(t1);
 Texture2D<float4> markers : register(t2);
@@ -115,7 +116,7 @@ uint seam(uint i, uint width) {
 }
 
 // Adjacent background columns protect bilinear samples on both sides of a cut.
-[RootSignature(RS)]
+[RootSignature(SPLIT_RS)]
 [numthreads(16, 8, 1)]
 void find_splits(uint3 id : SV_GroupThreadID, uint index : SV_GroupIndex) {
     uint width, height;

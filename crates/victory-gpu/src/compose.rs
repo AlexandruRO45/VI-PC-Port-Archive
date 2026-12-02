@@ -238,7 +238,7 @@ pub(crate) struct Composer {
     root: ID3D12RootSignature,
     pso: ID3D12PipelineState,
     views: Vec<Slot>,
-    edges: std::sync::OnceLock<Option<ID3D12PipelineState>>,
+    edges: std::sync::OnceLock<Option<EdgePipeline>>,
     step: u32,
 }
 
@@ -247,21 +247,25 @@ struct Slot {
     splits: std::sync::OnceLock<Option<ID3D12Resource>>,
 }
 
-fn edge_pipeline(
-    device: &ID3D12Device,
-    root: &ID3D12RootSignature,
-) -> windows::core::Result<ID3D12PipelineState> {
+struct EdgePipeline {
+    root: ID3D12RootSignature,
+    pso: ID3D12PipelineState,
+}
+
+fn edge_pipeline(device: &ID3D12Device) -> windows::core::Result<EdgePipeline> {
     let blob = compile(SOURCE, s!("find_splits"), s!("cs_5_1"))?;
-    // SAFETY: the root and compiled shader are alive through pipeline creation.
+    // SAFETY: the shader bytecode and root signature outlive pipeline creation.
     unsafe {
-        device.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
-            pRootSignature: std::mem::transmute_copy(root),
+        let root: ID3D12RootSignature = device.CreateRootSignature(0, &blob)?;
+        let pso = device.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+            pRootSignature: std::mem::transmute_copy(&root),
             CS: D3D12_SHADER_BYTECODE {
                 pShaderBytecode: blob.as_ptr().cast(),
                 BytecodeLength: blob.len(),
             },
             ..Default::default()
-        })
+        })?;
+        Ok(EdgePipeline { root, pso })
     }
 }
 
@@ -291,7 +295,7 @@ fn edge_buffer(device: &ID3D12Device) -> windows::core::Result<ID3D12Resource> {
                 Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                 ..Default::default()
             },
-            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_COMMON,
             None,
             &mut buffer,
         )?;
@@ -470,8 +474,11 @@ impl Composer {
             && self.wide
             && overlay.is_some()
         {
-            let pipeline = self.edges.get_or_init(|| edge_pipeline(&host.device, &self.root)
-                .inspect_err(|error| tracing::warn!(%error, "could not prepare screen-edge HUD placement")).ok());
+            let pipeline = self.edges.get_or_init(|| {
+                edge_pipeline(&host.device)
+                    .inspect_err(|error| tracing::warn!(%error, "could not prepare screen-edge HUD placement"))
+                    .ok()
+            });
             let splits = slot.splits.get_or_init(|| {
                 let buffer = edge_buffer(&host.device)
                     .inspect_err(
@@ -522,10 +529,16 @@ impl Composer {
                 constants[12] = left.to_bits();
                 constants[14] = right.to_bits();
                 constants[16] |= 8;
-                list.SetComputeRootSignature(&self.root);
+                // The slot fence covers the buffer's decay to COMMON.
+                list.ResourceBarrier(&[crate::host::transition(
+                    splits,
+                    D3D12_RESOURCE_STATE_COMMON,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                )]);
+                list.SetComputeRootSignature(&pipeline.root);
                 list.SetComputeRoot32BitConstants(0, CONSTANTS, constants.as_ptr().cast(), 0);
                 list.SetComputeRootDescriptorTable(1, gpu);
-                list.SetPipelineState(pipeline);
+                list.SetPipelineState(&pipeline.pso);
                 list.Dispatch(1, 1, 1);
                 list.ResourceBarrier(&[crate::host::transition(
                     splits,
@@ -565,13 +578,6 @@ impl Composer {
                 bottom: height as i32,
             }]);
             list.DrawInstanced(3, 1, 0, 0);
-            if let Some((_, splits, _)) = edges {
-                list.ResourceBarrier(&[crate::host::transition(
-                    splits,
-                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
-                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                )]);
-            }
         }
         Ok(())
     }
@@ -600,6 +606,7 @@ pub(crate) fn view(d: &D3D12_RESOURCE_DESC) -> Option<DXGI_FORMAT> {
 #[cfg(all(test, feature = "diagnostics"))]
 mod tests {
     use super::*;
+    use windows::core::Interface;
 
     fn texture(host: &Host, width: u64, height: u32) -> ID3D12Resource {
         let mut resource = None;
@@ -641,8 +648,17 @@ mod tests {
             eprintln!("skipping display-plane readback: no D3D12 device");
             return;
         };
+        if crate::switch::on("VICTORY_D3D12_DEBUG") {
+            host.device.cast::<ID3D12InfoQueue>().expect("D3D12 debug layer");
+        }
         let format = DXGI_FORMAT_R8G8B8A8_UNORM;
         let mut compositor = Composer::for_device(&host.device, format, true).unwrap();
+        for _ in 0..2 {
+            assert_edge_frame(host, format, &mut compositor);
+        }
+    }
+
+    fn assert_edge_frame(host: &Host, format: DXGI_FORMAT, compositor: &mut Composer) {
         let base = texture(host, 16, 8);
         let overlay = texture(host, 16, 8);
         let output = texture(host, 32, 8);
@@ -698,7 +714,11 @@ mod tests {
             let (buffer, footprint) =
                 crate::capture::read_back(&host.device, cmds, &output).unwrap();
             list.close();
+            let error = host.log_messages();
+            assert!(error.is_none(), "D3D12 command recording: {error:?}");
             host.execute(&[&list]);
+            let error = host.log_messages();
+            assert!(error.is_none(), "D3D12 command execution: {error:?}");
             host.device.GetDeviceRemovedReason().unwrap();
             let mut mapped = std::ptr::null_mut();
             buffer.Map(0, None, Some(&mut mapped)).unwrap();
