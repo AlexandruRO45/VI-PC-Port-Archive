@@ -22,6 +22,8 @@
 use std::fmt;
 
 mod avx2;
+#[cfg(target_arch = "x86_64")]
+mod bc7_fast;
 #[cfg(test)]
 mod reference;
 
@@ -90,6 +92,8 @@ struct Bc7Ix {
 
 /// The format's constant tables.
 pub struct Tables {
+    #[cfg(target_arch = "x86_64")]
+    packed_bc7: std::sync::OnceLock<(Vec<bc7_fast::Control>, Vec<bc7_fast::History>)>,
     /// Each bucket's first slot; 65536 past the model's last, and one more
     /// 65536 at the end so a bucket always has a next start.
     start: [[u32; BUCKETS + 1]; MODELS],
@@ -270,6 +274,8 @@ impl Tables {
             })
             .collect();
         Ok(Tables {
+            #[cfg(target_arch = "x86_64")]
+            packed_bc7: std::sync::OnceLock::new(),
             start,
             bucket,
             slots,
@@ -316,6 +322,10 @@ fn decode_with(
     let t = tables;
     let (widths, per) = layout(bc);
     let lanes = Lanes::new(widths, per, src, vector);
+    #[cfg(target_arch = "x86_64")]
+    if bc == 7 && vector && fast_bc7_enabled() {
+        return blocks(t, lanes, dst, block, packed_bc7(t));
+    }
     match bc {
         1 => blocks(
             t,
@@ -347,6 +357,32 @@ fn decode_with(
         ),
         6 => blocks(t, lanes, dst, block, bc6(&t.bc6)),
         _ => blocks(t, lanes, dst, block, bc7(t)),
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn fast_bc7_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::arch::is_x86_feature_detected!("bmi2")
+            && std::env::var_os("VICTORY_BCPACK_FAST_BC7").is_some_and(|v| v == "1")
+    })
+}
+
+#[cfg(target_arch = "x86_64")]
+fn packed_bc7(t: &Tables) -> impl FnMut(usize, &[u8], &mut [u8]) -> Result<(), Error> + '_ {
+    let (controls, dictionary) = t.packed_bc7.get_or_init(|| {
+        (
+            t.ctrl7.iter().copied().map(bc7_fast::Control::new).collect(),
+            t.bc7.iter().map(bc7_fast::History::from_dictionary).collect(),
+        )
+    });
+    let mut history = [bc7_fast::History::default(); HISTORY];
+    move |i, record, block| {
+        // SAFETY: this path is selected only when BMI2 is available.
+        unsafe {
+            bc7_fast::decode_block(i, record.try_into().unwrap(), block, controls, dictionary, &mut history)
+        }
     }
 }
 
@@ -1635,6 +1671,47 @@ mod tests {
         w.put(1, 1);
         w.put(1, 1);
         assert_eq!(dst, w.v.to_le_bytes());
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn packed_bc7_keeps_history_across_chunks() {
+        if !std::arch::is_x86_feature_detected!("bmi2") {
+            return;
+        }
+        let t = Tables::parse(&tables()).unwrap();
+        let (widths, per) = layout(7);
+        let mut records = vec![vec![0; 32]; CHUNK + 5];
+        records[0][4] = zigzag(0x55);
+        let src = stream(widths, per, &records);
+        let mut reference = vec![0; records.len() * 16];
+        let mut packed = reference.clone();
+        blocks(&t, Lanes::new(widths, per, &src, false), &mut reference, 16, bc7(&t)).unwrap();
+        blocks(&t, Lanes::new(widths, per, &src, false), &mut packed, 16, packed_bc7(&t)).unwrap();
+        assert_eq!(packed, reference);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn packed_bc7_matches_stock_for_varied_control_words() {
+        if !std::arch::is_x86_feature_detected!("bmi2") {
+            return;
+        }
+        let mut t = Tables::builtin().unwrap();
+        for (code, ctrl) in t.ctrl7.iter_mut().enumerate() {
+            *ctrl = ((code as u16 & 63) << 8) | (code as u16 & 0xff) | 0x20;
+        }
+        let (widths, per) = layout(7);
+        let records = random_records(widths, per, 4096, false);
+        let mut stock = bc7(&t);
+        let mut packed = packed_bc7(&t);
+        for (i, record) in records.iter().enumerate() {
+            let (mut expected, mut actual) = ([0; 16], [0; 16]);
+            stock(i, record, &mut expected).unwrap();
+            packed(i, record, &mut actual).unwrap();
+            let control = t.ctrl7[usize::from(record[31] & 15) << 5 | usize::from(record[30] & 31)];
+            assert_eq!(actual, expected, "BC7 block {i}, ctrl={control:#x}, refs={:?}", references(record, true));
+        }
     }
 
     #[test]
