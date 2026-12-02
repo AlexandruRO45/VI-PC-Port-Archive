@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T13:27:54Z",
+  "generated_at": "2026-12-02T13:31:00Z",
   "counts": {
     "total_open_scanned": 962,
     "gate_passing_candidates": 530,
@@ -2514,7 +2514,7 @@
       "author": "AngeloMaiale",
       "base": "main",
       "head_sha": "c9a75a694175927ab1b932d4526d87ff931671a3",
-      "updated_at": "2026-12-02T02:41:35Z",
+      "updated_at": "2026-12-02T13:27:14Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
