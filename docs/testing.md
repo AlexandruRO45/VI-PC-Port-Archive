@@ -148,7 +148,8 @@ python -I scripts/red_green.py <pull request number>
   removing the worktree's `__pycache__` folders so that no test runs stale bytecode. Both sides run in one worktree
   with one cargo target dir, red first, under `<git common dir>/red-green` (`--work-dir` to move it). The worktree
   and the target dir stay for the next run, which then builds only what changed. The target dir takes several GB;
-  delete the folder (and run `git worktree prune`) when done.
+  delete the folder (and run `git worktree prune`) when done. With `--work-dir <dir>`, the worktree stays registered
+  in git: `git worktree remove <dir>/tree` removes it, then delete `<dir>`.
 - It prints the tests that go from red to green, those that pass on red and fail on green, those that fail on both
   (failing on `main` too), and those found on one side only. The verdict is one of: `red then green` (exit 0),
   `no red`, `red does not build`, `green fails`, `red not constructible`, `green not constructible`, `no tests ran`,
