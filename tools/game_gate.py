@@ -285,19 +285,19 @@ def since_end(rows, low):
 
 def memory_alarm(run):
     """Why scripts/game-gate.ps1 must stop the run for memory now, or None, from the latest memory lines and the
-    limits it wrote in run.json (`memory_stop`; 0 turns one off)."""
+    limits it wrote in run.json (`memory_stop`; 0 or less turns one off)."""
     limits = run.meta.get("memory_stop") or {}
     private_max = limits.get("private_max_mb") or 0
     left_min = limits.get("commit_left_min_mb") or 0
     over_s = limits.get("over_budget_s") or 0
     if run.memory:
         private = run.memory[-1][1]
-        if private_max and private > private_max:
+        if private_max > 0 and private > private_max:
             return f"private bytes {private} MB, over {private_max} MB"
-        low = since_end(run.memory, lambda m: m[4] < left_min) if left_min else 0.0
+        low = since_end(run.memory, lambda m: m[4] < left_min) if left_min > 0 else 0.0
         if low >= COMMIT_LOW_S:
             return f"the PC had under {left_min} MB left to commit for {low:.0f} s"
-    if over_s and run.video:
+    if over_s > 0 and run.video:
         over = since_end(run.video, lambda v: v[2] > v[1])
         if over >= over_s:
             return f"video memory over its budget for {over:.0f} s"

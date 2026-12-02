@@ -264,13 +264,17 @@ class Measures(unittest.TestCase):
         }
         for why, rows in cases.items():
             self.assertEqual(self.memory_run(limits, rows).state()["memory_stop"], why)
-        # Under each limit, or not for long enough: no stop.
-        for rows in (calm, calm + [(24000, 7000, 150)] * 4, calm + [(24000, 9000, 3000)] * 12):
+        # Under each limit, at the private limit itself, or not for long enough: no stop.
+        for rows in (calm, calm + [(30000, 7000, 3000)], calm + [(24000, 7000, 150)] * 4,
+                     calm + [(24000, 9000, 3000)] * 12):
             self.assertIsNone(self.memory_run(limits, rows).state()["memory_stop"])
         # 0 turns a limit off, and a run.json without limits (an older gate) never stops for memory.
         off = {"private_max_mb": 0, "commit_left_min_mb": 0, "over_budget_s": 0}
         self.assertIsNone(self.memory_run(off, cases["private bytes 31000 MB, over 30000 MB"]).state()["memory_stop"])
         self.assertIsNone(self.memory_run(None, cases["private bytes 31000 MB, over 30000 MB"]).state()["memory_stop"])
+        # A negative limit is off too, not a stop at the first line (`-StopOverBudgetSeconds -1` stopped every run).
+        for name in limits:
+            self.assertIsNone(self.memory_run(dict(limits, **{name: -1}), calm).state()["memory_stop"], name)
 
     def test_a_run_stopped_for_memory_fails_with_its_reason(self):
         limits = {"private_max_mb": 30000, "commit_left_min_mb": 200, "over_budget_s": 60}
@@ -401,6 +405,9 @@ class Script(unittest.TestCase):
         ({"relaunched": False, "world_s": 100.0, "memory_stop": "video memory over its budget for 60 s"}, True, 20,
          "memory"),
         ({"relaunched": False, "world_s": 100.0, "memory_stop": None}, True, 20, "stop_file"),
+        # A memory limit at the time limit: the memory stop names the real reason.
+        ({"relaunched": False, "world_s": 100.0, "memory_stop": "private bytes 31000 MB, over 30000 MB"}, False, 45,
+         "memory"),
         ({"relaunched": False, "world_s": 0.0, "memory_stop": None}, False, 45, "timeout"),
         ({"relaunched": False, "world_s": 100.0, "memory_stop": None}, False, 20, "none"),
     ]
@@ -410,7 +417,10 @@ class Script(unittest.TestCase):
         with open(os.path.join(ROOT, "scripts", "game-gate.ps1"), encoding="utf-8") as f:
             text = f.read()
         self.assertIn("$stopReason = Get-StopReason -Poll $state ", text)
+        self.assertIn("-TargetSeconds $WorldSeconds -LimitMinutes $MaxMinutes", text)
         self.assertEqual(text.count("$stopReason = "), 2)  # set to $null before the loop, then only from the function
+        # The memory stop's sentence goes into the stop_requested event (`stop.memory_why`).
+        self.assertIn("if ($stopReason -eq 'memory') { $memoryWhy = $state.memory_stop }", text)
         pwsh = shutil.which("pwsh")
         if not pwsh:
             self.skipTest("no PowerShell 7 here")
