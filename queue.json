@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T08:58:17Z",
+  "generated_at": "2026-12-02T08:59:34Z",
   "counts": {
     "total_open_scanned": 972,
-    "gate_passing_candidates": 537,
-    "needing_tests": 195,
-    "ready_to_merge": 69,
-    "llm_cached": 195,
+    "gate_passing_candidates": 536,
+    "needing_tests": 191,
+    "ready_to_merge": 70,
+    "llm_cached": 189,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -210,6 +210,41 @@
         "Installs an inline hook on std::alloc::handle_alloc_error; the hook path and the emergency writers may still allocate, which contradicts the",
         "Diff is truncated mid-test, so the Wine probe, child-process test, and report writer cannot be fully reviewed.",
         "Changes to vram.rs, real.rs, and sparse.rs touch D3D12 heap OOM paths, which needs regression checks beyond the new cap-off path."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 1448,
+      "title": "Recompiler: compact cases share code whose branch targets differ",
+      "url": "https://github.com/xcl-dev/xcl/pull/1448",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "51f9a05ab846e2a0888295aa58c0b35c2a719ae0",
+      "updated_at": "2026-12-01T14:21:48Z",
+      "goal": true,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that compact and normal recompiler outputs render identically on large (20k+ instruction) shaders, and that PSO creation succeeds on both NVIDIA and AMD. Confirm XCL_COMPACT_CS and XCL_COMPACT_NEST change the warm",
+      "red_flags": [
+        "Stacked on unmerged #1316 with rebased commits; the diff against main is over 800 lines and hard to review in isolation",
+        "Compact table size limit (8192 words) is justified by one driver's observed E_OUTOFMEMORY, so it may not generalize across GPUs",
+        "Description is truncated mid-sentence and the diff is cut off, so the full translate_as and backend changes could not be reviewed"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -496,7 +531,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "dac937862be3b5083765e05cef5719607e02bdcf",
-      "updated_at": "2026-12-01T08:02:18Z",
+      "updated_at": "2026-12-02T08:57:47Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1142,13 +1177,47 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3611,
+      "title": "D3D12.X: an idle allocator's pool state goes before its last Release",
+      "url": "https://github.com/xcl-dev/xcl/pull/3611",
+      "author": "ArtuArtaza",
+      "base": "main",
+      "head_sha": "73a197aa1813b8b813e9bcd8a1fc786b8715ef14",
+      "updated_at": "2026-12-02T01:00:44Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the new an_idle_allocators_books_go_before_its_last_release unit test and the existing release_probe tests. Then smoke-test command allocator create/release cycles, including address reuse across threads, to confirm ",
+      "red_flags": [
+        "before_last runs when the caller held the last reference, but release() can still return non-zero if another thread AddRefs in between. Book",
+        "The ended flag is a Cell captured by a closure in alloc_release, so the cleanup ordering depends on control flow that is hard to verify by i",
+        "Only a mock-based ordering test covers release_with_probe; no test exercises the real alloc_release path or the concurrent AddRef race."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3610,
       "title": "Tests: the Discord mirror tests pass on Windows",
       "url": "https://github.com/xcl-dev/xcl/pull/3610",
       "author": "fromthemoonx",
       "base": "main",
       "head_sha": "4a4ef436ef5fb987ed91728c64eea8fc1168da6f",
-      "updated_at": "2026-12-01T20:23:59Z",
+      "updated_at": "2026-12-02T08:57:39Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -3168,7 +3237,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "05c33e918be5a8caeb857f135de449e01f67b483",
-      "updated_at": "2026-12-02T08:40:05Z",
+      "updated_at": "2026-12-02T08:58:14Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4226,28 +4295,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2686,
-      "title": "Ignore rotated runtime reports",
-      "url": "https://github.com/xcl-dev/xcl/pull/2686",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "568d085d0aa08f83e961addf9e57e84ebe859a9b",
-      "updated_at": "2026-12-01T08:43:12Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm that logs/report.prev.json is ignored by git status after a rotation, and that tracked files and the existing report.json ignore rule are unaffected.",
-      "red_flags": [],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2685,
       "title": "Accept spaced tiling table terminators",
       "url": "https://github.com/xcl-dev/xcl/pull/2685",
@@ -4330,82 +4377,6 @@
         "Comment stripping uses a single regex; an unterminated quote in active code could change how later comment markers are matched, and the test",
         "The Source URL is read from the raw input before stripping, so a commented-out Source line would still be picked up; worth confirming this i"
       ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2680,
-      "title": "Document optional UMA window layouts",
-      "url": "https://github.com/xcl-dev/xcl/pull/2680",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "4ed94c966a21a3ac0c5bb932a4f9e49362006338",
-      "updated_at": "2026-12-01T08:41:52Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm the README Memory row renders correctly and that the XCL_HEAP_WINDOWS and XCL_UMA_WINDOWS names and defaults match the current source.",
-      "red_flags": [
-        "Documents environment variable names and window counts that are not verified by this diff alone"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2679,
-      "title": "Use an effective trace import exclusion example",
-      "url": "https://github.com/xcl-dev/xcl/pull/2679",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "5d994c1aad53e6997bd1f77256471f0b871b6db5",
-      "updated_at": "2026-12-01T08:41:36Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm the README example string parses as documented: a '-' prefixed kernelx.dll!VirtualAlloc exclusion alongside the gameinput inclusion, and that the described prefix-match behavior matches the implementation.",
-      "red_flags": [
-        "Docs-only change; verify the described prefix-match semantics against the actual XCL_TRACE_IMPORTS parser before merging"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2677,
-      "title": "Clarify Bink skip environment values",
-      "url": "https://github.com/xcl-dev/xcl/pull/2677",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "4255b2f0f17813f5233a33c31f63bea4511a5651",
-      "updated_at": "2026-12-01T08:41:04Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm the README wording for XCL_SKIP_BINK matches the parser's actual behavior for empty, whitespace-padded, and mixed-case values. Docs-only change; no runtime retest needed.",
-      "red_flags": [],
       "triaged_by": "claude-haiku-5-5"
     },
     {
@@ -5429,34 +5400,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2151,
-      "title": "Scripts: harden check_layout CLI, DXBC validation, and error handling",
-      "url": "https://github.com/xcl-dev/xcl/pull/2151",
-      "author": "HumanlyDev",
-      "base": "main",
-      "head_sha": "aa825c088e65db380f67a112e0474e56ea841b6a",
-      "updated_at": "2026-12-01T07:29:36Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run `python -m unittest scripts/test_check_layout.py` and confirm the CLI exits 2 for a bad directory and 1 for a missing `--xcl` binary or off-boundary loads. Check that invalid .dxbc files are skipped with a message.",
-      "red_flags": [
-        "Test file diff is truncated in review, so the bodies of the later unit tests were not verified",
-        "Exit codes are mixed: a missing xcl returns 1 while a bad directory returns 2, and argparse errors also exit 2"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2143,
       "title": "Tests: verify direct DXIL vs HLSL parity for FLAT, GLOBAL, SCRATCH ops",
       "url": "https://github.com/xcl-dev/xcl/pull/2143",
@@ -5484,34 +5427,6 @@
         "assert_gpu_parity returns early via skip_test when DXC or a GPU is missing, so the tests can pass without executing any comparison",
         "Expected values in the verify closures are hardcoded and not independently derived from the ISA spec",
         "Diff is truncated mid-assertion in the final test, so the full file could not be reviewed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2125,
-      "title": "Docs: explain the NVIDIA driver-blob workaround under Wine",
-      "url": "https://github.com/xcl-dev/xcl/pull/2125",
-      "author": "mokkamokacaffe",
-      "base": "main",
-      "head_sha": "468faa47a2af45678fc2ea6c18793a8b3b17f434",
-      "updated_at": "2026-12-01T07:25:51Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm XCL_PSO_DISK_CACHE=0 is a real setting that disables cached driver blobs, and that the Wine/NVIDIA steps and linked #2003 comparison runs match the README text.",
-      "red_flags": [
-        "Docs claim a fix for the vkCreateGraphicsPipelines crash based on one reporter's RTX 3080 Ti result; no reproduction or validation is includ",
-        "The RTX 5090 vkCreateComputePipelines failure persists with caches disabled, so the workaround does not cover all reported cases.",
-        "The changed-files list is README.md only, so the env var's implementation behavior is not verified by this PR."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -6373,6 +6288,16 @@
       "checked_by": [
         "BBareth",
         "coolpersonnn"
+      ]
+    },
+    {
+      "number": 1752,
+      "title": "D3D12.X: a new kind of translation error is logged after the first 40",
+      "url": "https://github.com/xcl-dev/xcl/pull/1752",
+      "head_sha": "cf84f9b37db1a0cd4aa0c4e9a7a4b46fd27d5373",
+      "checked_by": [
+        "fromthemoonx",
+        "vasanex"
       ]
     },
     {
