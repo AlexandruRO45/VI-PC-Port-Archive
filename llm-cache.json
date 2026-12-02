@@ -365,20 +365,6 @@
       "test_tier": 2,
       "testing_hint": "On native Windows, set XCL_TITLE_COMMIT_CAP_MB to a small value and confirm allocations fail with the cap named in xcl.log and report.json. Under Wine, confirm a warning and an inactive cap. With the variable unset, beha"
     },
-    "1860:f404cfe99882db5365c5197d2f8200845297a10a": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The opt.rs hunk is truncated mid-line, so the simplify_cfg change and its claimed red-without-fix test cannot be verified from the diff.",
-        "core_tests latch test returns early via skip_test when wave32 or DXC is unavailable, so it may pass without executing on GPU.",
-        "The dxil-spirv failure mechanism is stated as the author's reading of the code and is not checked per program."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Run the two new cfg unit tests and the simplify_cfg test, then the GPU latch test on wave32 and wave64-split builds, confirming validation and matching HLSL results. Check that the 77 flagged compute programs now convert"
-    },
     "1944:c27fd113cd29aff672cc6f7febe43587bd15809b": {
       "gpu_targets": [
         "nvidia",

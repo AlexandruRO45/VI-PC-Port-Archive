@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T08:17:30Z",
+  "generated_at": "2026-12-02T08:23:01Z",
   "counts": {
     "total_open_scanned": 968,
-    "gate_passing_candidates": 536,
-    "needing_tests": 199,
+    "gate_passing_candidates": 535,
+    "needing_tests": 198,
     "ready_to_merge": 64,
-    "llm_cached": 199,
+    "llm_cached": 198,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -207,40 +207,6 @@
         "Axis clamp uses min(2) with additional rates, but D3D12_AXIS_SHADING_RATE encodes 4X as 3, so 4X can become invalid value 2.",
         "Test expects 4x4 to encode as 0xA, which conflicts with the D3D12 axis encoding (1X=0, 2X=1, 4X=3).",
         "VRS probe failure is not cached, so vrs() re-queries CheckFeatureSupport on every call on unsupported hosts."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1860,
-      "title": "Recompiler: direct DXIL gives every loop head and block one back edge",
-      "url": "https://github.com/xcl-dev/xcl/pull/1860",
-      "author": "Royalflamejlh",
-      "base": "main",
-      "head_sha": "f404cfe99882db5365c5197d2f8200845297a10a",
-      "updated_at": "2026-12-02T04:50:36Z",
-      "goal": true,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the two new cfg unit tests and the simplify_cfg test, then the GPU latch test on wave32 and wave64-split builds, confirming validation and matching HLSL results. Check that the 77 flagged compute programs now convert",
-      "red_flags": [
-        "The opt.rs hunk is truncated mid-line, so the simplify_cfg change and its claimed red-without-fix test cannot be verified from the diff.",
-        "core_tests latch test returns early via skip_test when wave32 or DXC is unavailable, so it may pass without executing on GPU.",
-        "The dxil-spirv failure mechanism is stated as the author's reading of the code and is not checked per program."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
