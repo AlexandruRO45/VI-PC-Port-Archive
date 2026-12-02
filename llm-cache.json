@@ -2054,20 +2054,6 @@
       "test_tier": 1,
       "testing_hint": "Run the new core_tests cases and the recompiler suite, then check that half conversions, unsigned conversion NaN handling, and partial-dword buffer stores at all byte offsets still validate and match prior output."
     },
-    "3651:d2a7bdba3b81396bae98df5d25f797bf8fab66db": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated: real.rs, texture_upload.rs, and mod.rs changes, including the direct_va device guard, are not visible for review.",
-        "Packed 1/2-byte path loads source dwords at s & ~3u with no visible bounds check against the source buffer end.",
-        "Direct UMA reads skip the copy and hash path; no visible synchronization against concurrent CPU writes to the window."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Compare GPU-detiled output byte-for-byte with the CPU path for each element size, including mip tails. Confirm XCL_GPU_DETILE=0 and XCL_GPU_DETILE_DIRECT=0 fall back correctly."
-    },
     "3653:a74a58b9836b304315c7168b562f58d960406da0": {
       "gpu_targets": [
         "nvidia",

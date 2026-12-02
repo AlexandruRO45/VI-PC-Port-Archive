@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T10:43:25Z",
+  "generated_at": "2026-12-02T10:47:53Z",
   "counts": {
     "total_open_scanned": 967,
     "gate_passing_candidates": 533,
-    "needing_tests": 178,
+    "needing_tests": 177,
     "ready_to_merge": 83,
-    "llm_cached": 178,
+    "llm_cached": 177,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -3175,37 +3175,6 @@
         "Stacked on unmerged #3645 and will be rebased later, so the base diff is not yet stable.",
         "Default f16 conversion now uses a helper with an added rounding step, a behavioral change in shader output.",
         "Summary says 15 files but the changed-file list has 17, and the diff is truncated."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3651,
-      "title": "D3D12.X: GPU compute detiling directly from coherent UMA windows",
-      "url": "https://github.com/xcl-dev/xcl/pull/3651",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "d2a7bdba3b81396bae98df5d25f797bf8fab66db",
-      "updated_at": "2026-12-02T08:46:13Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Compare GPU-detiled output byte-for-byte with the CPU path for each element size, including mip tails. Confirm XCL_GPU_DETILE=0 and XCL_GPU_DETILE_DIRECT=0 fall back correctly.",
-      "red_flags": [
-        "Diff is truncated: real.rs, texture_upload.rs, and mod.rs changes, including the direct_va device guard, are not visible for review.",
-        "Packed 1/2-byte path loads source dwords at s & ~3u with no visible bounds check against the source buffer end.",
-        "Direct UMA reads skip the copy and hash path; no visible synchronization against concurrent CPU writes to the window."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
