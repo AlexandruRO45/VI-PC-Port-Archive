@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T21:01:12Z",
+  "generated_at": "2026-12-02T21:02:54Z",
   "counts": {
     "total_open_scanned": 887,
-    "gate_passing_candidates": 461,
-    "needing_tests": 201,
+    "gate_passing_candidates": 462,
+    "needing_tests": 202,
     "ready_to_merge": 3,
-    "llm_cached": 201,
-    "llm_calls_this_run": 0
+    "llm_cached": 202,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2861,6 +2861,37 @@
         "WM_EXITSIZEMOVE no longer re-holds the cursor after a move loop when the window has focus; the old handler did, and the new test asserts Non",
         "The new test covers only the cursor_hold and attach_activation helpers, not attach's GetForegroundWindow path.",
         "WM_ACTIVATE with WA_ACTIVE now holds without the foreground check the other arms keep, a behavior change not called out in the summary."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3730,
+      "title": "D3D12.X: heap samplers and views carry their real S#/T# words (incl. T# MIN_LOD)",
+      "url": "https://github.com/xcl-dev/xcl/pull/3730",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "1f2b9f04520fb58f4cfacd542506c5da34c3bd54",
+      "updated_at": "2026-12-02T21:00:46Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that heap-created samplers round-trip through S# encoding (address modes, LOD clamps, bias, MIP_FILTER point vs linear, border color) and that SRV T# MIN_LOD matches ResourceMinLODClamp for MostDetailedMip > 0. Ch",
+      "red_flags": [
+        "Diff is truncated mid-hunk in real.rs; srv_tsharp_from_desc body and the MIN_LOD call site cannot be fully reviewed",
+        "MaxAnisotropy is clamped and reduced via ilog2, so non-power-of-two values silently round down; confirm this matches D3D12 behavior",
+        "Sampler and SRV encoding changes alter shader-visible descriptor words for all heap samplers, so regressions could affect many rendering pat"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
