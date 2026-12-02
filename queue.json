@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T01:24:18Z",
+  "generated_at": "2026-12-02T01:25:55Z",
   "counts": {
     "total_open_scanned": 936,
     "gate_passing_candidates": 503,
     "needing_tests": 165,
     "ready_to_merge": 60,
-    "llm_cached": 164,
-    "llm_calls_this_run": 0
+    "llm_cached": 165,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -753,41 +753,6 @@
         "Only real.rs changes, but the returned window index now covers multiple windows; confirm sparse::place_buffer and its callers map tiles acro",
         "bytes - 1 in the new branch underflows if bytes is 0; the earlier size check likely prevents this, but it is not guarded explicitly.",
         "The PR description is truncated mid-sentence, so the rationale for changing the existing assertion from None to Some is incomplete."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2987,
-      "title": "D3D12.X: sparse tiles outside the GPU heaps can live in system memory",
-      "url": "https://github.com/xcl-dev/xcl/pull/2987",
-      "author": "treybertram06",
-      "base": "main",
-      "head_sha": "15b74314fd7545504f2cf22ea057ff29f4f804cc",
-      "updated_at": "2026-12-01T19:53:05Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:hle",
-        "area:memory"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "throny"
-      ],
-      "disagrees": true,
-      "testing_hint": "With XCL_SPARSE_SYSMEM unset, confirm sparse behavior is unchanged. With it set to 1, run a 60s smoke test and check that GPU-heap tiles stay in video memory while other sparse tiles use system-memory pools.",
-      "red_flags": [
-        "Diff is truncated; the swap path that replaces parked system-memory tiles at hot addresses is not fully visible for review",
-        "New unsafe code: raw pool indices tagged with a SYS bit, unsafe impl Send for SysPools, and global Mutex state",
-        "Lock ordering across SYS_POOLS, HOT, and State fields (pool_heap, cool, take_sys_tile) is not evident and needs checking for deadlock"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1637,6 +1602,39 @@
         "pso.rs diff is truncated after the index line, so the cache-identity change and its test are not visible",
         "Commit description is cut off mid-sentence ('the conflicts were only the cac')",
         "Env var is read once into a OnceLock while caches key its value; confirm the key always matches the translation actually used"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3477,
+      "title": "D3D12.X: a look finds the blocks new to the watched ranges by their change",
+      "url": "https://github.com/xcl-dev/xcl/pull/3477",
+      "author": "Foniass",
+      "base": "main",
+      "head_sha": "d8c75c5c135a368f4ea46efe026dad572d3abe74",
+      "updated_at": "2026-12-02T01:22:59Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the new `new_blocks_are_those_no_old_range_meets` test and the existing title_textures tests. Then smoke-test range changes (map, grow, merge) to confirm newly mapped blocks start hot and unchanged ranges are not rew",
+      "red_flags": [
+        "new_blocks assumes sorted, non-overlapping ranges and does not enforce it; correctness depends on watch_ranges",
+        "Doc comments cite ~1,800 blocks and 3.5 GB as measured figures, but the PR gives no measurement source",
+        "The timing test prints durations without asserting any performance bound, so it cannot catch a regression"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

@@ -1511,6 +1511,20 @@
       "test_tier": 1,
       "testing_hint": "Run the compact-form literal test at 200 and 300 copies on both AMD and NVIDIA, and confirm compact and plain results match. Also confirm the one-word read test passes and fails without the fix."
     },
+    "3477:d8c75c5c135a368f4ea46efe026dad572d3abe74": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "new_blocks assumes sorted, non-overlapping ranges and does not enforce it; correctness depends on watch_ranges",
+        "Doc comments cite ~1,800 blocks and 3.5 GB as measured figures, but the PR gives no measurement source",
+        "The timing test prints durations without asserting any performance bound, so it cannot catch a regression"
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the new `new_blocks_are_those_no_old_range_meets` test and the existing title_textures tests. Then smoke-test range changes (map, grow, merge) to confirm newly mapped blocks start hot and unchanged ranges are not rew"
+    },
     "3478:39f4df5416a4bb108ac1fb1fe708b292f590ac4d": {
       "gpu_targets": [
         "nvidia",
