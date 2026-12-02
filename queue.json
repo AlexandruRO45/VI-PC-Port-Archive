@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T20:23:46Z",
+  "generated_at": "2026-12-02T20:26:30Z",
   "counts": {
     "total_open_scanned": 896,
-    "gate_passing_candidates": 484,
-    "needing_tests": 213,
+    "gate_passing_candidates": 485,
+    "needing_tests": 214,
     "ready_to_merge": 3,
-    "llm_cached": 213,
-    "llm_calls_this_run": 2
+    "llm_cached": 214,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -653,7 +653,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "5bfb227466149a342e2b1a4e10cfdc4f8aef495a",
-      "updated_at": "2026-12-02T19:56:00Z",
+      "updated_at": "2026-12-02T20:22:03Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -960,7 +960,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "5a3a97c94a484d2a5a4c16b6596715f86e3cdd61",
-      "updated_at": "2026-12-02T18:27:00Z",
+      "updated_at": "2026-12-02T20:23:31Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2821,6 +2821,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3725,
+      "title": "D3D12.X: streamed textures read through their pages are rechecked there",
+      "url": "https://github.com/xcl-dev/xcl/pull/3725",
+      "author": "Lakanya",
+      "base": "main",
+      "head_sha": "85b533800717a20b147d73781fcd720d0687a86b",
+      "updated_at": "2026-12-02T20:16:45Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that streamed paged textures whose physical pages are written after a zeroed upload are re-queued by the milestone recheck, and that a mid-texture late page changes the fingerprint. Check the 96 KiB read bound on ",
+      "red_flags": [
+        "Paged-texture recheck now runs page_map and multi-probe reads on every milestone, which may add per-frame CPU cost for many streamed texture",
+        "Fingerprint samples only up to 256 pages with 3 probes each, so writes in unsampled pages or between probes can still be missed",
+        "Test asserts on STREAM_RECHECK internal state and a manually set pending flag, which may be brittle"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3721,
       "title": "D3D12.X: copy prepared ordinary bind constants directly to the arena",
       "url": "https://github.com/xcl-dev/xcl/pull/3721",
@@ -3741,7 +3772,7 @@
       "author": "Royalflamejlh",
       "base": "main",
       "head_sha": "2aa8ac0cde25ce5124b49f5eba6899ebc6e05d94",
-      "updated_at": "2026-12-02T20:10:17Z",
+      "updated_at": "2026-12-02T20:22:46Z",
       "goal": false,
       "gpu_targets": [
         "amd"
