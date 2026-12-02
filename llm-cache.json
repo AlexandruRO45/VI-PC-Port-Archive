@@ -1306,6 +1306,20 @@
       "test_tier": 2,
       "testing_hint": "Verify console-list buffer and texture copies on shifted UMA buffers land at the correct offsets, and that null-pointer recordings are skipped without crashing. Then run the D3D12.X smoke test."
     },
+    "3317:8afcf47863b6b20faf4694b57569cf0070fe3a6f": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Cache entries now hold a cloned ID3D12Device, which extends device lifetime for the process; confirm no shutdown or leak regressions.",
+        "PR description is truncated mid-sentence ('takes the pair another caller published meanwhi'); the rationale for the failure path is incomple",
+        "Removing `unsafe` from scale_indirect_pipeline moves unsafe COM calls into a safe fn; verify the wrapped calls are sound for all callers."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run the new unit tests, including gpu_scale_indirect_pipeline_keeps_first_pair (needs a D3D12 device and DXC, otherwise skipped) and a_failed_scale_indirect_build_takes_the_published_pair. Confirm the cache keeps the fir"
+    },
     "3350:590f06dbf169e3fd43a4bb606d8a6417bdde7c3f": {
       "gpu_targets": [
         "amd"
@@ -1511,6 +1525,20 @@
       ],
       "test_tier": 3,
       "testing_hint": "Run the new gradient comparison tests on the GPU runner and confirm each draw selects the expected mip, including infinite and NaN gradient cases. Confirm draw_on_multi and the shared-queue path still pass."
+    },
+    "3516:868dd97145253113e0a903058df1bb3846f64890": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Vendor-gated limit depends on main_vendor(), which is None until the device is made; plan built earlier may silently use the wrong default",
+        "Diff is truncated in kernel.rs; cache tag wiring and the rest of the change cannot be fully verified",
+        "Root cause of the compact-form hang is unresolved; this only avoids the form for large tables, and the test asserts a plan-size threshold ra"
+      ],
+      "test_tier": 3,
+      "testing_hint": "On an NVIDIA adapter, confirm the 16,121-word program takes the plain form and the world loads past the first frame; on AMD, confirm the compact limit stays at 32,768 and XCL_COMPACT_TABLE_WORDS changes the cache identit"
     },
     "3517:0b4283d147b7bd5f93a9cc3d83433cdcdef9762f": {
       "gpu_targets": [
@@ -1939,6 +1967,19 @@
       "test_tier": 3,
       "testing_hint": "With XCL_SHADER_MEM_STATS=1, confirm placement_<n>.tsv appears per window line and at exit, with plausible GPU access counts and suggestions. Also confirm runs with the switch off are unchanged."
     },
+    "3644:f454c28121602832e1587253077915733eedc261": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Test returns early via skip_test when wave32 or DXC is missing, so it can pass without exercising the GPU path.",
+        "Change depends on #842 ordering; if #842 lands first the code change overlaps and only the test remains new."
+      ],
+      "test_tier": 1,
+      "testing_hint": "Run fma_mix_f16_results_default_to_round_to_nearest_even on a wave32-capable GPU with DXC present, and confirm it actually executes rather than skipping. Check 3075.0 gives 0x6A02, 65520.0 gives +inf, and the other half "
+    },
     "3645:bc47921593dd57fb16cb30bad78c4a256f7640a7": {
       "gpu_targets": [
         "nvidia",
@@ -1980,6 +2021,19 @@
       ],
       "test_tier": 2,
       "testing_hint": "Run argument_order_buffers_are_kept_per_device on a machine with a GPU and WARP. Confirm each device gets its own ExecuteIndirect ordering buffer and the first device's buffer is unchanged after the second device asks."
+    },
+    "3688:4ede28030c87b1a36518b25f7924f7073b952ced": {
+      "gpu_targets": [
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "runner.rs adds a sampler descriptor heap to the GPU test dispatch path; the summary does not explain why it is needed.",
+        "set_test_arena installs a process-global UMA via OnceLock, so the test depends on subprocess isolation and env removal.",
+        "The test swaps the device vtable through adopt/vt, which is fragile and may interact badly with the Debug Layer."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify that a non-null ray-tracing SRV outside unified memory traverses as a miss through the empty BVH root, and that explicit null SRVs still take the null path. Run the new GPU regression on a wave64-capable AMD GPU."
     },
     "750:6569928c24d157bc0c03a8a6de655e2a94378c81": {
       "gpu_targets": [
