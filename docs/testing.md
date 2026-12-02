@@ -147,9 +147,9 @@ python -I scripts/red_green.py <pull request number>
   from `d3d12/` so the pinned toolchain applies. It also runs each changed `tests/**/test*.py` with unittest, after
   removing the worktree's `__pycache__` folders so that no test runs stale bytecode. Both sides run in one worktree
   with one cargo target dir, red first, under `<git common dir>/red-green` (`--work-dir` to move it). The worktree
-  and the target dir stay for the next run, which then builds only what changed. The target dir takes several GB;
-  delete the folder (and run `git worktree prune`) when done. With `--work-dir <dir>`, the worktree stays registered
-  in git: `git worktree remove <dir>/tree` removes it, then delete `<dir>`.
+  and the target dir stay for the next run, which then builds only what changed. The target dir takes several GB.
+  The worktree stays registered in git, in the default folder as with `--work-dir`: when done, run
+  `git worktree remove --force <folder>/tree` and delete the folder, or delete the folder and run `git worktree prune`.
 - It prints the tests that go from red to green, those that pass on red and fail on green, those that fail on both
   (failing on `main` too), and those found on one side only. The verdict is one of: `red then green` (exit 0),
   `no red`, `red does not build`, `green fails`, `red not constructible`, `green not constructible`, `no tests ran`,
@@ -162,9 +162,9 @@ python -I scripts/red_green.py <pull request number>
 - `--mutate` also checks that the tests catch the change itself, what verifiers do by hand by removing a line of the
   fix. After the green side, it undoes each hunk of the pull request's code alone (Rust and Python files it changes,
   outside the tests and `#[cfg(test)]` code) and runs the tests again. A hunk is `caught` when a test that went red
-  then green fails, `not caught` when they all still pass, `does not build`, or `does not apply` (`main` moved those
-  lines since). Each mutation starts from the green tree, reset and cleaned, so what a test writes into the tree
-  changes no other. It tries at most `--mutate-max` hunks (10) and lists the others as `not tried, past
+  then green fails, `not caught` when they all still pass, `does not build` when those tests no longer run,
+  `compiler crashed` when the compiler crashed twice, or `does not apply` when `main` moved those lines since. Each
+  mutation starts from the green tree, reset and cleaned, so what a test writes into the tree changes no other. It tries at most `--mutate-max` hunks (10) and lists the others as `not tried, past
   --mutate-max` (`mutations_skipped` in `--json`). A `not caught` hunk is code no new test looks at; it does not
   change the verdict.
 - Files the pull request adds are not mutated: undoing one would delete it, which only shows that something uses it.
