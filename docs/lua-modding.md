@@ -159,7 +159,7 @@ require("helper")         -- helper.lua (or helper/init.lua; dots are folders) o
 
 Files: only the mod's own folder, plain relative paths (no `..`, drive letters, streams or reserved device names; a
 link that leads out is refused), reads up to 4 MiB, writes up to 1 MiB, never `mod.json` or a program (`.exe`, `.dll`,
-`.bat`, ...). There is no `io`.
+`.bat`, ...). There is no `io`. The rule holds for `require` and for the script the manifest names, too.
 
 ## The sandbox
 
