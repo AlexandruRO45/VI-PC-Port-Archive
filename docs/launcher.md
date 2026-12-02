@@ -142,11 +142,26 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
   written back as the mod manager does it (`tools/leonida_mods.py`); a button opens that manager.
 - **Saves**: the D3D12 runtime's saves under the data folder, `<data>\data\7952987A\saves\<user id>\<configuration>\<Name>~<FNV-1a 64
   hex>\v<N>\{0, 1, manifest}` (`d3d12/crates/leonida-hle/src/modules/xgamesave.rs`; `tools/leonida_saves.py`). Containers and
-  their blobs are listed with size, modified time and the newest readable version. Actions: back up one container or
-  all (a ZIP in `<data>\save-backups`), restore from a backup (confirmation, and the current saves are backed up
-  first), duplicate a container under a new name, delete (the folder is moved to `save-backups\deleted`, not erased),
-  export and import a single blob, and a read-only hex and strings viewer. All of them are refused while the game
-  is running.
+  their blobs are listed with size, modified time and the newest readable version. Actions: **Import saves** (below),
+  back up one container or all (a ZIP in `<data>\save-backups`), restore one of those backups (confirmation, and the
+  current saves are backed up first), duplicate a container under a new name, delete (the folder is moved to
+  `save-backups\deleted`, not erased), export and import a single blob, and a read-only hex and strings viewer. All of
+  them are refused while the game is running.
+- **Import saves** puts saves this runtime wrote elsewhere (an older install, another data folder, another PC, a kept
+  copy; never console saves) back where the runtime reads them. The source is a ZIP or a folder, chosen in a small
+  dialog with one button for each (Windows' pickers choose a file or a folder, not either): a launcher backup, a ZIP or
+  folder holding saves at any level (the `7952987A\saves` folder, the user folder, a configuration folder, one
+  `<Name>~<hash>` container), or a whole old data folder. Every folder named `<Name>~<16 hex digits>` with a `v<N>`
+  whose manifest reads is a save; anything else is ignored and the skipped ones are counted. Each goes to
+  `<data>\data\7952987A\saves\0009000000000001\<configuration>\<Name>~<hash>`: the user folder is the runtime's
+  constant `xuser::XUID`; the configuration folder is the one the source's path names (`<16 hex>\<configuration>\
+  <container>`), else this PC's only one. The runtime names that folder after the service configuration id the title
+  passes to `XGameSaveInitializeProvider` (`Provider::open`; `default` when the id is empty), not after a constant of
+  its own, so with neither the launcher asks you to start the game once and invents no name. A list (name, newest
+  version, date, new or replaced) is shown before anything is written; when one replaces a save already there, all
+  the current saves are backed up first (`before-import`). Each container is copied to `import.new` beside the saves
+  folder and moved in with one rename; a ZIP's entries are checked as Restore checks them (no `..`, drive or absolute
+  path).
 - **Updates**: at every start the launcher runs `git fetch` in
   its own folder and, when the clone is behind the branch it follows, lists the new commits in the Play page's
   Updates card (`git log --first-parent HEAD..@{u}`) with an **Update Mandy** button. Update runs `git pull --ff-only`

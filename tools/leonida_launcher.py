@@ -3382,11 +3382,17 @@ def run_gui() -> int:
             inner = ttk.Frame(page, padding=(px(28), px(22)))
             inner.grid(row=0, column=0, sticky="nsew")
             inner.columnconfigure(0, weight=1)
-            inner.rowconfigure(2, weight=1)
+            inner.rowconfigure(3, weight=1)
             ttk.Label(inner, text=t("Saves"), font=("Segoe UI Semibold", 20)).grid(row=0, column=0, sticky="w")
             self.saves_note = tk.StringVar()
             ttk.Label(inner, textvariable=self.saves_note, style="Muted.TLabel", wraplength=px(800)).grid(
-                row=1, column=0, sticky="w", pady=(px(4), px(16)))
+                row=1, column=0, sticky="w", pady=(px(4), px(12)))
+            bar = ttk.Frame(inner)
+            bar.grid(row=2, column=0, sticky="ew", pady=(0, px(14)))
+            PrimaryButton(bar, t("Import saves ..."), self.save_import_saves, self.k).pack(side="left")
+            ttk.Label(bar, text=t("Saves from another PC or an older install: Import saves ..., or on the other PC "
+                                  "Back up all and import the ZIP here."), style="Muted.TLabel",
+                      wraplength=px(600), justify="left").pack(side="left", padx=(px(14), 0))
             self.stree = ttk.Treeview(inner, columns=("size", "modified", "version"), selectmode="browse")
             self.stree.heading("#0", text=t("Container / blob"), anchor="w")
             self.stree.column("#0", width=px(330))
@@ -3394,23 +3400,24 @@ def run_gui() -> int:
                                          ("version", t("Version"), 70)):
                 self.stree.heading(column, text=title, anchor="w")
                 self.stree.column(column, width=px(width), anchor="w")
-            self.stree.grid(row=2, column=0, sticky="nsew")
+            self.stree.grid(row=3, column=0, sticky="nsew")
             self.stree.bind("<<TreeviewSelect>>", lambda _e: self.describe_selection())
             self.save_info = tk.StringVar()
             ttk.Label(inner, textvariable=self.save_info, style="Muted.TLabel", wraplength=px(800)).grid(
-                row=3, column=0, sticky="w", pady=(px(12), 0))
+                row=4, column=0, sticky="w", pady=(px(12), 0))
             rows = (((t("Back up all"), self.save_backup_all), (t("Back up selected"), self.save_backup_one),
-                     (t("Restore ..."), self.save_restore), (t("Duplicate ..."), self.save_duplicate),
+                     (t("Restore a backup ..."), self.save_restore), (t("Duplicate ..."), self.save_duplicate),
                      (t("Delete"), self.save_delete)),
                     ((t("Export blob ..."), self.save_export), (t("Import blob ..."), self.save_import),
                      (t("View bytes"), self.save_view), (t("Backups folder"), self.save_open_backups),
                      (t("Refresh"), self.refresh_saves)))
             for number, buttons in enumerate(rows):
                 row = ttk.Frame(inner)
-                row.grid(row=4 + number, column=0, sticky="w", pady=(px(12) if number == 0 else px(8), 0))
+                row.grid(row=5 + number, column=0, sticky="w", pady=(px(12) if number == 0 else px(8), 0))
                 for text, command in buttons:
                     ttk.Button(row, text=text, command=command).pack(side="left", padx=(0, px(8)))
             self.save_items: dict = {}
+            self.import_dialog = None
 
         def saves_paths(self):
             data = data_root(self.settings)
@@ -3515,6 +3522,127 @@ def run_gui() -> int:
                 before = self.saves.restore(root, backups, zip_path)
                 messagebox.showinfo(t("Saves"), t("Restored.") + ("\n" + t("Previous state: {path}", path=before)
                                                                   if before else ""))
+            self.guarded(go)
+
+        def save_dialog(self, title):
+            """A small modal window over the launcher, in its colours."""
+            win = self.import_dialog = tk.Toplevel(self.root)
+            win.title(title)
+            win.configure(bg=BG)
+            win.transient(self.root)
+            win.resizable(False, False)
+            return win
+
+        def save_dialog_wait(self, win):
+            win.update_idletasks()
+            x = self.root.winfo_rootx() + max(0, (self.root.winfo_width() - win.winfo_reqwidth()) // 2)
+            y = self.root.winfo_rooty() + max(0, (self.root.winfo_height() - win.winfo_reqheight()) // 3)
+            win.geometry(f"+{x}+{y}")
+            win.grab_set()
+            win.bind("<Escape>", lambda _e: win.destroy())
+            self.root.wait_window(win)
+            self.import_dialog = None
+
+        def ask_import_source(self):
+            """A ZIP or a folder: Windows' pickers choose one kind or the other, so the dialog asks which first."""
+            px, chosen = self.px, {}
+            win = self.save_dialog(t("Import saves"))
+            body = ttk.Frame(win, padding=(px(22), px(18)))
+            body.pack(fill="both", expand=True)
+            ttk.Label(body, text=t("Import saves from"), font=("Segoe UI Semibold", 13)).pack(anchor="w")
+            ttk.Label(body, text=t("A ZIP made by Back up all, a ZIP or a copy of a saves folder, or a whole old data "
+                                   "folder (the one that holds data\\7952987A\\saves). Only saves this runtime wrote."),
+                      style="Muted.TLabel", wraplength=px(460), justify="left").pack(anchor="w", pady=(px(6), px(16)))
+            buttons = ttk.Frame(body)
+            buttons.pack(anchor="w")
+
+            def pick(kind):
+                win.grab_release()
+                if kind == "zip":
+                    path = filedialog.askopenfilename(parent=win, title=t("Import saves from a ZIP"),
+                                                      filetypes=[(t("ZIP files"), "*.zip"), (t("All files"), "*")])
+                else:
+                    path = filedialog.askdirectory(parent=win, title=t("Import saves from a folder"), mustexist=True)
+                if path:
+                    chosen["path"] = os.path.normpath(path)
+                    win.destroy()
+                elif win.winfo_exists():
+                    win.grab_set()
+            ttk.Button(buttons, text=t("A folder ..."), command=lambda: pick("folder")).pack(side="left")
+            ttk.Button(buttons, text=t("A ZIP file ..."), command=lambda: pick("zip")).pack(side="left",
+                                                                                         padx=(px(8), 0))
+            ttk.Button(buttons, text=t("Cancel"), command=win.destroy).pack(side="left", padx=(px(8), 0))
+            self.save_dialog_wait(win)
+            return chosen.get("path", "")
+
+        def confirm_import(self, plan):
+            """The containers found, what each does here, Import or Cancel."""
+            px, answer = self.px, {}
+            items = plan.items
+            win = self.save_dialog(t("Import saves"))
+            body = ttk.Frame(win, padding=(px(22), px(18)))
+            body.pack(fill="both", expand=True)
+            ttk.Label(body, text=t("Import {n} save(s)?", n=len(items)), font=("Segoe UI Semibold", 13)).pack(
+                anchor="w")
+            lines = [t("From {source}", source=plan.source),
+                     t("Into {folder}", folder="; ".join(sorted({os.path.dirname(i.target) for i in items})))]
+            if plan.skipped:
+                lines.append(t("{n} other folder(s) skipped: no readable version, already in place, or an older "
+                               "copy.", n=len(plan.skipped)))
+            if not all(i.from_source for i in items):
+                lines.append(t("The source does not name a configuration folder: they go to the one this PC has."))
+            ttk.Label(body, text="\n".join(lines), style="Muted.TLabel", wraplength=px(620), justify="left").pack(
+                anchor="w", pady=(px(6), px(12)))
+            tree = ttk.Treeview(body, columns=("version", "modified", "here"), selectmode="none",
+                                height=min(max(len(items), 3), 10))
+            for column, title, width in (("#0", t("Save"), 250), ("version", t("Version"), 70),
+                                         ("modified", t("Modified"), 160), ("here", t("On this PC"), 160)):
+                tree.heading(column, text=title, anchor="w")
+                tree.column(column, width=px(width), anchor="w")
+            for item in items:
+                c = item.container
+                tree.insert("", "end", text=c.display or c.name, values=(
+                    f"v{c.version}", self.fmt_time(c.modified), t("replaced") if item.replaces else t("new")))
+            tree.pack(fill="both", expand=True)
+            replaced = sum(1 for i in items if i.replaces)
+            if replaced:
+                ttk.Label(body, text=t("{n} save(s) with the same folder are already on this PC and will be replaced. "
+                                       "All your current saves are backed up first.", n=replaced),
+                          wraplength=px(620), justify="left").pack(anchor="w", pady=(px(12), 0))
+            buttons = ttk.Frame(body)
+            buttons.pack(anchor="w", pady=(px(16), 0))
+
+            def ok():
+                answer["ok"] = True
+                win.destroy()
+            PrimaryButton(buttons, t("Import"), ok, self.k).pack(side="left")
+            ttk.Button(buttons, text=t("Cancel"), command=win.destroy).pack(side="left", padx=(px(8), 0))
+            self.save_dialog_wait(win)
+            return bool(answer)
+
+        def save_import_saves(self):
+            def go():
+                source = self.ask_import_source()
+                if not source:
+                    return
+                _d, root, backups = self.saves_paths()
+                try:
+                    plan = self.saves.plan_import(root, source)
+                except self.saves.NeedsConfiguration as exc:
+                    messagebox.showwarning(t("Import saves"), t(
+                        "These saves do not say which configuration folder they belong to, and this PC has several. "
+                        "Import the whole saves folder or the old data folder instead.") if exc.several else t(
+                        "These saves do not say which configuration folder they belong to, and this PC has none yet. "
+                        "Start the game once and let it save, then import again."))
+                    return
+                try:
+                    if not self.confirm_import(plan):
+                        return
+                    before = self.saves.apply_import(root, backups, plan)
+                finally:
+                    self.saves.discard_import(plan)
+                messagebox.showinfo(t("Saves"), t("Imported {n} save(s).", n=len(plan.items))
+                                    + ("\n" + t("Previous state: {path}", path=before) if before else ""))
             self.guarded(go)
 
         def save_duplicate(self):
