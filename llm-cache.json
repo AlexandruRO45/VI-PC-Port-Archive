@@ -1528,20 +1528,6 @@
       "test_tier": 2,
       "testing_hint": "With XCL_SPARSE_LAZY=1, confirm a BVH build and its compaction copy get video memory and produce non-zero acceleration structures; compare against the switch off. Check the logs for the prebuild-query warning."
     },
-    "3527:b948e19d306034983834dcb4fdaab3e885af8118": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated; the full transitions() retain/refuse logic and note_discards call cannot be fully reviewed",
-        "note_created calls ID3D12Resource::from_raw_borrowed and GetDesc on every texture creation, adding unsafe work on a hot path",
-        "Record is removed only in forget(); the old COUNTS-gated fast path is gone, so the per-barrier cost and locking now apply always"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify render targets and depth buffers created in COMMON transition correctly on first barrier from undefined layout, with no D3D12 debug layer errors 538/527. Check barrier-group and legacy ResourceBarrier paths and te"
-    },
     "3534:1d54e15edab452f794e814208f6806372b79e561": {
       "gpu_targets": [
         "nvidia",
@@ -2070,20 +2056,6 @@
       ],
       "test_tier": 2,
       "testing_hint": "Verify that a non-null ray-tracing SRV outside unified memory traverses as a miss through the empty BVH root, and that explicit null SRVs still take the null path. Run the new GPU regression on a wave64-capable AMD GPU."
-    },
-    "3691:1f2fc846902c927a8f995bc88723e980c0e9c3a4": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "GPU-owned placed entries are no longer unmapped on supersede, so tiles may stay allocated longer; check for VRAM growth over long sessions.",
-        "The new test builds Entry with many positional fields, so it is brittle to struct changes.",
-        "The doc comment says CPU-backed, but the condition also skips placed entries that are not CPU-backed for other reasons; confirm that is inte"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run the new title_textures test and the existing Table insert/alias tests. Smoke-test a title that places a sampled texture of another format over a render-target or UAV texture, and confirm the GPU-written contents pers"
     },
     "3692:deb903fd3f3d87286a4d7e00fc523e70b40d4dd7": {
       "gpu_targets": [

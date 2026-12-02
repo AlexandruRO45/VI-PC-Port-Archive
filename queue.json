@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T23:00:36Z",
+  "generated_at": "2026-12-02T23:04:10Z",
   "counts": {
     "total_open_scanned": 886,
-    "gate_passing_candidates": 464,
-    "needing_tests": 194,
+    "gate_passing_candidates": 462,
+    "needing_tests": 192,
     "ready_to_merge": 12,
-    "llm_cached": 194,
+    "llm_cached": 192,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -478,39 +478,6 @@
         "Memory-source requests now route through the reusable scratch buffer, a behavior change beyond the file-input path it was meant for",
         "Committed an ignored timing benchmark that prints via eprintln and uses unwrap; it adds maintenance noise to the unit test module",
         "The parallel_tests.rs diff is truncated, so the full test change and its scratch-pointer stability assertions cannot be fully reviewed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3691,
-      "title": "D3D12.X: a texture placed over a GPU-owned one leaves it its tiles",
-      "url": "https://github.com/xcl-dev/xcl/pull/3691",
-      "author": "vasanex",
-      "base": "main",
-      "head_sha": "1f2fc846902c927a8f995bc88723e980c0e9c3a4",
-      "updated_at": "2026-12-02T22:12:19Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "Pipodi"
-      ],
-      "disagrees": true,
-      "testing_hint": "Run the new title_textures test and the existing Table insert/alias tests. Smoke-test a title that places a sampled texture of another format over a render-target or UAV texture, and confirm the GPU-written contents pers",
-      "red_flags": [
-        "GPU-owned placed entries are no longer unmapped on supersede, so tiles may stay allocated longer; check for VRAM growth over long sessions.",
-        "The new test builds Entry with many positional fields, so it is brittle to struct changes.",
-        "The doc comment says CPU-backed, but the condition also skips placed entries that are not CPU-backed for other reasons; confirm that is inte"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4094,37 +4061,6 @@
         "Copy branch in present_now is an empty if-body reached only by a guard that is said to be unreachable; the dead path is fragile",
         "note_execute guard change alters RTV tracking for packed float targets; needs verification that scene-target behavior is unaffected",
         "Relies on Option::is_none_or, which needs a recent Rust toolchain; the test body is truncated in the diff and cannot be fully reviewed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3527,
-      "title": "D3D12.X: a new texture leaves the undefined layout from its creation state",
-      "url": "https://github.com/xcl-dev/xcl/pull/3527",
-      "author": "afpruivo",
-      "base": "main",
-      "head_sha": "b948e19d306034983834dcb4fdaab3e885af8118",
-      "updated_at": "2026-12-02T17:24:17Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify render targets and depth buffers created in COMMON transition correctly on first barrier from undefined layout, with no D3D12 debug layer errors 538/527. Check barrier-group and legacy ResourceBarrier paths and te",
-      "red_flags": [
-        "Diff is truncated; the full transitions() retain/refuse logic and note_discards call cannot be fully reviewed",
-        "note_created calls ID3D12Resource::from_raw_borrowed and GetDesc on every texture creation, adding unsafe work on a hot path",
-        "Record is removed only in forget(); the old COUNTS-gated fast path is gone, so the per-barrier cost and locking now apply always"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
