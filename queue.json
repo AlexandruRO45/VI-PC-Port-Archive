@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T00:37:43Z",
+  "generated_at": "2026-12-02T00:39:00Z",
   "counts": {
     "total_open_scanned": 936,
     "gate_passing_candidates": 503,
     "needing_tests": 172,
     "ready_to_merge": 53,
     "llm_cached": 172,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -517,7 +517,7 @@
       "author": "throny",
       "base": "main",
       "head_sha": "c92837900097f1495fe83b3ccb774eae151dbab8",
-      "updated_at": "2026-12-02T00:18:15Z",
+      "updated_at": "2026-12-02T00:37:13Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
