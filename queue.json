@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T09:05:55Z",
+  "generated_at": "2026-12-02T09:07:30Z",
   "counts": {
     "total_open_scanned": 972,
     "gate_passing_candidates": 537,
     "needing_tests": 194,
     "ready_to_merge": 69,
     "llm_cached": 194,
-    "llm_calls_this_run": 3
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -2248,6 +2248,36 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2681,
+      "title": "Ignore commented GDK table rows",
+      "url": "https://github.com/xcl-dev/xcl/pull/2681",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "499738640791d2c65e6822fe04d100271f8547b0",
+      "updated_at": "2026-12-02T09:05:55Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Decodere"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test_gdk_table_comments.py and confirm commented and block-commented API rows are excluded while active rows and the quoted-slash row remain in the generated table.",
+      "red_flags": [
+        "Comment stripping uses a single regex; an unterminated quote in active code could change how later comment markers are matched, and the test",
+        "The Source URL is read from the raw input before stripping, so a commented-out Source line would still be picked up; worth confirming this i"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2680,
       "title": "Document optional UMA window layouts",
       "url": "https://github.com/xcl-dev/xcl/pull/2680",
@@ -2393,13 +2423,43 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2661,
+      "title": "Scripts: parse C integer spellings in tiling masks",
+      "url": "https://github.com/xcl-dev/xcl/pull/2661",
+      "author": "luckyteagirl",
+      "base": "main",
+      "head_sha": "d002e93325456cd74aff9d07efc30757bf4325da",
+      "updated_at": "2026-12-02T09:05:51Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:docs-ci",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Decodere"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run scripts/test_gen_tiling.py and confirm octal 010, uppercase 0X10, and X0 ^ 010 generate the expected Rust mask values (8, 16, 9) without regeneration errors.",
+      "red_flags": [
+        "Leading-zero tokens like '08' or '09' are not valid octal; int(part, 8) will raise a raw ValueError instead of a clear parse error",
+        "Test asserts only one generated row via substring match, so other rows and table layout are not verified"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2659,
       "title": "Scripts: read BOM-marked record-writer listings",
       "url": "https://github.com/xcl-dev/xcl/pull/2659",
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "c3bf8a7fd23a66424037018c535f73ea79f40bc5",
-      "updated_at": "2026-12-01T08:36:30Z",
+      "updated_at": "2026-12-02T09:05:36Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -2429,7 +2489,7 @@
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "d489d6fbf200a46ac4f4d629e7bf9a70d1ceea1a",
-      "updated_at": "2026-12-01T08:36:14Z",
+      "updated_at": "2026-12-02T09:05:30Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -2488,7 +2548,7 @@
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "fe5fe6c75a279dad918e3005c04e72a862eb92f7",
-      "updated_at": "2026-12-01T08:34:54Z",
+      "updated_at": "2026-12-02T09:05:26Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -2546,7 +2606,7 @@
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "0076516606324eb898d50f29cc7b5f1a06bd4450",
-      "updated_at": "2026-12-01T08:33:34Z",
+      "updated_at": "2026-12-02T09:05:11Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -4717,34 +4777,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2681,
-      "title": "Ignore commented GDK table rows",
-      "url": "https://github.com/xcl-dev/xcl/pull/2681",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "499738640791d2c65e6822fe04d100271f8547b0",
-      "updated_at": "2026-12-01T08:42:08Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test_gdk_table_comments.py and confirm commented and block-commented API rows are excluded while active rows and the quoted-slash row remain in the generated table.",
-      "red_flags": [
-        "Comment stripping uses a single regex; an unterminated quote in active code could change how later comment markers are matched, and the test",
-        "The Source URL is read from the raw input before stripping, so a commented-out Source line would still be picked up; worth confirming this i"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2676,
       "title": "Allow test runner thread overrides",
       "url": "https://github.com/xcl-dev/xcl/pull/2676",
@@ -4910,34 +4942,6 @@
       "red_flags": [
         "Export directory check only validates 40 header bytes via raw_span(exp_rva, 40), not the full directory size the summary describes.",
         "The diff is truncated, so the table-boundary test body and its assertions could not be fully reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2661,
-      "title": "Scripts: parse C integer spellings in tiling masks",
-      "url": "https://github.com/xcl-dev/xcl/pull/2661",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "d002e93325456cd74aff9d07efc30757bf4325da",
-      "updated_at": "2026-12-01T08:37:02Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test_gen_tiling.py and confirm octal 010, uppercase 0X10, and X0 ^ 010 generate the expected Rust mask values (8, 16, 9) without regeneration errors.",
-      "red_flags": [
-        "Leading-zero tokens like '08' or '09' are not valid octal; int(part, 8) will raise a raw ValueError instead of a clear parse error",
-        "Test asserts only one generated row via substring match, so other rows and table layout are not verified"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
