@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T11:58:42Z",
+  "generated_at": "2026-12-02T12:02:02Z",
   "counts": {
     "total_open_scanned": 968,
     "gate_passing_candidates": 536,
@@ -18,7 +18,7 @@
       "author": "saintwolf",
       "base": "main",
       "head_sha": "04f0bb6ff085f84a939388b739612f3eb2b8746f",
-      "updated_at": "2026-12-02T10:21:13Z",
+      "updated_at": "2026-12-02T11:59:18Z",
       "goal": true,
       "gpu_targets": [
         "nvidia"
@@ -1242,6 +1242,41 @@
         "Diff is truncated, so the uniform first-lane logic and its tests are not reviewable from the provided text",
         "Header says +693 lines for idioms.rs but the summary says 677 lines",
         "Site-count reduction was measured on a tree with other unmerged PRs, not on this branch"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3561,
+      "title": "Recompiler: a lane loop form for small split wave64 compute programs",
+      "url": "https://github.com/xcl-dev/xcl/pull/3561",
+      "author": "Royalflamejlh",
+      "base": "main",
+      "head_sha": "c15bcb17228dbdd787a81d8e71b5b40cbccca4f7",
+      "updated_at": "2026-12-02T11:40:43Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:docs-ci",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Decodere"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_WAVE64_LANE_LOOP unset, output should be unchanged. With =1 on a 32-lane GPU, a small split wave64 compute program should dispatch and match split-form results, and refusals should log and fall back.",
+      "red_flags": [
+        "Diff is truncated mid-sentence, so the full lane_loop.rs and lower.rs changes cannot be reviewed",
+        "Description says lane_loop.rs is about 430 lines, but the file header reports 633 lines",
+        "Author states the form has not run in a title from this branch; each translation also spawns a 256 MB-stack thread"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3595,39 +3630,6 @@
         "Folded form's GPU time vs the split form is unmeasured; the cited port measured no clear gain",
         "Ported from a GPL-3.0-or-later source; the header date and THIRD_PARTY entry need license and provenance review",
         "Diff is truncated; the 1,157-line rewrite and fold_tests.rs could not be fully reviewed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3561,
-      "title": "Recompiler: a lane loop form for small split wave64 compute programs",
-      "url": "https://github.com/xcl-dev/xcl/pull/3561",
-      "author": "Royalflamejlh",
-      "base": "main",
-      "head_sha": "c15bcb17228dbdd787a81d8e71b5b40cbccca4f7",
-      "updated_at": "2026-12-02T11:40:43Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:docs-ci",
-        "area:recompiler",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_WAVE64_LANE_LOOP unset, output should be unchanged. With =1 on a 32-lane GPU, a small split wave64 compute program should dispatch and match split-form results, and refusals should log and fall back.",
-      "red_flags": [
-        "Diff is truncated mid-sentence, so the full lane_loop.rs and lower.rs changes cannot be reviewed",
-        "Description says lane_loop.rs is about 430 lines, but the file header reports 633 lines",
-        "Author states the form has not run in a title from this branch; each translation also spawns a 256 MB-stack thread"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
