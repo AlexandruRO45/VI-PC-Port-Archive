@@ -416,7 +416,10 @@ if ($Resolution -or $Lowest) {
         $settings.LEONIDA_OUTPUT = '2560x1440'
         $outHeight = 1440
     }
-    if ([int]$height -gt $outHeight) { Write-Host "That console outputs ${outHeight}p: ${height}p is above it."; return }
+    if ([int]$height -gt $outHeight) {
+        Write-Host "That console outputs ${outHeight}p: ${height}p is above it."
+        exit 1
+    }
     $scale = ([int]$height / $outHeight).ToString('0.####', [Globalization.CultureInfo]::InvariantCulture)
     if ($Resolution) { $settings.LEONIDA_RENDER_SCALE = $scale } else { $settings.LEONIDA_RENDER_SCALE_MIN = $scale }
     $settings.LEONIDA_OWN_UPSCALER = '1'
@@ -765,7 +768,7 @@ if ($settings.LEONIDA_HW_RT -eq '1') { $extras += ', hardware ray tracing (trial
 Write-Host "Series $(if ($console -eq 'series-x') { 'X' } else { 'S' }), $picture$extras. F1 in the game: settings."
 if ($DryRun) {
     $settings.GetEnumerator() | Sort-Object Name | ForEach-Object { Write-Output "$($_.Name)=$($_.Value)" }
-    return
+    exit 0
 }
 
 if ($smooth) {
@@ -978,8 +981,10 @@ try {
         New-Item -ItemType Directory -Force $logs | Out-Null
         Get-ChildItem $logs -Filter 'play-*.log' | Sort-Object LastWriteTime -Descending | Select-Object -Skip 4 | Remove-Item -ErrorAction SilentlyContinue
         Write-Host "log: $logs\play-$stamp.log"
-        Start-Process -FilePath $leonida -ArgumentList $runArgs -NoNewWindow -Wait -RedirectStandardError "$logs\play-$stamp.log"
+        $process = Start-Process -FilePath $leonida -ArgumentList $runArgs -NoNewWindow -Wait -PassThru `
+            -RedirectStandardError "$logs\play-$stamp.log" -ErrorAction Stop
     } else {
-        Start-Process -FilePath $leonida -ArgumentList $runArgs -NoNewWindow -Wait
+        $process = Start-Process -FilePath $leonida -ArgumentList $runArgs -NoNewWindow -Wait -PassThru -ErrorAction Stop
     }
 } finally { Pop-Location }
+exit $process.ExitCode
