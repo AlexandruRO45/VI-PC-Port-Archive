@@ -61,16 +61,22 @@ pub fn run(
     used: bool,
     these: Option<String>,
     threads: Option<usize>,
+    worker_wide_shadows: Option<bool>,
 ) -> Result<()> {
     let dir = folder()?;
     // The same title profile as the run (see `title_profile`).
     let given = crate::title_profile::load_configured(&[]);
-    crate::run::prepare_shader_profile(given.as_deref())?;
+    if let Some(wide) = worker_wide_shadows {
+        victory_shader::emit::set_wide_shadow_tiles(wide);
+    } else {
+        crate::run::prepare_shader_profile(given.as_deref())?;
+    }
     if let Some(these) = these {
         return make(&dir, &these, threads.unwrap_or(1));
     }
     let began = Instant::now();
     victory_hle::known_pipelines::use_translations(dir.with_file_name("shaders"));
+    let wide_shadows = victory_shader::emit::wide_shadow_tiles();
     let fingerprint = known::fingerprint();
     let done_file = dir.join("warm-done.txt");
     let bad_file = dir.join("warm-bad.txt");
@@ -148,7 +154,7 @@ pub fn run(
                 while let Some(&chunk) = chunks.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let mut rest: Vec<usize> = chunk.to_vec();
                     while !rest.is_empty() {
-                        let (made, begun, ended) = child(&rest, threads, each);
+                        let (made, begun, ended) = child(&rest, threads, wide_shadows, each);
                         let Some(why) = ended else { break };
                         rest.retain(|n| !made.contains(n));
                         if begun.is_empty() {
@@ -165,7 +171,7 @@ pub fn run(
                             continue;
                         }
                         for n in begun {
-                            let (made, _, ended) = child(&[n], 1, each);
+                            let (made, _, ended) = child(&[n], 1, wide_shadows, each);
                             if let Some(why) = ended.filter(|_| !made.contains(&n)) {
                                 bad_one(n, &why);
                             }
@@ -195,27 +201,41 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn worker_command(exe: PathBuf, these: &[usize], threads: usize, wide_shadows: bool) -> Command {
+    use std::os::windows::process::CommandExt;
+
+    const IDLE_PRIORITY_CLASS: u32 = 0x40;
+    let list: Vec<String> = these.iter().map(usize::to_string).collect();
+    let mut command = Command::new(exe);
+    command
+        .args([
+            "warm",
+            "--threads",
+            &threads.max(1).to_string(),
+            "--these",
+            &list.join(","),
+            "--worker-wide-shadows",
+            if wide_shadows { "true" } else { "false" },
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(IDLE_PRIORITY_CLASS);
+    command
+}
+
 /// Has a process make `these` on `threads` threads; those it made, those it
 /// had begun and not made, and how it ended if not well (when well, every one
 /// counts as made).
 fn child(
     these: &[usize],
     threads: usize,
+    wide_shadows: bool,
     mut each: impl FnMut(usize, f64, bool),
 ) -> (HashSet<usize>, Vec<usize>, Option<String>) {
     let all = || these.iter().copied().collect::<HashSet<usize>>();
-    let list: Vec<String> = these.iter().map(usize::to_string).collect();
-    let spawned = std::env::current_exe().and_then(|exe| {
-        use std::os::windows::process::CommandExt;
-        const IDLE_PRIORITY_CLASS: u32 = 0x40;
-        Command::new(exe)
-            .args(["warm", "--threads", &threads.max(1).to_string(), "--these", &list.join(",")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .creation_flags(IDLE_PRIORITY_CLASS)
-            .spawn()
-    });
+    let spawned = std::env::current_exe()
+        .and_then(|exe| worker_command(exe, these, threads, wide_shadows).spawn());
     let Ok(mut process) = spawned else { return (all(), Vec::new(), None) };
     let Some(out) = process.stdout.take() else { return (all(), Vec::new(), None) };
     let process = Mutex::new(process);
@@ -309,7 +329,32 @@ fn make(dir: &Path, these: &str, threads: usize) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::processes_and_threads;
+    use super::{processes_and_threads, worker_command};
+    use clap::Parser;
+
+    #[test]
+    fn workers_receive_the_checked_shadow_layout() {
+        for wide in [false, true] {
+            let command = worker_command("victory.exe".into(), &[3, 7], 2, wide);
+            let args = std::iter::once(command.get_program()).chain(command.get_args());
+            let crate::Command::Warm {
+                these, threads, worker_wide_shadows, ..
+            } = crate::Cli::try_parse_from(args).unwrap().command else {
+                panic!("expected a warm worker command");
+            };
+            assert_eq!(these.as_deref(), Some("3,7"));
+            assert_eq!(threads, Some(2));
+            assert_eq!(worker_wide_shadows, Some(wide));
+        }
+    }
+
+    #[test]
+    fn a_parent_cannot_override_the_shadow_layout() {
+        let error = crate::Cli::try_parse_from(["victory.exe", "warm", "--worker-wide-shadows", "true"])
+            .err()
+            .expect("worker layout must require a pipeline list");
+        assert_eq!(error.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+    }
 
     /// At most eight processes, fewer while others of this program run, as many
     /// at once as asked; `VICTORY_WARM_PROCESSES` wins.
