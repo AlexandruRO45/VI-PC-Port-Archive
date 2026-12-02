@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T20:51:10Z",
+  "generated_at": "2026-12-02T20:53:25Z",
   "counts": {
-    "total_open_scanned": 889,
-    "gate_passing_candidates": 466,
-    "needing_tests": 204,
+    "total_open_scanned": 887,
+    "gate_passing_candidates": 462,
+    "needing_tests": 202,
     "ready_to_merge": 3,
-    "llm_cached": 204,
+    "llm_cached": 202,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1015,39 +1015,6 @@
         "Diff ends mid-test (gpu_console_list_copies_apply_buffer_delta is cut off), so the test may not compile",
         "Doc comment for close() now sits above clear_uav_slot_usable, leaving close() undocumented",
         "pc_copy_location uses ptr::read to reinterpret raw u64 words as D3D12_TEXTURE_COPY_LOCATION, relying on an unverified layout"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3248,
-      "title": "D3D12.X: encode full RDNA2 S# words in dev_create_sampler_x",
-      "url": "https://github.com/xcl-dev/xcl/pull/3248",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "5a3a97c94a484d2a5a4c16b6596715f86e3cdd61",
-      "updated_at": "2026-12-02T20:23:31Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": true,
-      "testing_hint": "Confirm that CreateSampler writes non-zero S# words 0..2 and w[3][31:30] matching the D3D12 desc, and that explicit-LOD gather4 sampling honors address mode, MinLOD/MaxLOD, and border colour. Run the new round-trip and W",
-      "red_flags": [
-        "Round-trip test only checks self-consistency with the crate's own sampler_d3d12 decoder, not the RDNA2 hardware S# layout.",
-        "Point mip is encoded as 1 and linear as 2, a hardware-facing mapping change that needs validation against the ISA spec.",
-        "The WARP test spawns a child process via env var and re-invokes the current exe, which is fragile; the diff is truncated mid-test."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3049,38 +3016,6 @@
       "red_flags": [
         "from_raw_parts trusts BreadcrumbCount from the GPU-written DRED node; a bad count could read out of bounds",
         "The history slice is built twice in the same closure (ops and history vec), duplicating the null check and read"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3718,
-      "title": "D3D12.X: bound CreateShaderResourceViewAtX textures to resident mips",
-      "url": "https://github.com/xcl-dev/xcl/pull/3718",
-      "author": "Lakanya",
-      "base": "main",
-      "head_sha": "1c7886ce2b52ab3a8e522f06e3ff96f601d52c65",
-      "updated_at": "2026-12-02T20:47:05Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that textures viewed via CreateShaderResourceViewAtX with MostDetailedMip>0 or ResourceMinLODClamp>0 show correct albedo, normal, and poster content across repeated runs, with no black surfaces. Also run the cappe",
-      "red_flags": [
-        "MADE cache lock is released and re-taken between the hit read and the update, so concurrent views of the same address can race on the cached",
-        "xg::Texture::new is rebuilt inside cap_of on every SRV hit where the mip changes, adding per-call cost on a hot path",
-        "Only one unit test covers the capped extent; no coverage for the MADE hit or reactivation sync path that the review changes introduced"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

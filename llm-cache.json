@@ -1302,20 +1302,6 @@
       "test_tier": 3,
       "testing_hint": "Compare sparse Map readback contents with and without XCL_MAP_SYNC=1 after draws, dispatches, indirect draws, and buffer copies/clears, and confirm no stale data is returned."
     },
-    "3248:5a3a97c94a484d2a5a4c16b6596715f86e3cdd61": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Round-trip test only checks self-consistency with the crate's own sampler_d3d12 decoder, not the RDNA2 hardware S# layout.",
-        "Point mip is encoded as 1 and linear as 2, a hardware-facing mapping change that needs validation against the ISA spec.",
-        "The WARP test spawns a child process via env var and re-invokes the current exe, which is fragile; the diff is truncated mid-test."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Confirm that CreateSampler writes non-zero S# words 0..2 and w[3][31:30] matching the D3D12 desc, and that explicit-LOD gather4 sampling honors address mode, MinLOD/MaxLOD, and border colour. Run the new round-trip and W"
-    },
     "3249:6e0a36afda5cdca079b97c01d7a625f31ff497d2": {
       "gpu_targets": [
         "nvidia",
@@ -2393,20 +2379,6 @@
       ],
       "test_tier": 3,
       "testing_hint": "Verify that concurrent first-frame two-pass ExecuteIndirect(DispatchMesh) submits on a cold cache no longer crash in SetPipelineState, and that the new cache race unit test passes."
-    },
-    "3718:1c7886ce2b52ab3a8e522f06e3ff96f601d52c65": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "MADE cache lock is released and re-taken between the hit read and the update, so concurrent views of the same address can race on the cached",
-        "xg::Texture::new is rebuilt inside cap_of on every SRV hit where the mip changes, adding per-call cost on a hot path",
-        "Only one unit test covers the capped extent; no coverage for the MADE hit or reactivation sync path that the review changes introduced"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify that textures viewed via CreateShaderResourceViewAtX with MostDetailedMip>0 or ResourceMinLODClamp>0 show correct albedo, normal, and poster content across repeated runs, with no black surfaces. Also run the cappe"
     },
     "3719:128eb1b5945f4a5e8535d370811afb60b91993d6": {
       "gpu_targets": [
