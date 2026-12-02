@@ -2285,6 +2285,20 @@
       "test_tier": 2,
       "testing_hint": "Run the new half-conversion, unsigned-conversion, and PKRTZ unit tests, then check formatted and partial-dword buffer stores at unaligned offsets and sizes 1 to 16 bytes, including dynamic-format stores, against the pre-"
     },
+    "3651:72a12a04f7d5c76375a715b865f640d9a8abdcf7": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "1- and 2-byte HLSL path reads one dword per element, so a 2-byte element straddling a dword boundary (s&3==3) appears to be read incorrectly",
+        "Diff is truncated mid-function in compile_shaders and the summary is cut off, so the full shader and dispatch logic cannot be reviewed.",
+        "Shader compilation and PSO creation run off-thread with a static SHADERS/DISPATCHES state; the fallback and ordering guarantees before CopyT"
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_GPU_DETILE=1, verify GPU-detiled output is byte-identical to CPU detiling for 1, 2, 4, 8, and 16-byte elements on pieces above the min-bytes threshold. Confirm the default-off path is unchanged."
+    },
     "3652:4b77d6a701e41eb56aaf9391a49755c6c21e4ffb": {
       "gpu_targets": [
         "nvidia",
