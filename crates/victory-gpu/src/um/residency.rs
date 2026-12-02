@@ -13,12 +13,8 @@ const PROBATION: u8 = 10;
 const WARM: u8 = 2;
 const RESERVE: u64 = 768 << 20;
 const LOW: u64 = 384 << 20;
-/// Yield cold pages before the texture governor (`host::vram_keep` at 80% of
-/// DXGI budget) starts evicting textures. `um.usage()` reports adapter VRAM
-/// (`total`, slightly above DXGI budget), so 78% of `total` sits right at
-/// 80% of budget and 75% brings it cleanly below the eviction line.
-const TEXTURE_HIGH_PCT: u64 = 78;
-const TEXTURE_TARGET_PCT: u64 = 75;
+/// Hysteresis below `VICTORY_PAGE_YIELD_PCT` when shedding cold pages early.
+const YIELD_HYSTERESIS_PCT: u64 = 3;
 const RUN: usize = 16;
 /// Default of [`wave`]: a pass every second tick (400 ms). Every fifth
 /// (one a second) left hot pages waiting up to a second for their move.
@@ -563,8 +559,15 @@ fn tick(ticks: u64, budget: &mut usize) {
     // descriptors, records, mirrors, ranges of 64 MiB and more that `heat`
     // leaves out) and the CPU never touched; they go up after the warm ones.
     let mut seen: Vec<Move> = Vec::new();
+    let mut yield_cold: Vec<Move> = Vec::new();
     let pressed = free < LOW || live > room;
-    let texture_pressed = cold_yield_pages(total, used, 0) != 0;
+    let yield_high = yield_pct();
+    let gtt = yield_high.and_then(|_| {
+        crate::host::host()
+            .and_then(|h| h.video_memory())
+            .map(|m| (m[2], m[3]))
+    });
+    let texture_pressed = cold_yield_pages(yield_high, total, used, 0, gtt) != 0;
     let pass = ticks.is_multiple_of(wave());
     let want_seen = pass && !pressed && !texture_pressed && moves() && seen_moves();
     let mut retires = RETIRES;
@@ -578,7 +581,7 @@ fn tick(ticks: u64, budget: &mut usize) {
             .load(Ordering::Relaxed)
             .saturating_sub(paged.opened);
         let settled = busy_age >= NEVER;
-        let cold_never = settled || (texture_pressed && busy_age >= u64::from(COLD));
+        let early_never = texture_pressed && !settled && busy_age >= u64::from(COLD);
         for index in 0..paged.pages() {
             let flags = paged.flags[index].load(Ordering::Relaxed);
             let age = paged.age[index].load(Ordering::Relaxed);
@@ -591,8 +594,10 @@ fn tick(ticks: u64, budget: &mut usize) {
                 // (In a write-combined pool only our reads say TOUCHED.)
                 if flags & TOUCHED != 0 || (!combined && touched_by_processor(paged, index)) {
                     reached.push(m);
-                } else if age >= COLD && age != u8::MAX || age == u8::MAX && cold_never {
+                } else if age >= COLD && age != u8::MAX || age == u8::MAX && settled {
                     cold.push(m);
+                } else if early_never && age == u8::MAX && !seen_by_card(paged, index) {
+                    yield_cold.push(m);
                 } else if pressed {
                     on_card.push(m);
                 }
@@ -701,24 +706,40 @@ fn tick(ticks: u64, budget: &mut usize) {
         let mut most = (space / K64 as u64) as usize;
         let lacking = up.len().min(remaining).saturating_sub(most);
         if lacking != 0 {
-            most += planned(
+            let down = planned(
                 std::mem::take(&mut cold),
                 lacking,
                 false,
                 DOWN_COLD,
                 &mut remaining,
-            ) as usize;
+            );
+            most += down as usize;
+            freed += down * K64 as u64;
         }
         COUNTS[HELD_BACK].store(up.len().saturating_sub(most) as u64, Ordering::Relaxed);
         let warm = planned(up, most, true, UP, &mut remaining) as usize;
-        if texture_pressed && !cold.is_empty() && remaining != 0 {
-            let want = cold_yield_pages(
-                total,
-                used.saturating_add(warm as u64 * K64 as u64),
-                freed,
-            );
-            if want != 0 {
-                planned(std::mem::take(&mut cold), want, false, DOWN_COLD, &mut remaining);
+        if texture_pressed && remaining != 0 {
+            cold.retain(|m| {
+                m.weight != u8::MAX || !by_id(m.id).is_some_and(|p| seen_by_card(p, m.index))
+            });
+            cold.append(&mut yield_cold);
+            if !cold.is_empty() {
+                let want = cold_yield_pages(
+                    yield_high,
+                    total,
+                    used.saturating_add(warm as u64 * K64 as u64),
+                    freed,
+                    gtt,
+                );
+                if want != 0 {
+                    planned(
+                        std::mem::take(&mut cold),
+                        want,
+                        false,
+                        DOWN_COLD,
+                        &mut remaining,
+                    );
+                }
             }
         }
         let left = most.saturating_sub(warm);
@@ -823,17 +844,50 @@ fn returned(paged: &Paged, index: usize, now_ms: u64, touched: bool) {
     }
 }
 
-fn cold_yield_pages(total: u64, used: u64, freed: u64) -> usize {
+/// Opt-in VRAM percentage above which cold pages yield early before the
+/// texture governor starts evicting (`VICTORY_PAGE_YIELD_PCT`, 50..=95; unset
+/// or 0 = off, the default).
+pub(super) fn yield_pct() -> Option<u64> {
+    static ON: OnceLock<Option<u64>> = OnceLock::new();
+    *ON.get_or_init(|| yield_pct_of(std::env::var_os("VICTORY_PAGE_YIELD_PCT").as_deref()))
+}
+
+fn yield_pct_of(asked: Option<&std::ffi::OsStr>) -> Option<u64> {
+    let pct = asked?.to_str()?.trim().parse::<u64>().ok()?;
+    (pct != 0).then(|| pct.clamp(50, 95))
+}
+
+fn cold_yield_pages(
+    high_pct: Option<u64>,
+    total: u64,
+    used: u64,
+    freed: u64,
+    gtt: Option<(u64, u64)>,
+) -> usize {
+    let Some(high_pct) = high_pct else {
+        return 0;
+    };
     if total == 0 {
         return 0;
     }
-    let high = total / 100 * TEXTURE_HIGH_PCT;
+    let high = total / 100 * high_pct;
     let effective = used.saturating_sub(freed);
     if effective < high {
         return 0;
     }
-    let target = total / 100 * TEXTURE_TARGET_PCT;
-    effective.saturating_sub(target).div_ceil(K64 as u64) as usize
+    let Some((gtt_budget, gtt_used)) = gtt.filter(|&(b, _)| b != 0) else {
+        return 0;
+    };
+    let gtt_keep = RESERVE.min(gtt_budget / 5);
+    let gtt_room = gtt_budget
+        .saturating_sub(gtt_keep)
+        .saturating_sub(gtt_used.saturating_add(freed));
+    if gtt_room == 0 {
+        return 0;
+    }
+    let target = total / 100 * high_pct.saturating_sub(YIELD_HYSTERESIS_PCT);
+    let want = effective.saturating_sub(target).div_ceil(K64 as u64) as usize;
+    want.min((gtt_room / K64 as u64) as usize)
 }
 
 #[cfg(test)]
@@ -865,17 +919,56 @@ mod tests {
     }
 
     #[test]
-    fn cold_pages_yield_before_the_texture_eviction_line() {
+    fn yield_pct_is_off_by_default_and_clamped_when_asked() {
+        use std::ffi::OsStr;
+        assert_eq!(yield_pct_of(None), None);
+        assert_eq!(yield_pct_of(Some(OsStr::new("0"))), None);
+        assert_eq!(yield_pct_of(Some(OsStr::new("off"))), None);
+        assert_eq!(yield_pct_of(Some(OsStr::new("78"))), Some(78));
+        assert_eq!(yield_pct_of(Some(OsStr::new("20"))), Some(50));
+        assert_eq!(yield_pct_of(Some(OsStr::new("99"))), Some(95));
+    }
+
+    #[test]
+    fn cold_pages_yield_only_when_opted_in_and_gtt_has_headroom() {
         let gib = 1u64 << 30;
         let total = 100 * gib;
-        // Under 78 % of adapter VRAM: nothing yields early.
-        assert_eq!(cold_yield_pages(total, 77 * gib, 0), 0);
-        // At 88 %: asks to shed down to 75 % (13 GiB in 64 KiB pages).
-        assert_eq!(cold_yield_pages(total, 88 * gib, 0), (13 * gib / K64 as u64) as usize);
+        let plenty_gtt = Some((32 * gib, 8 * gib));
+        // Off by default (None): never yields early.
+        assert_eq!(cold_yield_pages(None, total, 95 * gib, 0, plenty_gtt), 0);
+        // Under threshold: nothing yields early.
+        assert_eq!(
+            cold_yield_pages(Some(78), total, 77 * gib, 0, plenty_gtt),
+            0
+        );
+        // At 88 % with plenty of GTT room: sheds down to 75 % (13 GiB).
+        assert_eq!(
+            cold_yield_pages(Some(78), total, 88 * gib, 0, plenty_gtt),
+            (13 * gib / K64 as u64) as usize
+        );
         // Freed bytes already on the way down count toward the target.
-        assert_eq!(cold_yield_pages(total, 88 * gib, 11 * gib), 0);
-        assert_eq!(cold_yield_pages(0, 88 * gib, 0), 0);
+        assert_eq!(
+            cold_yield_pages(Some(78), total, 88 * gib, 11 * gib, plenty_gtt),
+            0
+        );
+        // GTT near its ceiling (e.g. 24 GB RAM / ~12 GiB GTT): skips yield.
+        assert_eq!(
+            cold_yield_pages(Some(78), total, 88 * gib, 0, Some((12 * gib, 11 * gib + (512 << 20)))),
+            0
+        );
+        // GTT with 2 GiB free minus 768 MiB reserve caps yield to 1.25 GiB.
+        assert_eq!(
+            cold_yield_pages(Some(78), total, 88 * gib, 0, Some((12 * gib, 10 * gib))),
+            (((2 * gib) - RESERVE) / K64 as u64) as usize
+        );
+        // Unknown GTT budget: skips yield instead of risking OOM.
+        assert_eq!(cold_yield_pages(Some(78), total, 88 * gib, 0, None), 0);
+        assert_eq!(cold_yield_pages(Some(78), 0, 88 * gib, 0, plenty_gtt), 0);
     }
+}
+
+fn seen_by_card(paged: &Paged, index: usize) -> bool {
+    paged.views_of(index).any(lazy::seen_by_card)
 }
 
 fn touched_by_processor(paged: &Paged, index: usize) -> bool {

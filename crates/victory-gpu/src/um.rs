@@ -840,6 +840,14 @@ impl Um {
                     "unified memory: VICTORY_PAGES=wc, pages move between the PC's memory and the card only in the pools the title maps write-combined; every other pool stays in the PC's memory"
                 );
             }
+            if moves {
+                if let Some(pct) = residency::yield_pct() {
+                    tracing::info!(
+                        pct,
+                        "unified memory: VICTORY_PAGE_YIELD_PCT={pct}, cold pages not seen by the card yield above {pct}% VRAM when GTT has headroom"
+                    );
+                }
+            }
             if !moves {
                 tracing::warn!(
                     "unified memory: the driver does not move single pages of title memory between the PC's memory and the card (an older RADV than setup.sh builds now): each pool stays where it starts"
