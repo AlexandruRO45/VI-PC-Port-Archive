@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T23:29:52Z",
+  "generated_at": "2026-12-02T23:33:15Z",
   "counts": {
-    "total_open_scanned": 890,
-    "gate_passing_candidates": 457,
-    "needing_tests": 185,
+    "total_open_scanned": 889,
+    "gate_passing_candidates": 456,
+    "needing_tests": 184,
     "ready_to_merge": 14,
-    "llm_cached": 185,
+    "llm_cached": 184,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1345,40 +1345,6 @@
         "Unit test substitutes Arc<Entry> for real COM objects, so it does not exercise the actual D3D12 PSO/root-signature lifetime path",
         "Race fix depends on callers never outliving cache entries; the Rewrite and DeferredWork raw-pointer lifetime assumptions are not changed or ",
         "Summary text is truncated mid-sentence, so the stated fix description is incomplete"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3692,
-      "title": "Recompiler: sort BVH box hits as the instruction does",
-      "url": "https://github.com/xcl-dev/xcl/pull/3692",
-      "author": "BBareth",
-      "base": "main",
-      "head_sha": "deb903fd3f3d87286a4d7e00fc523e70b40d4dd7",
-      "updated_at": "2026-12-02T20:07:21Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 1,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run box_sort_key_and_exchange_order and gpu_bvh_box_sort_key_and_exchange_order, then confirm the HLSL and DXIL box-sort paths return the same child order when the ray origin is inside several boxes.",
-      "red_flags": [
-        "Diff is truncated: the body of gpu_bvh_box_sort_key_and_exchange_order is cut off, so its assertions cannot be reviewed.",
-        "Sort key and exchange order come from a third-party GPL-3.0 project's hardware measurements, not independent verification on this repo's tes"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
