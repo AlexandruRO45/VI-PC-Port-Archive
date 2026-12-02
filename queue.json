@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T14:22:48Z",
+  "generated_at": "2026-12-02T14:24:49Z",
   "counts": {
     "total_open_scanned": 957,
-    "gate_passing_candidates": 519,
+    "gate_passing_candidates": 518,
     "needing_tests": 150,
-    "ready_to_merge": 82,
+    "ready_to_merge": 81,
     "llm_cached": 150,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -2114,7 +2114,7 @@
       "author": "luckyteagirl",
       "base": "main",
       "head_sha": "649d3856e7985f8afb5db9af64d40d1dec5e6d6d",
-      "updated_at": "2026-12-02T09:09:58Z",
+      "updated_at": "2026-12-02T14:21:15Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -5179,16 +5179,6 @@
       "checked_by": [
         "Foniass",
         "fromthemoonx"
-      ]
-    },
-    {
-      "number": 3146,
-      "title": "Frame clock: XCL_FRAME_PERIOD=1 holds an origin while the period's frames are unflipped",
-      "url": "https://github.com/xcl-dev/xcl/pull/3146",
-      "head_sha": "559bf786ffd0982a76a0975e9f163e94cf2430ba",
-      "checked_by": [
-        "Decodere",
-        "Foniass"
       ]
     },
     {
