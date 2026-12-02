@@ -578,11 +578,19 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--json", action="store_true", help="print the result as JSON")
     p.add_argument("--mutate", action="store_true",
                    help="undo each code hunk alone on green and run the tests again (caught or not)")
-    p.add_argument("--mutate-max", type=int, default=10, help="the most hunks --mutate tries (10)")
-    p.add_argument("--mutate-timeout", type=float, default=600, metavar="SECONDS",
+    p.add_argument("--mutate-max", type=int, help="the most hunks --mutate tries, 1 or more (10)")
+    p.add_argument("--mutate-timeout", type=float, metavar="SECONDS",
                    help="stop a command of a mutated run (cargo test, one Python test file) after this long: the hunk "
                         "is caught by timeout, or timed out building if cargo had not started a test (600)")
     a = p.parse_args(argv)
+    if not a.mutate and (a.mutate_max is not None or a.mutate_timeout is not None):
+        p.error("--mutate-max and --mutate-timeout go with --mutate")
+    if a.mutate_max is not None and a.mutate_max < 1:
+        p.error("--mutate-max must be 1 or more")
+    if a.mutate_timeout is not None and not a.mutate_timeout > 0:  # NaN too
+        p.error("--mutate-timeout must be more than 0 seconds")
+    a.mutate_max = 10 if a.mutate_max is None else a.mutate_max
+    a.mutate_timeout = 600.0 if a.mutate_timeout is None else a.mutate_timeout
     try:
         repo = Path(git(Path.cwd(), "rev-parse", "--show-toplevel"))
         common = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))

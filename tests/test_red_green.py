@@ -492,6 +492,17 @@ class Mutation(unittest.TestCase):
         self.assertEqual(r["added_not_mutated"], ["tools/helper.py"])
         self.assertIn("not mutated, added by the pull request: tools/helper.py", rg.report(r))
 
+    def test_mutate_options_are_checked(self):
+        for args, why in ((["--mutate", "--mutate-max", "0"], "--mutate-max"),
+                          (["--mutate", "--mutate-timeout", "0"], "--mutate-timeout"),
+                          (["--mutate", "--mutate-timeout", "nan"], "--mutate-timeout"),
+                          (["--mutate-max", "3"], "--mutate"), (["--mutate-timeout", "60"], "--mutate")):
+            err = io.StringIO()
+            with redirect_stderr(err), self.assertRaises(SystemExit) as stop:
+                rg.main(["pr", "--no-fetch", *args])
+            self.assertEqual(stop.exception.code, 2, args)
+            self.assertIn(why, err.getvalue().splitlines()[-1], args)
+
     def test_no_mutation_without_the_option(self):
         repo = Repo(self)
         repo.commit("base", {"tools/bar.py": "def two():\n    return 1\n"})
