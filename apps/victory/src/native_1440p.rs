@@ -38,11 +38,25 @@ const TEMPORAL_SCALE: u32 = 0x028f_1e7e;
 const UI_VIEWPORT_LOAD: u32 = 0x0580_48d4;
 const STOCK_UI_VIEWPORT_LOAD: &str = "977fec47bc1ce1900aa670cbd98438e24f179b3aa5fb248d5f553a1801e26fd1";
 
+/// The temporal scale of the 3440x1440 output when no upscaler draws the
+/// scene: 2408x1008, whole on both sides and inside the 2560x1440 scene the
+/// Series X profile is built for. Drawn at the full 3440x1440, the title's
+/// own allocator refused a block a few seconds after the start (`int3` at
+/// image RVA `0x2219650`, a 0x2b0800-byte block aligned 0x10000), every start
+/// with DLSS off; with DLSS (scene 1995x835 at Balanced) the same output ran.
+const ULTRAWIDE_SCENE_SCALE: f32 = 0.7;
+
 /// The scene drawn for an output `width` tall `HEIGHT`: the full output, or
-/// 1920x1080 with `render_1080p`, and its temporal scale of the output.
-fn scene_for(width: u32, render_1080p: bool) -> (u32, u32, f32) {
+/// 1920x1080 with `render_1080p`, and its temporal scale of the output. The
+/// ultrawide output without an upscaler (`upscaled` false) draws a smaller
+/// scene that the title's own temporal pass scales up
+/// (`ULTRAWIDE_SCENE_SCALE`); with one, the upscaler sets the scale over it.
+fn scene_for(width: u32, render_1080p: bool, upscaled: bool) -> (u32, u32, f32) {
     if render_1080p {
         (1920, 1080, 1920.0 / width as f32)
+    } else if width == ULTRAWIDE_WIDTH && !upscaled {
+        let s = ULTRAWIDE_SCENE_SCALE;
+        ((width as f32 * s).round() as u32, (HEIGHT as f32 * s).round() as u32, s)
     } else {
         (width, HEIGHT, 1.0)
     }
@@ -50,8 +64,9 @@ fn scene_for(width: u32, render_1080p: bool) -> (u32, u32, f32) {
 
 /// Patches `image` for a `width`x1440 output; the scene is drawn at the full
 /// output, or at 1920x1080 with `render_1080p`. `width` is `WIDTH` (2560) or
-/// `ULTRAWIDE_WIDTH` (3440). Returns the scene's size.
-pub(super) fn prepare(image: &mut PreparedImage, render_1080p: bool, width: u32) -> Result<(u32, u32)> {
+/// `ULTRAWIDE_WIDTH` (3440); `upscaled` says that `prepare_upscaler` follows
+/// (it takes the scale 1 this leaves for it). Returns the scene's size.
+pub(super) fn prepare(image: &mut PreparedImage, render_1080p: bool, width: u32, upscaled: bool) -> Result<(u32, u32)> {
     ensure!(
         image.original_hash.to_hex().as_str() == RETAIL_BUILD,
         "1440p output is only known for the retail build {RETAIL_BUILD}"
@@ -88,7 +103,7 @@ pub(super) fn prepare(image: &mut PreparedImage, render_1080p: bool, width: u32)
 
     let scale = field::<4>(image, TEMPORAL_SCALE)?;
     ensure!(*scale == (2.0f32 / 3.0).to_le_bytes(), "unexpected Series X temporal scene scale");
-    let (render_width, render_height, render_scale) = scene_for(width, render_1080p);
+    let (render_width, render_height, render_scale) = scene_for(width, render_1080p, upscaled);
     *scale = render_scale.to_le_bytes();
 
     // Settings lays out its preview panels with a viewport setter of its
@@ -186,34 +201,42 @@ mod tests {
             return;
         };
         let bytes = std::fs::read(path).unwrap();
-        for (width, render_1080p, scene) in [
-            (WIDTH, false, (2560, 1440)),
-            (WIDTH, true, (1920, 1080)),
-            (ULTRAWIDE_WIDTH, false, (3440, 1440)),
+        for (width, render_1080p, upscaled, scene) in [
+            (WIDTH, false, false, (2560, 1440)),
+            (WIDTH, true, false, (1920, 1080)),
+            (ULTRAWIDE_WIDTH, false, true, (3440, 1440)),
+            (ULTRAWIDE_WIDTH, false, false, (2408, 1008)),
         ] {
             let mut image = victory_loader::prepare(&bytes).unwrap();
-            assert_eq!(prepare(&mut image, render_1080p, width).unwrap(), scene);
+            assert_eq!(prepare(&mut image, render_1080p, width, upscaled).unwrap(), scene);
             let mode = *field::<16>(&mut image, SDR_MODE).unwrap();
             assert_eq!(mode[..4], width.to_le_bytes());
             assert_eq!(mode[4..8], HEIGHT.to_le_bytes());
             let scale = f32::from_le_bytes(*field::<4>(&mut image, TEMPORAL_SCALE).unwrap());
-            assert_eq!((width as f32 * scale) as u32, scene.0);
+            assert_eq!((width as f32 * scale).round() as u32, scene.0);
+            assert_eq!((HEIGHT as f32 * scale).round() as u32, scene.1);
             let load = *field::<8>(&mut image, UI_VIEWPORT_LOAD).unwrap();
             let disp = i32::from_le_bytes(load[4..].try_into().unwrap());
             assert_eq!(UI_VIEWPORT_LOAD.wrapping_add(8).wrapping_add_signed(disp), SDR_MODE);
             // Patched once, the image is no longer the stock one: refused.
-            assert!(prepare(&mut image, render_1080p, width).is_err());
+            assert!(prepare(&mut image, render_1080p, width, upscaled).is_err());
         }
     }
 
     /// The width-dependent scene/scale arithmetic, without the retail image:
-    /// the full output at scale 1, and 1920x1080 at 1920/width.
+    /// the full output at scale 1, and 1920x1080 at 1920/width; the
+    /// ultrawide output without an upscaler at `ULTRAWIDE_SCENE_SCALE`.
     #[test]
     fn scene_and_scale_follow_the_width() {
-        assert_eq!(scene_for(WIDTH, false), (2560, 1440, 1.0));
-        assert_eq!(scene_for(WIDTH, true), (1920, 1080, 0.75));
-        assert_eq!(scene_for(ULTRAWIDE_WIDTH, false), (3440, 1440, 1.0));
-        let (w, h, scale) = scene_for(ULTRAWIDE_WIDTH, true);
+        assert_eq!(scene_for(WIDTH, false, false), (2560, 1440, 1.0));
+        assert_eq!(scene_for(WIDTH, false, true), (2560, 1440, 1.0));
+        assert_eq!(scene_for(WIDTH, true, false), (1920, 1080, 0.75));
+        assert_eq!(scene_for(ULTRAWIDE_WIDTH, false, true), (3440, 1440, 1.0));
+        assert_eq!(scene_for(ULTRAWIDE_WIDTH, false, false), (2408, 1008, 0.7));
+        // Inside the 2560x1440 scene the Series X profile is built for.
+        let (w, h, _) = scene_for(ULTRAWIDE_WIDTH, false, false);
+        assert!(w <= WIDTH && h <= HEIGHT);
+        let (w, h, scale) = scene_for(ULTRAWIDE_WIDTH, true, false);
         assert_eq!((w, h), (1920, 1080));
         assert!((scale - 1920.0 / 3440.0).abs() < 1e-6, "scale {scale}");
     }
@@ -232,7 +255,7 @@ mod tests {
             for mode in [Mode::Dlaa, Mode::Quality, Mode::Balanced, Mode::Performance, Mode::UltraPerformance] {
                 let mut image = victory_loader::prepare(&bytes).unwrap();
                 if native {
-                    prepare(&mut image, false, WIDTH).unwrap();
+                    prepare(&mut image, false, WIDTH, true).unwrap();
                 }
                 prepare_upscaler(&mut image, mode).unwrap();
                 assert_eq!(*field::<8>(&mut image, RENDERER_SELECTION).unwrap(), [0xb8, 7, 0, 0, 0, 0x90, 0x90, 0x90]);
