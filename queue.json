@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-02T14:09:15Z",
+  "generated_at": "2026-12-02T14:11:29Z",
   "counts": {
     "total_open_scanned": 957,
     "gate_passing_candidates": 520,
-    "needing_tests": 149,
+    "needing_tests": 150,
     "ready_to_merge": 82,
-    "llm_cached": 149,
-    "llm_calls_this_run": 0
+    "llm_cached": 150,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2774,6 +2774,39 @@
         "runner.rs adds a sampler descriptor heap to the GPU test dispatch path; the summary does not explain why it is needed.",
         "set_test_arena installs a process-global UMA via OnceLock, so the test depends on subprocess isolation and env removal.",
         "The test swaps the device vtable through adopt/vt, which is fragile and may interact badly with the Debug Layer."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3681,
+      "title": "D3D12.X: bound two-pass indirect scratch and split PSO waits",
+      "url": "https://github.com/xcl-dev/xcl/pull/3681",
+      "author": "jeroenhaentjens",
+      "base": "main",
+      "head_sha": "77a7d2626d20b8a880874829a3aea7e26ca6dc03",
+      "updated_at": "2026-12-02T14:07:27Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:shaders"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run a cold two-pass mesh ExecuteIndirect recording that previously exhausted scratch, and confirm draw output and command order match the unsliced path. Check that XCL_GFX_PSO_WAIT_MS and its XCL_PSO_WAIT_MS fallback app",
+      "red_flags": [
+        "Changed files list no test files, yet the summary claims new tests for slice sizing, GPU argument rewriting, and wait policy",
+        "Cold MS indirect path now returns false when hint is none, which may silently disable deferral for that case and needs a fallback check",
+        "New `count` binding in execute_indirect_snapshot appears unused in the shown hunk, and the scratch size check replaces the old saturating pa"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
