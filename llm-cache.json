@@ -1825,20 +1825,6 @@
       "test_tier": 1,
       "testing_hint": "Verify memory-source and file-source DirectStorage requests up to and above 64 KiB return correct bytes, overlapping source/destination copies keep snapshot semantics, and a failed read leaves the destination unchanged."
     },
-    "3707:7b19e27d8a986c69c84200198d2c80318652c749": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Description is truncated mid-sentence in the Fix section, so the full rationale and any further behavior changes cannot be checked.",
-        "lanes.rs now asserts on the whole disassembly (wait_body = dis_div) instead of the helper body, which weakens the constant checks to match a",
-        "Rewritten core test counts cmpxchg, atomicrmw and barrier occurrences and infers the counter names by string matching, so it is brittle to c"
-      ],
-      "test_tier": 3,
-      "testing_hint": "Build a compute PSO that uses the split-wave64 rendezvous and safe group barrier, confirm the DXIL validates with one function (the entry) and no xcl.spin.wait or xcl.barrier.arrive, and run a 60-180 s smoke run under vk"
-    },
     "3718:d61485e5329417c85fe6c1296c17107642c23ad1": {
       "gpu_targets": [
         "nvidia",
