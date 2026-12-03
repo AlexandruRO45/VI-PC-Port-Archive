@@ -46,6 +46,9 @@ shell line before `run.sh` are cleared; put them after the mode instead:
 | `VICTORY_FULLSCREEN_RES=2560x1440` | Its size, if not the screen's |
 | `VICTORY_FRAME_INTERVAL_MS=33.333` | Frame interval in ms: 33.333 for a 30 fps cap, 16.667 for 60, 0 for no wait; unset follows the title |
 | `VICTORY_KBM_PC=1` | PC-style keyboard and mouse controls (see [Controls](#controls)) |
+| `VICTORY_DUALSENSE=1` | A DualSense on USB: the PS5 build's light bar, adaptive triggers and haptics (see [Controls](#controls)) |
+| `VICTORY_DUALSHOCK=1` | A DualShock 4 on USB or Bluetooth: light bar colours only (no adaptive triggers or haptics) |
+| `VICTORY_HAPTICS_GAIN_DB=8` | DualSense haptics gain in dB (default 8) |
 | `VICTORY_PILLARBOX=1` | With `VICTORY_FULLSCREEN=1`, black bars on a screen that is not 16:9 (ultrawide); uses a little more VRAM |
 | `VICTORY_BVH_BUILDER=0` | No ray tracing |
 | `VICTORY_BVH_HARDWARE=0` | Ray tracing without the card's own node test |
@@ -214,6 +217,20 @@ With `VICTORY_KBM_PC=1` (off by default), the keyboard and mouse use a PC-style 
 | `V` | View |
 
 `VICTORY_MOUSE_SENS` scales mouse look; `VICTORY_MOUSE_INVERT_Y=1` inverts Y.
+
+With `VICTORY_DUALSENSE=1` (off by default), a DualSense shows what the PS5
+build of the game sends it: the light bar's colours, the adaptive triggers'
+effects, and the haptics on its actuators. Rumble stays as it is and adds to
+the haptics, as on the PS5. The light bar and triggers are written to the
+controller's `/dev/hidrawN`, which must be writable by you (Steam's udev rules
+do that); the haptics play on channels 3 and 4 of its USB audio device. Wired
+(USB) only: the light bar and triggers over Bluetooth are untested, and the
+haptics need USB. `VICTORY_HAPTICS_GAIN_DB` sets the haptics' strength (8 by
+default); `VICTORY_HAPTICS_LOG=1` logs their levels.
+
+With `VICTORY_DUALSHOCK=1` (off by default), a DualShock 4 on USB or Bluetooth
+shows the PS5 build's light bar colours. It has no adaptive triggers or
+actuator haptics; those need a DualSense.
 
 ## Wine
 

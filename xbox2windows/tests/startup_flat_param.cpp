@@ -4,8 +4,9 @@
 // the colour. The entry constants (cbuffer entry : register(b0)) are visible to both stages, because
 // the translated vertex stage reads ud0, the rectangle-list switch; they are all 0 here (plain
 // triangles) unless the caller passes four words. The target is R32G32B32A32_FLOAT, so the readback is the raw words the pixel stage
-// exported. With srv_words, root parameter 1 is a root SRV at t0 over an upload buffer that holds those
-// words, for a pixel stage that loads scalars from a root address.
+// exported. With srv_words, a root SRV at t0 binds an upload buffer that holds those words, for a
+// pixel stage that loads scalars from a root address. With atomic_count, a pixel-visible UAV table
+// at u0 binds a zero-initialized raw counter DWORD and copies its final value back.
 #include "desktop_gpu.h"
 
 #include <cstdint>
@@ -35,20 +36,33 @@ std::vector<char> read_blob(const char* path)
 void check_startup_flat_param(ID3D12Device* device, const char* vertex_path, const char* pixel_path,
                               std::uint32_t* words, UINT width, UINT height,
                               D3D12_CULL_MODE cull, BOOL front_ccw, UINT vertices,
-                              const std::uint32_t* constants, const std::uint32_t* srv_words, UINT srv_count)
+                              const std::uint32_t* constants, const std::uint32_t* srv_words, UINT srv_count,
+                              std::uint32_t* atomic_count)
 {
     const auto vs = read_blob(vertex_path);
     const auto ps = read_blob(pixel_path);
 
-    D3D12_ROOT_PARAMETER params[2]{};
+    D3D12_ROOT_PARAMETER params[3]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants = {0, 0, entry_constants};
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-    params[1].Descriptor = {0, 0};
-    params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    UINT num_params = 1;
+    UINT srv_slot = 0, uav_slot = 0;
+    if (srv_count) {
+        srv_slot = num_params++;
+        params[srv_slot].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+        params[srv_slot].Descriptor = {0, 0};
+        params[srv_slot].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    }
+    const D3D12_DESCRIPTOR_RANGE counter_range{D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0};
+    if (atomic_count) {
+        uav_slot = num_params++;
+        params[uav_slot].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params[uav_slot].DescriptorTable = {1, &counter_range};
+        params[uav_slot].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    }
     D3D12_ROOT_SIGNATURE_DESC rs{};
-    rs.NumParameters = srv_count ? 2 : 1;
+    rs.NumParameters = num_params;
     rs.pParameters = params;
     ComPtr<ID3DBlob> signature, errors;
     if (FAILED(D3D12SerializeRootSignature(&rs, D3D_ROOT_SIGNATURE_VERSION_1, &signature, &errors)))
@@ -89,7 +103,9 @@ void check_startup_flat_param(ID3D12Device* device, const char* vertex_path, con
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
     UINT64 readback_size = 0;
     device->GetCopyableFootprints(&rd, 0, 1, 0, &footprint, nullptr, nullptr, &readback_size);
-    const auto readback = make_buffer(device, readback_size, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+    constexpr auto counter_size = sizeof(std::uint32_t);
+    const auto total_readback = readback_size + (atomic_count ? counter_size : 0);
+    const auto readback = make_buffer(device, total_readback, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
 
     D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE};
     ComPtr<ID3D12DescriptorHeap> rtvs;
@@ -114,7 +130,33 @@ void check_startup_flat_param(ID3D12Device* device, const char* vertex_path, con
     list->SetGraphicsRootSignature(root.Get());
     const std::uint32_t zeros[entry_constants] = {0, 0, 0, 0};
     list->SetGraphicsRoot32BitConstants(0, entry_constants, constants ? constants : zeros, 0);
-    if (srv) list->SetGraphicsRootShaderResourceView(1, srv->GetGPUVirtualAddress());
+    if (srv) list->SetGraphicsRootShaderResourceView(srv_slot, srv->GetGPUVirtualAddress());
+    ComPtr<ID3D12Resource> counter, upload;
+    ComPtr<ID3D12DescriptorHeap> counter_heap;
+    if (atomic_count) {
+        counter = make_buffer(device, counter_size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST,
+                              D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        upload = make_buffer(device, counter_size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+        void* mapped = nullptr;
+        const D3D12_RANGE none{0, 0};
+        check(upload->Map(0, &none, &mapped), "Map pixel counter upload");
+        std::memcpy(mapped, zeros, counter_size);
+        upload->Unmap(0, nullptr);
+        list->CopyBufferRegion(counter.Get(), 0, upload.Get(), 0, counter_size);
+        transition(list, counter.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        const D3D12_DESCRIPTOR_HEAP_DESC views{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1,
+                                             D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+        check(device->CreateDescriptorHeap(&views, IID_PPV_ARGS(&counter_heap)), "Create pixel counter UAV heap");
+        D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};
+        uav.Format = DXGI_FORMAT_R32_TYPELESS;
+        uav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+        uav.Buffer.NumElements = 1;
+        uav.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+        device->CreateUnorderedAccessView(counter.Get(), nullptr, &uav, counter_heap->GetCPUDescriptorHandleForHeapStart());
+        ID3D12DescriptorHeap* heaps[] = {counter_heap.Get()};
+        list->SetDescriptorHeaps(1, heaps);
+        list->SetGraphicsRootDescriptorTable(uav_slot, counter_heap->GetGPUDescriptorHandleForHeapStart());
+    }
     const D3D12_VIEWPORT viewport{0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
     const D3D12_RECT scissor{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
     list->RSSetViewports(1, &viewport);
@@ -127,10 +169,14 @@ void check_startup_flat_param(ID3D12Device* device, const char* vertex_path, con
     out.PlacedFootprint = footprint;
     D3D12_TEXTURE_COPY_LOCATION in{target.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
     list->CopyTextureRegion(&out, 0, 0, 0, &in, nullptr);
+    if (atomic_count) {
+        transition(list, counter.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        list->CopyBufferRegion(readback.Get(), readback_size, counter.Get(), 0, counter_size);
+    }
     commands.submit_and_wait(device);
 
     void* mapped = nullptr;
-    const D3D12_RANGE read{0, static_cast<SIZE_T>(readback_size)};
+    const D3D12_RANGE read{0, static_cast<SIZE_T>(total_readback)};
     const D3D12_RANGE none{0, 0};
     check(readback->Map(0, &read, &mapped), "Map flat parameter readback");
     const auto* first = static_cast<const std::uint8_t*>(mapped) + footprint.Offset;
@@ -138,6 +184,8 @@ void check_startup_flat_param(ID3D12Device* device, const char* vertex_path, con
         std::memcpy(words + size_t(y) * width * 4, first + size_t(y) * footprint.Footprint.RowPitch,
                     size_t(width) * 4 * sizeof(*words));
     }
+    if (atomic_count)
+        std::memcpy(atomic_count, static_cast<const std::uint8_t*>(mapped) + readback_size, counter_size);
     readback->Unmap(0, &none);
     std::printf("startup_flat_param words=%08x,%08x,%08x,%08x\n", words[0], words[1], words[2], words[3]);
 }

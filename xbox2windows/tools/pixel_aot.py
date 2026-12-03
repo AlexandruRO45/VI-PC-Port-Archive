@@ -747,14 +747,57 @@ OPERANDLESS_HINTS = ("s_icache_inv", "s_ttracedata", "s_wakeup")
 HALF_ROUNDING = {"0": "nearest even", "3": "toward zero"}
 # s_round_mode immediates that keep binary32 at nearest even (MODE[1:0] = 0), mapped to the MODE[3:2] value they write.
 ROUND_MODE_ACCEPTED = {"0x0": 0, "0xc": 3}
+# MODE[7:4] is the denormal field: [5:4] binary32 and [7:6] binary16/binary64 (LLVM SIDefines.h,
+# FP_DENORM_MODE_SP and FP_DENORM_MODE_DP; RDNA 2 ISA Table 4). 0 flushes inputs and outputs, 1 allows inputs and
+# flushes outputs, 2 flushes inputs and allows outputs, and 3 preserves both. s_denorm_mode writes all four bits from
+# SIMM16[3:0] (RDNA 2 ISA 12.5), and the s_setreg forms write the same field. The pixel lowerings assume preserve in
+# both fields; a write may set any of the 16 values, but an operation that reads a field set to anything other than 3
+# is refused. The entry state is only assumed, so s_getreg_b32 of the field is accepted after the program writes it.
+DENORM_MODE_PRESERVE = 0xf
+DENORM_MODE_FIELDS = {
+    ("HW_REG_MODE", "4", "4"): (0xf, 0, "denormal mode"),
+    ("HW_REG_MODE", "4", "2"): (0x3, 0, "binary32 denormal mode"),
+    ("HW_REG_MODE", "6", "2"): (0x3, 2, "binary16 or binary64 denormal mode"),
+}
+DENORM_MODE_NAMES = {0: "flush input and output", 1: "allow input and flush output",
+                     2: "flush input and allow output", 3: "preserve input and output"}
+
+
+def parse_denorm_immediate(token, line):
+    """The s_denorm_mode SIMM16 spelling: LLVM 15 prints 0..15 in decimal and higher values in hex."""
+    if not re.fullmatch(r"(?:0x[0-9a-f]+|\d+)", token):
+        raise ValueError(f"Malformed s_denorm_mode operand: {line}")
+    value = int(token, 16) if token.startswith("0x") else int(token, 10)
+    if value > 0xf:
+        raise ValueError(f"Unsupported s_denorm_mode immediate (SIMM16[3:0] only): {line}")
+    if token.startswith("0x") or (token.isdigit() and str(value) != token):
+        raise ValueError(f"s_denorm_mode immediate is not an LLVM 15 spelling: {line}")
+    return value
+
+
+def float_denorm_fields(line):
+    """The MODE denormal fields a float instruction reads, from its mnemonic.
+
+    The instruction names carry the operand and result types. A mixed-precision form such as
+    v_fma_mixlo_f16 also reads binary32 sources, so it requires both fields.
+    """
+    mnemonic = line.split()[0]
+    binary32 = "_f32" in mnemonic
+    binary16 = "_f16" in mnemonic
+    binary64 = "_f64" in mnemonic
+    if "fma_mix" in mnemonic:
+        binary32 = True
+    return binary32, binary16, binary64
+
+
 # Under round toward zero no rounding binary16 or binary64 form has a lowering. These two do not depend on the
 # mode: the widening is exact and the pack always truncates.
 HALF_ROUNDING_EXEMPT = ("v_cvt_f32_f16", "v_cvt_pkrtz_f16_f32")
-# MODE[7:6] (FP_DENORM_DP/16) value 3 keeps binary16 and binary64 inputs and results denormal. The state is not
-# tracked: the caller declares it for the shader entry with lower(half_denorm="preserve"), taking it from validated
-# guest state. None (the default) means unknown, and the plain binary16 arithmetic forms are then refused. Every
-# MODE write other than the rounding field is refused above, so a declared entry state cannot change in the program.
-# The lowering itself never reads MODE; the declaration only scopes the claim to preserved denormals.
+# MODE[7:6] (FP_DENORM_DP/16) value 3 keeps binary16 and binary64 inputs and results denormal. The caller declares
+# that entry state with lower(half_denorm="preserve"), taking it from validated guest state. None (the default) means
+# unknown, and the plain binary16 arithmetic forms are then refused. The declaration still gates binary16 lowerings;
+# the tracked denormal state below additionally refuses any float operation that would run under a non-preserving
+# field. The lowering never reads MODE; these declarations scope the claim to preserved denormals.
 HALF_DENORM_PRESERVE = "preserve"
 # FLAT_SCR_LO and FLAT_SCR_HI hold the scratch base address. Only scratch_* and flat_* memory instructions and
 # s_getreg_b32 can observe it. scratch_* and s_getreg_b32 of these registers are not lowered, and the lowered flat
@@ -1805,6 +1848,26 @@ uint2 r64a_fma(uint alo, uint ahi, uint blo, uint bhi, uint clo, uint chi) {
         "    return f16_minmax3_clamp(result);\n"
         "}"
     ),
+    # v_div_fixup_f16: the direct compute block on the low 16 bits of three sources.  S2 NaN takes priority
+    # over S1 NaN, 0/0 and Inf/Inf give 0xfe00, and the default path carries S0's magnitude under sign(S1)
+    # ^ sign(S2).  No operand needs to be finite, so this is the one binary16 form without that proof.
+    "f16_div_fixup_bits": (
+        "uint f16_div_fixup_bits(uint s0, uint s1, uint s2) {\n"
+        "    uint a0 = s0 & 0xffffu, a1 = s1 & 0xffffu, a2 = s2 & 0xffffu;\n"
+        "    uint mag0 = a0 & 0x7fffu, mag1 = a1 & 0x7fffu, mag2 = a2 & 0x7fffu;\n"
+        "    uint sign_out = (a1 ^ a2) & 0x8000u;\n"
+        "    bool s1_nan = mag1 > 0x7c00u, s2_nan = mag2 > 0x7c00u;\n"
+        "    bool s1_inf = mag1 == 0x7c00u, s2_inf = mag2 == 0x7c00u;\n"
+        "    bool s1_zero = mag1 == 0u, s2_zero = mag2 == 0u;\n"
+        "    uint result = sign_out | mag0;\n"
+        "    if (s1_inf || s2_zero) result = sign_out;\n"
+        "    if (s1_zero || s2_inf) result = sign_out | 0x7c00u;\n"
+        "    if ((s1_zero && s2_zero) || (s1_inf && s2_inf)) result = 0xfe00u;\n"
+        "    if (s1_nan) result = (a1 | 0x0200u) & 0xffffu;\n"
+        "    if (s2_nan) result = (a2 | 0x0200u) & 0xffffu;\n"
+        "    return result;\n"
+        "}"
+    ),
     "f16_min_bits": (
         "uint f16_min_bits(uint a, uint b) {\n"
         "    int sa = (a & 0x8000u) != 0u ? -int(a & 0x7fffu) : int(a & 0x7fffu);\n"
@@ -2777,6 +2840,118 @@ def f16_ldexp_result(bits, exponent):
     return sign | ((top + 15) << 10) | (count - 0x400)
 
 
+def f16_div_fixup_result(s0, s1, s2):
+    """Exact low 16 bits of v_div_fixup_f16 on three statically known operands.
+
+    Follows the direct compute block: the default result is S0's magnitude with sign(S1) ^ sign(S2); S2 NaN
+    outranks S1 NaN (each returns the NaN source with bit 9 set), 0/0 and Inf/Inf give 0xfe00, S1 zero or S2
+    infinity gives the signed zero, and S1 infinity or S2 zero gives the signed infinity.  Only the low 16 bits
+    of each source are read, and no operand needs to be finite.
+    """
+    a0, a1, a2 = s0 & 0xffff, s1 & 0xffff, s2 & 0xffff
+    mag0, mag1, mag2 = a0 & 0x7fff, a1 & 0x7fff, a2 & 0x7fff
+    sign_out = (a1 ^ a2) & 0x8000
+    s1_nan, s2_nan = mag1 > 0x7c00, mag2 > 0x7c00
+    s1_inf, s2_inf = mag1 == 0x7c00, mag2 == 0x7c00
+    s1_zero, s2_zero = mag1 == 0, mag2 == 0
+    result = sign_out | mag0
+    if s1_inf or s2_zero:
+        result = sign_out
+    if s1_zero or s2_inf:
+        result = sign_out | 0x7c00
+    if (s1_zero and s2_zero) or (s1_inf and s2_inf):
+        result = 0xfe00
+    if s1_nan:
+        result = a1 | 0x0200
+    if s2_nan:
+        result = a2 | 0x0200
+    return result & 0xffff
+
+
+def f16_half_value(bits):
+    """The exact value of a finite binary16 encoding as a Fraction (the existing helpers' private copy)."""
+    sign = -1 if bits & 0x8000 else 1
+    exponent, mantissa = (bits >> 10) & 0x1f, bits & 0x3ff
+    if exponent == 0x1f:
+        raise ValueError(f"binary16 operand is not finite: {bits:#06x}")
+    if exponent == 0:
+        return sign * Fraction(mantissa, 1 << 24)
+    return sign * Fraction(mantissa | 0x400) * Fraction(2) ** (exponent - 25)
+
+
+def f32_bits_of_value(exact, zero_negative=False):
+    """Exact binary32 bits of a Fraction, ties to even, or None when it rounds to infinity.
+
+    Integer arithmetic on the binary32 grid, so that a dot2c row is modelled without borrowing a host float
+    conversion: a binary16 subnormal product is a binary32 normal, and an accumulator may be a binary32
+    subnormal.  An exact zero keeps the requested sign.
+    """
+    sign = 0x80000000 if exact < 0 or (exact == 0 and zero_negative) else 0
+    magnitude = abs(exact)
+    if magnitude == 0:
+        return sign
+    if magnitude >= Fraction(2) ** 128 - Fraction(2) ** 103:  # halfway between the largest finite and infinity
+        return None
+    exponent = magnitude.numerator.bit_length() - magnitude.denominator.bit_length()
+    while magnitude < Fraction(2) ** exponent:
+        exponent -= 1
+    while magnitude >= Fraction(2) ** (exponent + 1):
+        exponent += 1
+    quantum = Fraction(2) ** (max(exponent, -126) - 23)
+    scaled = magnitude / quantum
+    count = scaled.numerator // scaled.denominator
+    remainder = scaled - count
+    if remainder > Fraction(1, 2) or (remainder == Fraction(1, 2) and count & 1):
+        count += 1
+    if count == 0:
+        return sign
+    if count >= 1 << 24:
+        count >>= 1
+        exponent += 1
+        if exponent > 127:
+            return None
+    if count < 1 << 23:
+        return sign | count
+    return sign | ((exponent + 127) << 23) | (count - (1 << 23))
+
+
+def f32_value_of_bits(bits):
+    """The exact value of a finite binary32 encoding as a Fraction (subnormals included)."""
+    sign = -1 if bits & 0x80000000 else 1
+    exponent, mantissa = (bits >> 23) & 0xff, bits & 0x7fffff
+    if exponent == 0xff:
+        raise ValueError(f"binary32 operand is not finite: {bits:#010x}")
+    if exponent == 0:
+        return sign * Fraction(mantissa, 1 << 149)
+    return sign * Fraction(mantissa | 0x800000, 1) * Fraction(2) ** (exponent - 150)
+
+
+def f16_dot2c_result(word0, word1, accumulator):
+    """Exact binary32 bits of v_dot2c_f32_f16 on two finite packed halves and a finite accumulator.
+
+    The direct compute model evaluates two exact binary16 products, rounds their sum once to binary32 and adds
+    the accumulator with a second binary32 rounding; signed zeros follow the binary32 add rules.  Returns None
+    only if the final add overflows, which the finite half range makes unreachable.
+    """
+    a0, b0 = word0 & 0xffff, word1 & 0xffff
+    a1, b1 = (word0 >> 16) & 0xffff, (word1 >> 16) & 0xffff
+    product0 = f16_half_value(a0) * f16_half_value(b0)
+    product1 = f16_half_value(a1) * f16_half_value(b1)
+    exact_sum = product0 + product1
+    if exact_sum == 0:
+        sum_negative = (product0 == 0 and product1 == 0 and bool((a0 ^ b0) & 0x8000)
+                        and bool((a1 ^ b1) & 0x8000))
+        sum_bits = 0x80000000 if sum_negative else 0
+    else:
+        sum_bits = f32_bits_of_value(exact_sum)
+        if sum_bits is None:
+            return None
+    exact = f32_value_of_bits(sum_bits) + f32_value_of_bits(accumulator)
+    if exact == 0:
+        return 0x80000000 if (sum_bits & 0x80000000) and (accumulator & 0x80000000) else 0
+    return f32_bits_of_value(exact)
+
+
 def f16_minmax_result(name, b0, b1):
     """Exact binary16 result bits of v_min_f16 or v_max_f16 on two finite operands.
 
@@ -3474,6 +3649,50 @@ def half16_arith_source(token, scalar, vector, pending, sample_dest, known_ssa_b
         raise ValueError(f"Unsupported binary16 operand {token}")
     if (bits >> 10) & 0x1f == 0x1f:
         raise ValueError(f"binary16 operand is not finite: {token}")
+    return word, bits
+
+
+def div_fixup_source(token, scalar, vector, pending, sample_dest, known_ssa_bits, known_half):
+    """Return (HLSL word expression, statically known low 16 bits) of a v_div_fixup_f16 source.
+
+    Same operand set as half16_arith_source, without the finite proof: the fixup's special cases are exactly
+    the zero, infinity and NaN inputs, so a statically known non-finite encoding is accepted here.  An
+    unproven runtime word, a modifier, a wider literal, a float token and a non-zero integer inline constant
+    are refused.
+    """
+    if token in INLINE_F16:
+        bits = INLINE_F16[token]
+        return f"{bits}u", bits
+    if token == "0":
+        return "0u", 0
+    if re.fullmatch(r"-?\d+", token):
+        raise ValueError(f"Unsupported binary16 integer inline constant {token}")
+    if token.startswith(("-", "|", "abs(", "neg(")):
+        raise ValueError(f"Unsupported binary16 source modifier {token}")
+    if re.fullmatch(r"0x[0-9a-f]+", token):
+        bits = int(token, 16)
+        if bits > 0xffff:
+            raise ValueError(f"16-bit literal out of range: {token}")
+        word = f"{bits}u"
+    elif m := re.fullmatch(r"([vs])(\d+)", token):
+        if not 0 <= int(m.group(2)) <= (255 if m.group(1) == "v" else 105):
+            raise ValueError(f"Register out of range: {token}")
+        if token in pending:
+            raise ValueError("Constant read before load completion")
+        if token in sample_dest:
+            raise ValueError("Sample used before vmcnt wait")
+        value = (vector if m.group(1) == "v" else scalar).get(token)
+        if isinstance(value, int) and m.group(1) == "s":
+            bits, word = value & 0xffff, f"{value & 0xffffffff}u"
+        elif m.group(1) == "v" and isinstance(value, str) and value in known_ssa_bits:
+            bits, word = known_ssa_bits[value] & 0xffff, f"asuint({value})"
+        elif half16_name(token, vector) in known_half:
+            name = half16_name(token, vector)
+            bits, word = known_half[name], f"asuint({name})"
+        else:
+            raise ValueError(f"binary16 operand lacks a proof: {token}")
+    else:
+        raise ValueError(f"Unsupported binary16 operand {token}")
     return word, bits
 
 
@@ -4378,6 +4597,73 @@ def dot_f32_accum(token, scalar, vector, pending, sample_dest):
     return f"asfloat({dot_word(token, scalar, vector, pending, sample_dest)})"
 
 
+def dot2c_word(token, scalar, vector, pending, sample_dest, known_ssa_bits):
+    """Return (uint word expression, known 32-bit word) of one v_dot2c_f32_f16 source.
+
+    Both halves are read, so both must be statically proven finite.  Accepted: a binary16 inline constant, the
+    integer inline constant 0, a 16- or 32-bit hex literal, a tracked SGPR integer, a VGPR copied from a proven
+    word, or an earlier f32 result whose bits known_ssa_bits records.  Modifiers, other integer inline constants,
+    unproven runtime words and non-finite halves are refused.
+    """
+    if token in INLINE_F16:
+        bits = INLINE_F16[token]
+        return f"{bits}u", bits
+    if token == "0":
+        return "0u", 0
+    if re.fullmatch(r"-?\d+", token):
+        raise ValueError(f"Unsupported binary16 integer inline constant {token}")
+    if token.startswith(("-", "|", "abs(", "neg(")):
+        raise ValueError(f"Unsupported binary16 source modifier {token}")
+    if re.fullmatch(r"0x[0-9a-f]+", token):
+        bits = int(token, 16)
+        if bits > 0xffffffff:
+            raise ValueError(f"32-bit literal out of range: {token}")
+        word = f"{bits}u"
+    elif m := re.fullmatch(r"([vs])(\d+)", token):
+        limit = 255 if m.group(1) == "v" else 105
+        if not 0 <= int(m.group(2)) <= limit:
+            raise ValueError(f"Register out of range: {token}")
+        if token in pending:
+            raise ValueError("Constant read before load completion")
+        if token in sample_dest:
+            raise ValueError("Sample used before vmcnt wait")
+        value = (vector if m.group(1) == "v" else scalar).get(token)
+        if isinstance(value, int) and m.group(1) == "s":
+            bits, word = value & 0xffffffff, f"{value & 0xffffffff}u"
+        elif m.group(1) == "v" and isinstance(value, str) and value in known_ssa_bits:
+            bits, word = known_ssa_bits[value] & 0xffffffff, f"asuint({value})"
+        else:
+            raise ValueError(f"binary16 operand lacks a finite proof: {token}")
+    else:
+        raise ValueError(f"Unsupported binary16 operand {token}")
+    if (bits & 0x7c00) == 0x7c00 or ((bits >> 16) & 0x7c00) == 0x7c00:
+        raise ValueError(f"binary16 operand is not finite: {token}")
+    return word, bits
+
+
+def dot2c_accumulator(token, scalar, vector, pending, sample_dest, known_ssa_bits):
+    """Return the statically known finite binary32 bits of the v_dot2c_f32_f16 accumulator, or raise."""
+    if m := re.fullmatch(r"([vs])(\d+)", token):
+        limit = 255 if m.group(1) == "v" else 105
+        if not 0 <= int(m.group(2)) <= limit:
+            raise ValueError(f"Register out of range: {token}")
+        if token in pending:
+            raise ValueError("Constant read before load completion")
+        if token in sample_dest:
+            raise ValueError("Sample used before vmcnt wait")
+        value = (vector if m.group(1) == "v" else scalar).get(token)
+        if isinstance(value, int) and m.group(1) == "s":
+            bits = value & 0xffffffff
+        elif m.group(1) == "v" and isinstance(value, str) and value in known_ssa_bits:
+            bits = known_ssa_bits[value] & 0xffffffff
+        else:
+            raise ValueError(f"v_dot2c_f32_f16 accumulator lacks a finite proof: {token}")
+        if (bits >> 23) & 0xff == 0xff:
+            raise ValueError(f"v_dot2c_f32_f16 accumulator is not finite: {token}")
+        return bits
+    raise ValueError(f"v_dot2c_f32_f16 accumulator lacks a finite proof: {token}")
+
+
 def parse_dot(rest, *, allow_opsel, allow_neg):
     parts_ = rest.split(", ")
     if len(parts_) != 3:
@@ -5236,7 +5522,9 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
     rules.
     half_denorm declares the binary16 denormal state at shader entry (MODE[7:6]). Only "preserve" is accepted; None
     means unknown, and the plain binary16 VOP2 arithmetic forms are then refused. The caller takes it from validated
-    guest state; the translator does not measure or track it.
+    guest state. s_denorm_mode and the s_setreg forms of MODE[7:4] are tracked afterwards; every four-bit value is
+    accepted as a write and can be read back with s_getreg_b32, but a binary32, binary16 or binary64 operation whose
+    relevant field is not 3 is refused.
     A read of a guest register that holds no tracked value raises UnboundOperand, a ValueError that names the
     register and the instruction, so a missing entry binding is not mistaken for an unsupported instruction.
     """
@@ -5353,6 +5641,9 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
     helpers = set()
     half_rounding = HALF_ROUNDING["0"]
     mode_rounding = None  # MODE[3:2] as this program last wrote it; None while only the assumed entry value exists
+    mode_denorm = DENORM_MODE_PRESERVE
+    denorm_sp_written = False  # MODE[5:4] was written by this program
+    denorm_dp_written = False  # MODE[7:6] was written by this program
     mask = "entry"
     wqm_width = None
     samples = 0
@@ -5682,7 +5973,24 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
                     continue
                 if re.fullmatch(r"-?[0-9]{1,10}", value) and -0x80000000 <= int(value) <= 0xffffffff:
                     continue
-            if (register, offset, size) != ("HW_REG_MODE", "2", "2"):
+            field = (register, offset, size)
+            if field in DENORM_MODE_FIELDS:
+                field_mask, shift, name = DENORM_MODE_FIELDS[field]
+                try:
+                    written = int(value, 0)
+                except ValueError:
+                    raise ValueError(f"Unsupported {name}: {line}") from None
+                if written != (DENORM_MODE_PRESERVE >> shift) & field_mask:
+                    raise ValueError(f"Unsupported {name}: {line}")
+                mode_denorm = (mode_denorm & ~(field_mask << shift)) | (written << shift)
+                if field_mask == 0xf:
+                    denorm_sp_written = denorm_dp_written = True
+                elif shift == 0:
+                    denorm_sp_written = True
+                else:
+                    denorm_dp_written = True
+                continue
+            if field != ("HW_REG_MODE", "2", "2"):
                 raise ValueError(f"Unsupported hardware register write: {line}")
             if value not in HALF_ROUNDING:
                 raise ValueError(f"Unsupported binary16 rounding mode: {line}")
@@ -5701,6 +6009,18 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
             mode_rounding = ROUND_MODE_ACCEPTED[m[1]]
             half_rounding = HALF_ROUNDING[str(mode_rounding)]
             continue
+        # s_denorm_mode (SOPP) writes all of MODE[7:4] from SIMM16[3:0] (RDNA 2 ISA 5.8 and 12.5; LLVM 15
+        # SIISelLowering.cpp:4396-4405 takes ImmVal & 0xf for the instruction). MODE[5:4] is the binary32 field and
+        # MODE[7:6] the binary16/binary64 field. Every four-bit value is tracked; the float-operation gate below
+        # refuses any operation that would read a field set to something other than preserve. The instruction
+        # spelling is the decimal 0..15 LLVM 15 prints; a hex or padded spelling and an immediate wider than the
+        # field have their own refusals.
+        if line == "s_denorm_mode" or line.startswith("s_denorm_mode "):
+            if not (m := match(r"s_denorm_mode (\S+)")):
+                raise ValueError(f"Malformed s_denorm_mode operand: {line}")
+            mode_denorm = parse_denorm_immediate(m[1], line)
+            denorm_sp_written = denorm_dp_written = True
+            continue
         # The register forms. The source SGPR is read, so it must be bound, resolved and defined on every path; the
         # shared check at the end of the loop is skipped by `continue`, hence the explicit test here. Neither form can
         # run in a masked region (they are not in REGION_SALU), so the tracked state is straight-line.
@@ -5710,7 +6030,8 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
             register, offset, size, source = m.groups()
             sgpr_name(source)
             whole_scratch = register in FLAT_SCRATCH and offset is None
-            if not whole_scratch and (register, offset, size) != ("HW_REG_MODE", "2", "2"):
+            field = (register, offset, size)
+            if not whole_scratch and field != ("HW_REG_MODE", "2", "2") and field not in DENORM_MODE_FIELDS:
                 raise ValueError(f"Unsupported hardware register write: {line}")
             if source in pending:
                 raise ValueError("Unresolved scalar memory dependency")
@@ -5718,6 +6039,20 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
             if source in scalar_conditional:
                 raise ValueError(f"Read of a register defined only on the masked path {i}: {line}")
             if not whole_scratch:
+                if field in DENORM_MODE_FIELDS:
+                    field_mask, shift, name = DENORM_MODE_FIELDS[field]
+                    if type(value) is not int:
+                        raise ValueError(f"Unsupported {name}, the SGPR is not a known integer: {line}")
+                    if value != (DENORM_MODE_PRESERVE >> shift) & field_mask:
+                        raise ValueError(f"Unsupported {name}: {line}")
+                    mode_denorm = (mode_denorm & ~(field_mask << shift)) | (value << shift)
+                    if field_mask == 0xf:
+                        denorm_sp_written = denorm_dp_written = True
+                    elif shift == 0:
+                        denorm_sp_written = True
+                    else:
+                        denorm_dp_written = True
+                    continue
                 if type(value) is not int:
                     raise ValueError(f"Unsupported binary16 rounding mode, the SGPR is not a known integer: {line}")
                 if str(value) not in HALF_ROUNDING:
@@ -5730,7 +6065,20 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
                 raise ValueError(f"Malformed s_getreg_b32 operands: {line}")
             dst, register, offset, size = m.groups()
             sgpr_name(dst)
-            if (register, offset, size) != ("HW_REG_MODE", "2", "2"):
+            field = (register, offset, size)
+            if field in DENORM_MODE_FIELDS:
+                field_mask, shift, name = DENORM_MODE_FIELDS[field]
+                written = (denorm_sp_written and denorm_dp_written) if field_mask == 0xf else (
+                    denorm_sp_written if shift == 0 else denorm_dp_written)
+                if not written:
+                    raise ValueError(f"MODE {name} is read before the program writes it: {line}")
+                if dst in pending:
+                    raise ValueError("Write overlaps an outstanding scalar load")
+                value = (mode_denorm >> shift) & field_mask
+                scalar[dst] = value
+                scalar_mask[dst] = value
+                continue
+            if field != ("HW_REG_MODE", "2", "2"):
                 raise ValueError(f"Unsupported hardware register read: {line}")
             if mode_rounding is None:
                 raise ValueError(f"MODE rounding is read before the program writes it: {line}")
@@ -5742,6 +6090,14 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
         if (half_rounding != HALF_ROUNDING["0"] and re.match(r"v_\w*_f(?:16|64)", line)
                 and not line.startswith(HALF_ROUNDING_EXEMPT)):
             raise ValueError(f"Unsupported binary16 or binary64 operation under round {half_rounding}: {line.split()[0]}")
+        binary32, binary16, binary64 = float_denorm_fields(line)
+        if binary32 and (mode_denorm & 0x3) != 0x3:
+            value = mode_denorm & 3
+            raise ValueError(f"Unsupported binary32 denormal mode {value} ({DENORM_MODE_NAMES[value]}): {line}")
+        if (binary16 or binary64) and ((mode_denorm >> 2) & 3) != 3:
+            value = (mode_denorm >> 2) & 3
+            kind = "binary16" if binary16 and not binary64 else "binary64" if binary64 and not binary16 else "binary16 or binary64"
+            raise ValueError(f"Unsupported {kind} denormal mode {value} ({DENORM_MODE_NAMES[value]}): {line}")
         # gfx10 SOPK wait forms: `s_waitcnt_<counter> <sgpr|null>, <simm16>`. Only null is modelled, since it
         # reads as 0 and the count is then the immediate; an SGPR value would add to or replace it.
         # vmcnt and lgkmcnt act exactly like the vmcnt(K) and lgkmcnt(K) tokens of s_waitcnt. vscnt is a no-op:
@@ -9508,8 +9864,6 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
                     packed = f"(mix{i}_p & 0x0000ffffu) | (pack16_rne(mix{i}) << 16)"
                 vector[dst] = f"alu{i}"
                 lines.append(f"    precise float alu{i} = asfloat({packed});")
-        elif re.fullmatch(r"v_fma_f16(?:_e64)? .+", line):
-            raise ValueError("Unverified v_fma_f16 binary16 FMA semantics")
         elif re.fullmatch(r"v_div_scale_f32(?:_e64)? .+", line):
             raise ValueError("Unverified v_div_scale_f32 prescaling and VCC semantics")
         elif m := match(r"v_div_fmas_f32(?:_e64)? (v\d+), (.+)"):
@@ -9530,6 +9884,42 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
             expr = f"{func}({values[0]}, {values[1]}, {values[2]}, {condition[1]})"
             vector[dst] = f"alu{i}"
             lines.append(f"    precise float alu{i} = {expr};")
+        elif m := match(r"v_dot2c_f32_f16 (v\d+), ([^,\s]+), ([^,\s]+)"):
+            # VOP2 packed binary16 dot product with an in-place binary32 accumulator (AMD RDNA 2 ISA, VOP2
+            # opcode 0x02; LLVM 15 V_DOT2C_F32_F16).  The direct compute model reads both halves, evaluates
+            # the two exact binary16 products, rounds their sum once to binary32, then adds the accumulator
+            # with a second binary32 rounding.  Both source words and the accumulator must be statically
+            # proven finite, so the translator records the exact result bits for a later f32 reader; the
+            # binary32 subnormal accumulator fixup of the direct compute path is emitted as well.  There is
+            # no VOP3, DPP or SDWA spelling on gfx1013 and no clamp or omod, so anything else falls through.
+            dst, src0, src1 = m.groups()
+            if mask != "entry":
+                raise ValueError("Invalid dot-product operation")
+            if half_denorm != HALF_DENORM_PRESERVE:
+                raise ValueError("binary16 denormal mode unknown at entry")
+            if not 0 <= int(dst[1:]) <= 255:
+                raise ValueError(f"Register out of range: {dst}")
+            if dst in sample_dest:
+                raise ValueError("Write overlaps an outstanding sample")
+            if not re.fullmatch(r"v\d+", src1):
+                raise ValueError("v_dot2c_f32_f16 src1 must be a VGPR")
+            word0, bits0 = dot2c_word(src0, scalar, vector, pending, sample_dest, known_ssa_bits)
+            word1, bits1 = dot2c_word(src1, scalar, vector, pending, sample_dest, known_ssa_bits)
+            accumulator = dot2c_accumulator(dst, scalar, vector, pending, sample_dest, known_ssa_bits)
+            result = f16_dot2c_result(bits0, bits1, accumulator)
+            if result is None:
+                raise ValueError("binary32 result overflows: v_dot2c_f32_f16")
+            lines.append(f"    uint dc{i}_0 = {word0};")
+            lines.append(f"    uint dc{i}_1 = {word1};")
+            lines.append(f"    precise float dx{i}_0 = widen16(dc{i}_0) * widen16(dc{i}_1);")
+            lines.append(f"    precise float dx{i}_1 = widen16(dc{i}_0 >> 16u) * widen16(dc{i}_1 >> 16u);")
+            lines.append(f"    precise float dx{i}_2 = dx{i}_0 + dx{i}_1;")
+            lines.append(f"    uint da{i} = {accumulator}u;")
+            lines.append(f"    bool dk{i} = ((asuint(dx{i}_2) & 0x7fffffffu) == 0u) && ((da{i} & 0x7fffffffu) != 0u)"
+                         f" && ((da{i} & 0x7fffffffu) < 0x00800000u);")
+            vector[dst] = f"alu{i}"
+            known_ssa_bits[f"alu{i}"] = result
+            lines.append(f"    precise float alu{i} = asfloat(dk{i} ? da{i} : asuint(dx{i}_2 + asfloat(da{i})));")
         elif m := match(r"(v_dot2_f32_f16|v_dot2_i32_i16|v_dot2_u32_u16|v_dot4_i32_i8|v_dot4_u32_u8|v_dot8_i32_i4|v_dot8_u32_u4) (v\d+), (.+)"):
             op, dst, rest = m.groups()
             if mask != "entry" or not 0 <= int(dst[1:]) <= 255:
@@ -9714,6 +10104,161 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
                 lines.append(f"    uint hf{i}_0 = ({word}) & 0xffffu;")
                 lines.append(f"    precise float hs{i} = widen16(hf{i}_0) * asfloat({(127 + exponent) << 23}u);")
                 lines.append(f"    precise float alu{i} = asfloat(narrow16(hs{i}));")
+            vector[dst] = ("half16", f"alu{i}")
+            known_half[f"alu{i}"] = result
+        elif m := match(r"v_(fmaak|fmamk)_f16(?:_e32)? (v\d+), ([^,\s]+), ([^,\s]+), ([^,\s]+)"):
+            # VOP2 binary16 multiply-add with a 32-bit immediate (LLVM 15 VOP2Instructions.td; gfx1013 has no
+            # _e64 variant).  v_fmaak_f16 is D = S0 * S1 + K and v_fmamk_f16 is D = S0 * K + S1, fused: the
+            # exact product and sum round once to binary16, which fma16_rne computes in integer arithmetic.
+            # Only the low 16 bits of K are read, and they must be finite.  The two register halves follow the
+            # static finite-proof contract of the VOP2 arithmetic; clamp, omod and source modifiers never match
+            # the anchored operands and fall through to the generic refusal.
+            name, dst, first, second, third = m.groups()
+            # v_fmamk_f16 prints S0, K, S1; v_fmaak_f16 prints S0, S1, K.
+            if name == "fmamk":
+                src0, literal, src1 = first, second, third
+            else:
+                src0, src1, literal = first, second, third
+            if mask != "entry":
+                raise ValueError("Invalid binary16 arithmetic operation")
+            if half_denorm != HALF_DENORM_PRESERVE:
+                raise ValueError("binary16 denormal mode unknown at entry")
+            if not 0 <= int(dst[1:]) <= 255:
+                raise ValueError(f"Register out of range: {dst}")
+            if dst in sample_dest:
+                raise ValueError("Write overlaps an outstanding sample")
+            if not re.fullmatch(r"0x[0-9a-f]{1,8}", literal):
+                raise ValueError(f"Unsupported binary16 literal {literal}")
+            half_literal = int(literal, 16) & 0xffff
+            if (half_literal >> 10) & 0x1f == 0x1f:
+                raise ValueError(f"binary16 operand is not finite: {literal}")
+            words, proven = zip(*(half16_arith_source(tok, scalar, vector, pending, sample_dest, known_ssa_bits,
+                                                      known_half) for tok in (src0, src1)))
+            result = f16_pk_fmac_lane_result(
+                proven[0], half_literal, proven[1]) if name == "fmamk" else f16_pk_fmac_lane_result(
+                proven[0], proven[1], half_literal)
+            if result is None:
+                raise ValueError(f"binary16 result overflows: v_{name}_f16")
+            for k, word in enumerate(words):
+                lines.append(f"    uint hf{i}_{k} = ({word}) & 0xffffu;")
+            operand = f"{half_literal}u"
+            lines.append(f"    uint hm{i} = fma16_rne(hf{i}_0, {operand}, hf{i}_1);" if name == "fmamk"
+                         else f"    uint hm{i} = fma16_rne(hf{i}_0, hf{i}_1, {operand});")
+            helpers.add("fma16_rne")
+            lines.append(f"    precise float alu{i} = asfloat(hm{i});")
+            vector[dst] = ("half16", f"alu{i}")
+            known_half[f"alu{i}"] = result
+        elif m := match(r"v_fma_f16(?:_e64)? (v\d+), ([^,\s]+), ([^,\s]+), ([^,\s]+)"):
+            # VOP3 binary16 fused multiply-add, D = S0 * S1 + S2, rounded once (AMD RDNA 2 ISA section 12.12,
+            # opcode 0x34b; LLVM 15 V_FMA_F16).  The direct compute path evaluates the exact product and sum
+            # with fma16_rne; the three sources follow the static finite-proof contract.  op_sel, clamp and omod
+            # are not modelled and never match the anchored operands.
+            dst, src0, src1, src2 = m.groups()
+            if mask != "entry":
+                raise ValueError("Invalid binary16 arithmetic operation")
+            if half_denorm != HALF_DENORM_PRESERVE:
+                raise ValueError("binary16 denormal mode unknown at entry")
+            if not 0 <= int(dst[1:]) <= 255:
+                raise ValueError(f"Register out of range: {dst}")
+            if dst in sample_dest:
+                raise ValueError("Write overlaps an outstanding sample")
+            words, proven = zip(*(half16_arith_source(tok, scalar, vector, pending, sample_dest, known_ssa_bits,
+                                                      known_half) for tok in (src0, src1, src2)))
+            result = f16_pk_fmac_lane_result(*proven)
+            if result is None:
+                raise ValueError("binary16 result overflows: v_fma_f16")
+            for k, word in enumerate(words):
+                lines.append(f"    uint hf{i}_{k} = ({word}) & 0xffffu;")
+            lines.append(f"    uint hm{i} = fma16_rne(hf{i}_0, hf{i}_1, hf{i}_2);")
+            helpers.add("fma16_rne")
+            lines.append(f"    precise float alu{i} = asfloat(hm{i});")
+            vector[dst] = ("half16", f"alu{i}")
+            known_half[f"alu{i}"] = result
+        elif m := match(r"v_fmac_f16_e64 (v\d+), ([^,\s]+), ([^,\s]+)"):
+            # VOP3 binary16 fused multiply-accumulate, D = S0 * S1 + D, rounded once (AMD RDNA 2 ISA section
+            # 12.12, opcode 0x36; LLVM 15 V_FMAC_F16).  The destination is read as the third proven finite
+            # operand before it is written, as in the direct compute path; clamp, omod and third-source
+            # modifiers never match the anchored operands.
+            dst, src0, src1 = m.groups()
+            if mask != "entry":
+                raise ValueError("Invalid binary16 arithmetic operation")
+            if half_denorm != HALF_DENORM_PRESERVE:
+                raise ValueError("binary16 denormal mode unknown at entry")
+            if not 0 <= int(dst[1:]) <= 255:
+                raise ValueError(f"Register out of range: {dst}")
+            if dst in sample_dest:
+                raise ValueError("Write overlaps an outstanding sample")
+            words, proven = zip(*(half16_arith_source(tok, scalar, vector, pending, sample_dest, known_ssa_bits,
+                                                      known_half) for tok in (src0, src1, dst)))
+            result = f16_pk_fmac_lane_result(*proven)
+            if result is None:
+                raise ValueError("binary16 result overflows: v_fmac_f16_e64")
+            for k, word in enumerate(words):
+                lines.append(f"    uint hf{i}_{k} = ({word}) & 0xffffu;")
+            lines.append(f"    uint hm{i} = fma16_rne(hf{i}_0, hf{i}_1, hf{i}_2);")
+            helpers.add("fma16_rne")
+            lines.append(f"    precise float alu{i} = asfloat(hm{i});")
+            vector[dst] = ("half16", f"alu{i}")
+            known_half[f"alu{i}"] = result
+        elif m := match(r"v_ldexp_f16_e64 (v\d+), ([^,\s]+), ([^,\s]+)"):
+            # VOP3 binary16 power-of-two scaling, D = S0 * 2^S1 with S1 a signed 16-bit integer (AMD RDNA 2 ISA
+            # section 12.12, opcode 0x3b; LLVM 15 V_LDEXP_F16).  It keeps the e32 exponent range and overflow
+            # rules: the exponent must be statically known and within -64..64, and the exact product must not
+            # overflow.  Unlike the e32 form, src1 may be an SGPR or an integer immediate.  The VOP3 scale
+            # operand is the same one int16_operand reads, bits 31:16 are never read.
+            dst, src0, src1 = m.groups()
+            if mask != "entry":
+                raise ValueError("Invalid binary16 arithmetic operation")
+            if half_denorm != HALF_DENORM_PRESERVE:
+                raise ValueError("binary16 denormal mode unknown at entry")
+            if not 0 <= int(dst[1:]) <= 255:
+                raise ValueError(f"Register out of range: {dst}")
+            if dst in sample_dest:
+                raise ValueError("Write overlaps an outstanding sample")
+            if rm := re.fullmatch(r"([vs])(\d+)", src1):
+                if not 0 <= int(rm.group(2)) <= (255 if rm.group(1) == "v" else 105):
+                    raise ValueError(f"Register out of range: {src1}")
+                if src1 not in (vector if rm.group(1) == "v" else scalar):
+                    raise ValueError(f"Untracked 16-bit source: {src1}")
+            word, proven = half16_arith_source(src0, scalar, vector, pending, sample_dest, known_ssa_bits, known_half)
+            int16_operand(src1, scalar, vector, pending, sample_dest, signed=True)
+            known = int16_known_value(src1, scalar, vector, known_ssa_bits)
+            if known is None:
+                raise ValueError(f"binary16 ldexp exponent lacks a proof: {src1}")
+            exponent = known - 0x10000 if known & 0x8000 else known
+            if abs(exponent) > LDEXP_F16_EXPONENT_LIMIT:
+                raise ValueError(f"binary16 ldexp exponent out of range: {exponent}")
+            result = f16_ldexp_result(proven, exponent)
+            if result is None:
+                raise ValueError("binary16 result overflows: v_ldexp_f16_e64")
+            lines.append(f"    uint hf{i}_0 = ({word}) & 0xffffu;")
+            lines.append(f"    precise float hs{i} = widen16(hf{i}_0) * asfloat({(127 + exponent) << 23}u);")
+            lines.append(f"    precise float alu{i} = asfloat(narrow16(hs{i}));")
+            vector[dst] = ("half16", f"alu{i}")
+            known_half[f"alu{i}"] = result
+        elif m := match(r"v_div_fixup_f16(?:_e64)? (v\d+), ([^,\s]+), ([^,\s]+), ([^,\s]+)"):
+            # VOP3 binary16 division fixup (AMD RDNA 2 ISA section 12.12, opcode 0x35f; LLVM 15
+            # V_DIV_FIXUP_F16): D = fixup(S0, S1, S2) copies S0's magnitude under sign(S1) ^ sign(S2) and
+            # replaces it for the zero, infinity and NaN cases the direct compute block lists.  The sources
+            # must be statically known but not finite, because the special cases are their point.  clamp and
+            # omod are not modelled and never match the anchored operands.
+            dst, src0, src1, src2 = m.groups()
+            if mask != "entry":
+                raise ValueError("Invalid binary16 arithmetic operation")
+            if half_denorm != HALF_DENORM_PRESERVE:
+                raise ValueError("binary16 denormal mode unknown at entry")
+            if not 0 <= int(dst[1:]) <= 255:
+                raise ValueError(f"Register out of range: {dst}")
+            if dst in sample_dest:
+                raise ValueError("Write overlaps an outstanding sample")
+            words, proven = zip(*(div_fixup_source(tok, scalar, vector, pending, sample_dest, known_ssa_bits,
+                                                   known_half)
+                                  for tok in (src0, src1, src2)))
+            result = f16_div_fixup_result(*proven)
+            for k, word in enumerate(words):
+                lines.append(f"    uint hf{i}_{k} = ({word}) & 0xffffu;")
+            helpers.add("f16_div_fixup_bits")
+            lines.append(f"    precise float alu{i} = asfloat(f16_div_fixup_bits(hf{i}_0, hf{i}_1, hf{i}_2));")
             vector[dst] = ("half16", f"alu{i}")
             known_half[f"alu{i}"] = result
         elif m := match(rf"v_({'|'.join(VOP1_F16_UNARY)})_f16(_e32|_e64)? (v\d+), ([^,\s]+)"):

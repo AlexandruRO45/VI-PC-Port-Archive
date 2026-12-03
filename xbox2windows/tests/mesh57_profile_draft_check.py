@@ -456,6 +456,41 @@ def check_earlier_normalization(folder):
     assert len(list(output.iterdir())) == 1
 
 
+
+def check_mesh_only_normalization(folder):
+    # Without a pixel stage, +0x30 and +0x38 are zero and the records are relative to +0x78: the helper
+    # writes layout 3 and clears +0x78, +0x160's allocation and +0x2c0 (slots +0x1d8 and +0x1c8 here).
+    extended = (("<I", 0x11C, 0x04010000), ("<I", 0x27C, 0x04010000), ("<Q", 0x1D8, 0x1E0))
+    t57 = "targets 0 dsv 55 writable 1 samples 1 0\n"
+    current, _ = capture(folder / "current", ps=b"", state_a=block_a(0x66), t57=t57,
+                         desc_fields=extended + (("<Q", 0x160, 3 << 32 | 0x44),))
+    # A raw mesh-only descriptor keeps +0x78 and the allocation addresses; this one reads as layout 3.
+    raw, _ = capture(folder / "raw", ps=b"", state_a=block_a(0x66), t57=t57,
+                     desc_fields=extended + (("<Q", 0x78, 0x310020000), ("<Q", 0x160, 0x330030000),
+                                             ("<Q", 0x2C0, 0x330030000)))
+    # Layout 3 is only written without a pixel stage, and layout 2 only with one.
+    pixel, _ = capture(folder / "pixel", t57="targets 1 28 dsv 45 writable 1 samples 1 0\n",
+                       desc_fields=extended + (("<Q", 0x160, 3 << 32 | 0x44),))
+    no_pixel, _ = capture(folder / "no-pixel", ps=b"", state_a=block_a(0x66), t57=t57,
+                          desc_fields=extended + (("<Q", 0x160, 2 << 32 | 0x44),))
+    # The base +0x78 relocates to zero; a kept value within 2 GiB is not the normalized shape.
+    kept_base, _ = capture(folder / "kept-base", ps=b"", state_a=block_a(0x66), t57=t57,
+                           desc_fields=extended + (("<Q", 0x78, 0x40), ("<Q", 0x160, 3 << 32 | 0x44)))
+    reviewed = folder / "reviewed.json"
+    reviewed.write_text(json.dumps(complete_review(mesh57_profile_draft.build_draft(current), version=1)),
+                        encoding="utf-8")
+    output = folder / "profiles"
+    output.mkdir()
+    result = run(TOOL, current, reviewed, output)
+    assert result.returncode == 0, result.stderr
+    assert [path.name for path in output.iterdir()] == [current.name[4:-4] + ".mesh57-state"]
+    for archive in (raw, pixel, no_pixel, kept_base):
+        refused(mesh57_profile_draft.build_draft, "variant is not looked up", archive)
+    result = run(TOOL, raw, reviewed, output)
+    assert result.returncode == 1 and "variant is not looked up" in result.stderr, result.stderr
+    assert len(list(output.iterdir())) == 1
+
+
 def main():
     compiler = Path(sys.argv[1]) if len(sys.argv) > 1 else None
     dxc = Path(sys.argv[2]) if len(sys.argv) > 2 else None
@@ -471,6 +506,7 @@ def main():
         check_depth_only(root / "depth")
         check_census(root / "census")
         check_earlier_normalization(root / "normalization")
+        check_mesh_only_normalization(root / "mesh-only")
     print("slot 57 profile draft, review, depth-only and refusal checks passed")
 
 

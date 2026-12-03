@@ -1647,7 +1647,7 @@ struct DirectCompute {
             // table. Declare that span only and index it nonuniformly.
             const auto &sym = s.at(base);
             if (kind != ComputeViewKind::texture_srv || (dim != 1 && dim != 5) || base + 8 > 106 ||
-                sym.type != Symbol::Type::indexed_descriptor || sym.value != *selected->table || sym.offset ||
+                sym.type != Symbol::Type::indexed_descriptor || sym.value != *selected->table || (sym.offset & 31) ||
                 selected->first > selected->last || selected->last > 0x07ffffffu)
                 refuse(i.pc, "unproven bound-table waterfall descriptor");
             State span = s;

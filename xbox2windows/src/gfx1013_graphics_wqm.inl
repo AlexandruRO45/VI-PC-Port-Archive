@@ -1,3 +1,122 @@
+// CMPX selects lanes to remove from a saved live mask. Once the mask is
+// narrowed, only invocation-local work may observe its surviving lanes.
+struct PixelLiveMaskKill {
+    unsigned save = UINT_MAX;
+    unsigned mask = UINT_MAX;
+    std::set<unsigned> compares, filters;
+    std::map<unsigned, unsigned> restores; // PC -> coverage pair, or the live pair itself.
+
+    static bool pair(unsigned reg) { return reg <= 104 && !(reg & 1); }
+    static bool clobbers(const Inst &i, unsigned reg) {
+        auto overlaps = [reg](unsigned dst, unsigned width) {
+            return width && dst < reg + 2 && reg < dst + width;
+        };
+        const auto carry = carry_destination(i);
+        return overlaps(i.dst, GraphicsMaskRegions::scalar_width(i)) ||
+               (carry && overlaps(*carry, 2)) ||
+               (reg == 126 && (i.name.find("saveexec") != Name::npos || i.name.substr(0, 7) == "v_cmpx_"));
+    }
+    static std::optional<unsigned> restored_coverage(const Inst &i, unsigned live) {
+        if (i.dst != 126) return {};
+        if (i.name == "s_mov_b64" && i.src[0] == live) return live;
+        if (i.name == "s_and_b64" && pair(i.src[0]) && pair(i.src[1])) {
+            if (i.src[0] == live) return i.src[1];
+            if (i.src[1] == live) return i.src[0];
+        }
+        return {};
+    }
+    static bool local_tail(const Inst &i, bool exact) {
+        if (GraphicsMaskRegions::local_alu(i) && !clobbers(i, 126)) return true;
+        if (i.enc == Encoding::Sopp)
+            return i.name == "s_waitcnt" || i.name == "s_nop" || i.name == "s_clause";
+        if (!exact) return false;
+        if (i.enc == Encoding::Smem) return i.dst + memory_count(i) <= 106;
+        if (i.enc == Encoding::Image) return i.op == 0 || i.op == 0x27; // Load or explicit LOD.
+        if (i.enc == Encoding::Mubuf)
+            return i.name.substr(0, 12) == "buffer_load_" || i.name == "buffer_atomic_add";
+        return i.enc == Encoding::Sopc ||
+               ((i.enc == Encoding::Sop1 || i.enc == Encoding::Sop2 || i.enc == Encoding::Sopk) &&
+                i.dst < 106 && i.name.find("exec") == Name::npos);
+    }
+    void find(Program &p) {
+        auto &code = p.code;
+        const auto first = std::find_if(code.begin(), code.end(), [](const Inst &i) { return i.branch(); });
+        if (first == code.end() || first - code.begin() < 3 || first->op != 4) return;
+        const auto tail = p.at.at(first->target());
+        const auto guard = static_cast<size_t>(first - code.begin());
+        if (tail <= guard + 2 || tail + 2 > code.size() || code[tail - 1].name != "s_endpgm" ||
+            code[tail - 1].next != code[tail].pc ||
+            code.back().name != "s_endpgm") return;
+
+        const unsigned live = code[guard - 1].dst;
+        if (!pair(live)) return;
+        const size_t null = code.size() - 2;
+        if ((tail != null && (tail + 1 != null || !restored_coverage(code[tail], live))) ||
+            code[null].enc != Encoding::Export || (code[null].a & 0x1fff) != 0x1890) return;
+
+        size_t saved = guard - 2;
+        while (saved > 0) {
+            const auto &i = code[--saved];
+            if (clobbers(i, live) || clobbers(i, 126)) break;
+        }
+        const auto &entry = code[saved];
+        if (entry.name != "s_mov_b64" || entry.dst != live || entry.src[0] != 126 ||
+            std::any_of(code.begin(), code.begin() + guard - 2, [](const Inst &i) {
+                return i.enc == Encoding::Export || i.name == "s_endpgm";
+            })) return;
+
+        std::vector<size_t> guards;
+        PixelLiveMaskKill proof;
+        for (size_t n = saved + 1; n < tail - 1;) {
+            const auto &cmp = code[n];
+            if (n + 4 < tail && code[n + 2].branch()) {
+                const auto &filter = code[n + 1], &skip = code[n + 2], &restore = code[n + 3];
+                const auto coverage = restored_coverage(restore, live);
+                if (cmp.enc != Encoding::Vopc || cmp.dst != 126 || cmp.name.substr(0, 7) != "v_cmpx_" ||
+                    cmp.name.substr(cmp.name.size() - 4) != "_f32" || cmp.name.find("class") != Name::npos ||
+                    cmp.dpp_control || cmp.subword || cmp.clamp || cmp.scale ||
+                    filter.name != "s_andn2_b64" || filter.dst != live ||
+                    filter.src[0] != live || filter.src[1] != 126 ||
+                    skip.op != 4 || skip.target() != code[tail].pc || !coverage) return;
+                if (*coverage != live) {
+                    // The reaching pair has to be a save. Emission checks its exact-entry tag.
+                    auto reaching = std::find_if(std::make_reverse_iterator(code.begin() + n),
+                        code.rend(), [&](const Inst &i) { return clobbers(i, *coverage); });
+                    if (reaching == code.rend() || reaching->name != "s_mov_b64" ||
+                        reaching->dst != *coverage || reaching->src[0] != 126 ||
+                        reaching->pc >= code[guard - 2].pc) return;
+                }
+                proof.compares.insert(cmp.pc);
+                proof.filters.insert(filter.pc);
+                proof.restores.emplace(restore.pc, *coverage);
+                guards.push_back(n + 2);
+                n += 4;
+                continue;
+            }
+            if (cmp.branch() || clobbers(cmp, live) || clobbers(cmp, 126)) return;
+            if (!guards.empty()) {
+                if (cmp.enc == Encoding::Export) {
+                    // Exports form the final group, with DONE only on the last.
+                    if (((cmp.a >> 4) & 63) > 8 ||
+                        (n != tail - 2 && ((cmp.a & 0x800) || code[n + 1].enc != Encoding::Export))) return;
+                } else if (!local_tail(cmp, true)) {
+                    refuse(cmp.pc, "unsupported live-mask kill suffix");
+                }
+            }
+            ++n;
+        }
+        const auto &output = code[tail - 2];
+        if (guards.empty() || output.enc != Encoding::Export || ((output.a >> 4) & 63) > 8 ||
+            !(output.a & 0x800)) return;
+        proof.save = entry.pc;
+        proof.mask = live;
+        *this = std::move(proof);
+        for (auto n : guards) GraphicsMaskRegions::skip_proven(code[n]);
+        for (size_t n = tail; n < code.size(); ++n) p.at.erase(code[n].pc);
+        code.resize(tail);
+    }
+};
+
 // A numeric SGPR mask contains every guest lane, independently of the
 // desktop wave size. A raster coverage mask instead has one known bit per
 // invocation. Keep these two representations distinct.
@@ -20,7 +139,7 @@ struct PixelWqm {
 
     static bool local(const Inst &i) {
         return GraphicsMaskRegions::local_alu(i) || i.name == "s_waitcnt" || i.name == "s_nop" ||
-               (i.dpp_control && !i.mirror_mask() && i.dst >= 256);
+               (i.dpp_control && !i.mirror_mask() && i.dst >= gfx1013::operand::vgpr_base);
     }
     static bool is_wqm(const Inst &i, bool narrow) { return i.name == (narrow ? "s_wqm_b32" : "s_wqm_b64"); }
     // A CMPX rejects covered lanes, then the shader continues with full
@@ -33,35 +152,38 @@ struct PixelWqm {
         const auto &empty = ops[end], &restore = ops[end + 1], &output = ops[end + 2];
         const unsigned coverage = restore.src[0];
         auto exact = [&](const Inst &op) {
-            return op.name == "s_and_b64" && op.dst == 126 && op.src[0] == 126 && op.src[1] == coverage;
+            return op.name == "s_and_b64" && op.dst == gfx1013::reg::exec_lo && op.src[0] == gfx1013::reg::exec_lo &&
+                   op.src[1] == coverage;
         };
         if (coverage > 104 || (coverage & 1) || !exact(empty) ||
-            restore.name != "s_mov_b64" || restore.dst != 126 ||
+            restore.name != "s_mov_b64" || restore.dst != gfx1013::reg::exec_lo ||
             output.enc != Encoding::Export || (output.a & 0x1fff) != 0x1890 ||
             ops[end - 1].name != "s_endpgm" || ops.back().name != "s_endpgm") return;
         for (size_t n = 1; n + 5 < end; ++n) {
             const auto &cmp = ops[n], &filter = ops[n + 1], &expand_op = ops[n + 3], &apply = ops[n + 4];
             auto &skip = ops[n + 2];
             const unsigned quad = apply.src[0];
-            if (cmp.enc != Encoding::Vopc || cmp.dst != 126 || cmp.name.substr(0,7) != "v_cmpx_" || cmp.dpp_control ||
+            if (cmp.enc != Encoding::Vopc || cmp.dst != gfx1013::reg::exec_lo || cmp.name.substr(0,7) != "v_cmpx_" ||
+                cmp.dpp_control ||
                 filter.name != "s_andn2_b64" || filter.dst != coverage || filter.src[0] != coverage ||
-                filter.src[1] != 126 || !skip.branch() || skip.op != 4 || skip.target() != empty.pc ||
+                filter.src[1] != gfx1013::reg::exec_lo || !skip.branch() || skip.op != 4 || skip.target() != empty.pc ||
                 !is_wqm(expand_op,false) || expand_op.src[0] != coverage || expand_op.dst > 104 ||
                 (expand_op.dst & 1) || expand_op.dst == coverage ||
-                apply.name != "s_and_b64" || apply.dst != 126 || apply.src[1] != expand_op.dst ||
+                apply.name != "s_and_b64" || apply.dst != gfx1013::reg::exec_lo || apply.src[1] != expand_op.dst ||
                 quad > 104 || (quad & 1) || quad == coverage || quad == expand_op.dst) continue;
             size_t saved = n;
             while (saved) {
                 const auto &op = ops[--saved];
                 const unsigned width = GraphicsMaskRegions::scalar_width(op);
                 if (op.branch() || (width && ((op.dst <= quad + 1 && quad < op.dst + width) ||
-                                              (op.dst <= 127 && 126 < op.dst + width))) ||
+                                              (op.dst <= gfx1013::reg::exec_hi &&
+                                               gfx1013::reg::exec_lo < op.dst + width))) ||
                     carry_destination(op) ||
                     std::any_of(op.src.begin(),op.src.end(),[&](unsigned r) { return r == quad || r == quad + 1; }))
                     break;
             }
             const auto &save = ops[saved];
-            if (save.name != "s_mov_b64" || save.dst != quad || save.src[0] != 126) continue;
+            if (save.name != "s_mov_b64" || save.dst != quad || save.src[0] != gfx1013::reg::exec_lo) continue;
             const auto first_export = std::find_if(ops.begin()+n+5,ops.begin()+end,
                 [](const auto &op) { return op.enc == Encoding::Export; });
             const auto final = std::find_if(ops.begin()+n+5,first_export,exact);
@@ -108,16 +230,17 @@ struct PixelWqm {
         for (size_t n = 0; n + 2 < p.code.size(); ++n) {
             const auto &wqm = p.code[n];
             auto &skip = p.code[n + 1];
-            if (!is_wqm(wqm, narrow) || wqm.dst != 126 || wqm.src[0] >= 106 || !skip.branch() ||
+            if (!is_wqm(wqm, narrow) || wqm.dst != gfx1013::reg::exec_lo || wqm.src[0] >= gfx1013::reg::vcc_lo ||
+                !skip.branch() ||
                 (skip.op != 8 && skip.op != 9) || skip.target() <= skip.pc)
                 continue;
             size_t end = n + 2;
             std::vector<unsigned> reads;
             for (; end < p.code.size(); ++end) {
                 const auto &i = p.code[end];
-                if (i.name == mov && i.dst == 126)
+                if (i.name == mov && i.dst == gfx1013::reg::exec_lo)
                     break;
-                if (i.name == mov && i.src[0] == 126 && i.dst < 106) {
+                if (i.name == mov && i.src[0] == gfx1013::reg::exec_lo && i.dst < gfx1013::reg::vcc_lo) {
                     reads.push_back(i.pc);
                     continue;
                 }
@@ -127,14 +250,17 @@ struct PixelWqm {
                     continue;
                 if ((i.enc != Encoding::Sop1 && i.enc != Encoding::Sop2 && i.enc != Encoding::Sopc &&
                      i.enc != Encoding::Sopk) ||
-                    i.dst >= 106 || i.name.find("exec") != Name::npos ||
-                    std::any_of(i.src.begin(), i.src.end(), [](unsigned r) { return r == 126 || r == 127; }))
+                    i.dst >= gfx1013::reg::vcc_lo || i.name.find("exec") != Name::npos ||
+                    std::any_of(i.src.begin(), i.src.end(), [](unsigned r) {
+                        return r == gfx1013::reg::exec_lo || r == gfx1013::reg::exec_hi;
+                    }))
                     break;
             }
             if (end == p.code.size())
                 continue;
             const auto &restore = p.code[end];
-            if (restore.name != mov || restore.dst != 126 || restore.src[0] >= 106 || skip.target() > restore.pc)
+            if (restore.name != mov || restore.dst != gfx1013::reg::exec_lo || restore.src[0] >= gfx1013::reg::vcc_lo ||
+                skip.target() > restore.pc)
                 continue;
             bool closed = true;
             for (auto it = incoming.upper_bound(wqm.pc); it != incoming.end() && it->first <= restore.pc; ++it)
@@ -170,7 +296,8 @@ struct PixelWqm {
             if (k < 2 || code[k].op != 8 || code[k].target() != code[null].pc)
                 return;
             const auto &wqm = code[k - 1];
-            if (!is_wqm(wqm, narrow) || wqm.dst != 126 || wqm.src[0] > (narrow ? 105u : 104u) ||
+            if (!is_wqm(wqm, narrow) || wqm.dst != gfx1013::reg::exec_lo ||
+                wqm.src[0] > (narrow ? gfx1013::reg::last_general_sgpr : 104u) ||
                 (!narrow && (wqm.src[0] & 1)) || (mask != UINT_MAX && mask != wqm.src[0]))
                 return;
             mask = wqm.src[0];
@@ -181,13 +308,13 @@ struct PixelWqm {
                 return;
             const auto &keep = code[f - 1];
             if (keep.name != (narrow ? "s_andn2_b32" : "s_andn2_b64") || keep.dst != mask || keep.src[0] != mask ||
-                keep.src[1] != 106)
+                keep.src[1] != gfx1013::reg::vcc_lo)
                 return;
             if (!guards.empty()) {
                 // Only intact quads reach another filter. Comparing again
                 // can remove more covered lanes, never revive a dead quad.
                 for (size_t j = guards.back() + 1; j < f - 1; ++j)
-                    if (!local(code[j]) && !(code[j].enc == Encoding::Vopc && code[j].dst == 106 &&
+                    if (!local(code[j]) && !(code[j].enc == Encoding::Vopc && code[j].dst == gfx1013::reg::vcc_lo &&
                                              code[j].name.substr(0, 6) == "v_cmp_"))
                         return;
             }
@@ -199,7 +326,8 @@ struct PixelWqm {
         size_t r = guards.back() + 1;
         while (r < null - 1 && local(code[r]))
             ++r;
-        if (r >= null - 1 || code[r].name != (narrow ? "s_mov_b32" : "s_mov_b64") || code[r].dst != 126 ||
+        if (r >= null - 1 || code[r].name != (narrow ? "s_mov_b32" : "s_mov_b64") ||
+            code[r].dst != gfx1013::reg::exec_lo ||
             code[r].src[0] != mask)
             return;
         for (size_t j = r + 1; j < null - 1; ++j) {
@@ -226,8 +354,10 @@ struct PixelWqm {
         if (i.enc != Encoding::Sop1 && i.enc != Encoding::Sop2 && i.enc != Encoding::Sopc &&
             i.enc != Encoding::Sopk)
             return false;
-        return (i.enc == Encoding::Sopc || i.dst < 106) && i.name.find("exec") == Name::npos &&
-               std::none_of(i.src.begin(), i.src.end(), [](unsigned r) { return r >= 106 && r <= 127; });
+        return (i.enc == Encoding::Sopc || i.dst < gfx1013::reg::vcc_lo) && i.name.find("exec") == Name::npos &&
+               std::none_of(i.src.begin(), i.src.end(), [](unsigned r) {
+                   return r >= gfx1013::reg::vcc_lo && r <= gfx1013::reg::exec_hi;
+               });
     }
     // Cross-quad EXECZ under WQM (#2907):
     //   s_mov sE, exec; s_wqm exec, exec
@@ -243,22 +373,24 @@ struct PixelWqm {
     void raster_vote(Program &p, bool narrow) {
         auto &code = p.code;
         const auto mov = narrow ? "s_mov_b32" : "s_mov_b64", andn2 = narrow ? "s_andn2_b32" : "s_andn2_b64";
-        const unsigned last_reg = narrow ? 105u : 104u;
+        const unsigned last_reg = narrow ? gfx1013::reg::last_general_sgpr : 104u;
         auto aligned = [&](unsigned r) { return r <= last_reg && (narrow || !(r & 1)); };
         auto overlaps = [&](const Inst &i, unsigned r) {
             const unsigned width = i.name.find("_b64") != Name::npos ? 2 : 1;
             return i.enc != Encoding::Sopc && i.dst < r + (narrow ? 1u : 2u) && r < i.dst + width;
         };
         auto compare = [](const Inst &i) {
-            return i.enc == Encoding::Vopc && i.dst == 106 && i.name.substr(0, 6) == "v_cmp_" &&
+            return i.enc == Encoding::Vopc && i.dst == gfx1013::reg::vcc_lo && i.name.substr(0, 6) == "v_cmp_" &&
                    i.name.find("class") == Name::npos;
         };
-        if (!filters.empty() || code.size() < 10 || code[0].name != mov || code[0].src[0] != 126 ||
-            !aligned(code[0].dst) || !is_wqm(code[1], narrow) || code[1].dst != 126 || code[1].src[0] != 126)
+        if (!filters.empty() || code.size() < 10 || code[0].name != mov || code[0].src[0] != gfx1013::reg::exec_lo ||
+            !aligned(code[0].dst) || !is_wqm(code[1], narrow) || code[1].dst != gfx1013::reg::exec_lo ||
+            code[1].src[0] != gfx1013::reg::exec_lo)
             return;
         const unsigned entry = code[0].dst;
         size_t n = 2;
-        while (n + 1 < code.size() && !code[n].branch() && !(is_wqm(code[n], narrow) && code[n].dst == 126))
+        while (n + 1 < code.size() && !code[n].branch() &&
+               !(is_wqm(code[n], narrow) && code[n].dst == gfx1013::reg::exec_lo))
             ++n;
         if (n + 1 >= code.size() || code[n].branch() || !code[n + 1].branch() || code[n + 1].op != 8 ||
             code[n + 1].target() <= code[n + 1].pc)
@@ -278,13 +410,15 @@ struct PixelWqm {
                 vcc_from_compare = true;
                 continue;
             }
-            if (i.name == andn2 && i.src[1] == 106) {
+            if (i.name == andn2 && i.src[1] == gfx1013::reg::vcc_lo) {
                 if (!vcc_from_compare)
                     return;
                 if (i.dst == entry && i.src[0] == entry && mask_writes.empty())
                     filter_pcs.push_back(i.pc);
-                else if (i.dst == mask && mask_writes.empty() && (i.src[0] == entry || i.src[0] == 126))
-                    mask_writes.emplace(i.pc, i.src[0] == 126 ? MaskSource::whole_quad : MaskSource::survivors);
+                else if (i.dst == mask && mask_writes.empty() &&
+                         (i.src[0] == entry || i.src[0] == gfx1013::reg::exec_lo))
+                    mask_writes.emplace(i.pc, i.src[0] == gfx1013::reg::exec_lo ? MaskSource::whole_quad
+                                                                                : MaskSource::survivors);
                 else if (i.dst == mask && i.src[0] == mask && !mask_writes.empty())
                     mask_writes.emplace(i.pc, MaskSource::narrowed);
                 else
@@ -292,7 +426,8 @@ struct PixelWqm {
                 vcc_from_compare = false;
                 continue;
             }
-            if (local(i) && !(i.dst < 256 && (i.dst == 106 || i.dst == 107)))
+            if (local(i) && !(i.dst < gfx1013::operand::vgpr_base &&
+                              (i.dst == gfx1013::reg::vcc_lo || i.dst == gfx1013::reg::vcc_hi)))
                 continue;
             if (plain_scalar(i) && !overlaps(i, entry) && !overlaps(i, mask))
                 continue;
@@ -302,7 +437,7 @@ struct PixelWqm {
             return;
         // The region: from here on the shape is claimed, so refuse by name.
         size_t r = n + 2;
-        for (; r < code.size() && !(code[r].name == mov && code[r].dst == 126); ++r) {
+        for (; r < code.size() && !(code[r].name == mov && code[r].dst == gfx1013::reg::exec_lo); ++r) {
             const auto &i = code[r];
             if (i.name == "s_nop" || i.name == "s_waitcnt")
                 continue;
@@ -348,26 +483,26 @@ struct PixelWqm {
             auto tag = alu.graphics_registers.find(512 + i.src[0]);
             if (tag == alu.graphics_registers.end() || tag->second != "0")
                 refuse(i.pc, "numeric EXEC region requires saved raster entry coverage");
-            alu.write(126, {});
+            alu.write(gfx1013::reg::exec_lo, {});
             if (!narrow)
-                alu.write(127, {});
+                alu.write(gfx1013::reg::exec_hi, {});
             return true;
         }
         if (packed_reads.count(i.pc)) {
             if (!narrow && ((i.dst & 1) || i.dst > 104))
                 refuse(i.pc, "unaligned EXEC read");
-            alu.write(i.dst, alu.read(126));
+            alu.write(i.dst, alu.read(gfx1013::reg::exec_lo));
             if (!narrow)
-                alu.write(i.dst + 1, alu.read(127));
+                alu.write(i.dst + 1, alu.read(gfx1013::reg::exec_hi));
             return true;
         }
         const bool to_exec = packed.count(i.pc) != 0;
         const bool word = i.name == "s_wqm_b32";
-        if (!to_exec && ((!word && i.name != "s_wqm_b64") || i.dst >= 106))
+        if (!to_exec && ((!word && i.name != "s_wqm_b64") || i.dst >= gfx1013::reg::vcc_lo))
             return false;
         if (!alu.graphics_predicate.empty())
             refuse(i.pc, "WQM scalar result inside a lane branch");
-        if (i.src[0] >= 106 || (!word && ((i.src[0] | i.dst) & 1)))
+        if (i.src[0] >= gfx1013::reg::vcc_lo || (!word && ((i.src[0] | i.dst) & 1)))
             refuse(i.pc, "numeric WQM requires an aligned general register source");
         auto low = expand(alu.ir, alu.operand32(i, i.src[0]));
         auto high = word ? string{} : expand(alu.ir, alu.operand32(i, i.src[0] + 1));
@@ -375,7 +510,7 @@ struct PixelWqm {
         alu.write(i.dst, low);
         if (!word)
             alu.write(i.dst + 1, high);
-        alu.write(128, alu.ir.value("zext i1 " + alu.cmp("ne", either, "0") + " to i32"));
+        alu.write(gfx1013::reg::scc_slot, alu.ir.value("zext i1 " + alu.cmp("ne", either, "0") + " to i32"));
         return true;
     }
 };

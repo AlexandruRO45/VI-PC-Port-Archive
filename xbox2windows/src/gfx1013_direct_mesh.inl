@@ -87,6 +87,29 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
     alu.graphics_input = [&](unsigned r) -> string {
         refuse(alu.graphics_pc,"unproven mesh entry register " + to_string(r));
     };
+    // RDNA2 ISA, Initial Wave State (ES+GS): only WaveInSubgroup in s3[27:24]
+    // has a desktop equivalent here. A whole-word read would also expose GS
+    // counts and launch state. TGID enables and thread-ID VGPRs belong to CS.
+    auto entry_wave_info = [&](const Inst &i) -> string {
+        if (i.dst>=106 || alu.graphics_registers.count(3)) return {};
+        if (i.name=="s_bfe_u32" && i.src[0]==3) {
+            const auto field=constant32(i,i.src[1]);
+            if (!field) return alu.graphics_input(3);
+            const unsigned offset=*field&31, count=(*field>>16)&127;
+            if (offset<24 || offset>=28 || !count || count>28-offset)
+                return alu.graphics_input(3);
+            if (offset==24 && count==4) return wave_number;
+            const auto bits=offset==24 ? wave_number : ir.binary("lshr",wave_number,to_string(offset-24));
+            return ir.binary("and",bits,to_string((1u<<count)-1));
+        }
+        if (i.name=="s_and_b32" && (i.src[0]==3 || i.src[1]==3)) {
+            const auto mask=constant32(i,i.src[i.src[0]==3 ? 1 : 0]);
+            if (!mask || (*mask&~0x0f000000u)) return alu.graphics_input(3);
+            const auto bits=ir.binary("shl",wave_number,"24");
+            return *mask==0x0f000000u ? bits : ir.binary("and",bits,to_string(*mask));
+        }
+        return {};
+    };
     alu.after_graphics_write = [&](unsigned r) {
         if (r<106) program.before.front()[r].type=alu.graphics_registers.at(r).empty() ?
             Symbol::Type::unbound : Symbol::Type::unknown;
@@ -98,15 +121,21 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
     auto inputs=layout.root_inputs;
     auto heap=layout.resource_heap_sgpr;
     if (reflected) {
+        // The ES+GS ABI has at most 32 user words after the eight system
+        // words. FSSM gives individual user-data spans, not a CS system tail.
         for (const auto &input : reflected->inputs) {
+            if (input.type!=0 && input.type!=1 && input.type!=3 && input.type!=5) continue;
+            const unsigned at=input.user_data, count=input.sgpr_count;
+            if (!count || at>=32 || count>32-at ||
+                (input.type==1 && (count!=2 || input.offset_dwords)) ||
+                ((input.type==3 || input.type==5) && count!=1))
+                refuse(0,"invalid FSSM mesh user-data range or width");
+            const auto sgpr=reflected->physical_user_sgpr(at);
             if (input.type==5) {
                 if (heap) refuse(0,"duplicate mesh resource heap");
-                heap=reflected->physical_user_sgpr(input.user_data);
-            }
-            if (input.type==1) inputs.push_back({reflected->physical_user_sgpr(input.user_data),input.root_parameter,0,true});
-            if (input.type==0 || input.type==3)
-                inputs.push_back({reflected->physical_user_sgpr(input.user_data),input.root_parameter,
-                                  input.type==0 ? input.sgpr_count : 0});
+                heap=sgpr;
+            } else
+                inputs.push_back({sgpr,input.root_parameter,input.type==0 ? count : 0,input.type==1});
         }
     }
     for (const auto &input : inputs) {
@@ -325,6 +354,12 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
     string vertex_count, primitive_count, export_limit;
     struct MeshExportScratch { string indices, position_written; } export_scratch;
     string position_scope;
+    std::map<unsigned,string> attribute_scopes;
+    // Unlike lane_limits, these masks are exactly thread < limit. Keep the
+    // reaching count value and, where available, its whole-wave skip test.
+    struct ExportCountMask { string limit,wave; };
+    std::map<string,ExportCountMask> export_count_masks;
+    std::set<string> exact_count_bits;
     std::optional<std::pair<unsigned,Word>> clip_export;
     std::map<string,unsigned> upper_bound;
     auto bound=[&](const Inst &op,unsigned source) {
@@ -347,9 +382,10 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         ir.globals<<"@"<<name<<" = internal addrspace(3) global ["<<words<<" x i32] undef, align 4\n";
     };
     unsigned scope = 0;
-    auto guarded = [&](const string &limit, auto body) {
+    auto guarded = [&](const string &limit, auto body, const string &lane = {}) {
         auto tag = to_string(scope++);
         auto pred = alu.cmp("ult",thread,limit);
+        if (!lane.empty()) pred=ir.value("and i1 "+pred+", "+lane);
         ir.body << "  br i1 " << pred << ", label %mesh_write" << tag << ", label %mesh_next" << tag
                 << "\nmesh_write" << tag << ":\n";
         body();
@@ -409,6 +445,18 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             current=it->second;
         }
         return true;
+    };
+    auto covers_position=[&](const string &attribute) {
+        if (covered_by(position_scope,attribute)) return true;
+        const auto required=export_count_masks.find(attribute);
+        if (required==export_count_masks.end()) return false;
+        for (auto active=position_scope; !active.empty();) {
+            const auto count=export_count_masks.find(active);
+            if (count!=export_count_masks.end() && count->second.limit==required->second.limit) return true;
+            const auto parent=mask_parent.find(active);
+            active=parent==mask_parent.end() ? string{} : parent->second;
+        }
+        return false;
     };
     auto terminate_arm=[&](unsigned start,bool first) {
         const string edge=(first ? "mesh_then_end" : "mesh_else_end")+to_string(start);
@@ -864,6 +912,20 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
     struct Skip { unsigned start,end; Edge entry; bool per_lane; string guard, wave_guard, narrowed_from{}; };
     std::vector<Skip> skip_parents;
     std::optional<Skip> exec_skip;
+    auto staged_export_guard=[&] {
+        if (branch || !exec_skip || exec_skip->guard!=lane_active || exec_skip->wave_guard!=wave_active)
+            return false;
+        auto supported_skip=[&](const Skip &skip) {
+            if (!covered_by(lane_active,skip.guard)) return false;
+            const auto count=export_count_masks.find(skip.guard);
+            return skip.per_lane || (count!=export_count_masks.end() && count->second.wave==skip.wave_guard);
+        };
+        return supported_skip(*exec_skip) && std::all_of(skip_parents.begin(),skip_parents.end(),supported_skip) &&
+            (lane_limits.count(lane_active) || export_count_masks.count(lane_active) ||
+             std::any_of(skip_parents.begin(),skip_parents.end(),[&](const Skip &parent) {
+                 return lane_limits.count(parent.guard) || export_count_masks.count(parent.guard);
+             }));
+    };
     alu.check_graphics_read=[&](unsigned reg,const string &value) {
         const auto required=value_limits.find(value);
         if (required==value_limits.end()) return;
@@ -1508,14 +1570,19 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 continue;
             }
         }
-        const bool masked_export=!export_scratch.indices.empty() && !branch && forward.empty() &&
-            exec_skip && exec_skip->per_lane && exec_skip->guard==lane_active && lane_limits.count(lane_active);
-        if ((branch || exec_skip || !forward.empty()) && ((op.form==gfx1013::Form::exp && export_limit.empty() && !masked_export) || op.name=="s_endpgm" || raw==0xbf900009 ||
+        const bool masked_export=op.form==gfx1013::Form::exp && !export_scratch.indices.empty() &&
+            forward.empty() && staged_export_guard();
+        const bool legacy_export_guard=export_scratch.indices.empty() && !export_limit.empty();
+        if ((branch || exec_skip || !forward.empty()) && ((op.form==gfx1013::Form::exp && !masked_export && !legacy_export_guard) || op.name=="s_endpgm" || raw==0xbf900009 ||
                        raw==0xbefe0481 || raw==0xbefe04c1 || (op.name=="s_mov_b32" && ((raw>>16)&127)==124)))
             refuse(pc,"mesh scalar branch crosses allocation, EXEC or export");
         if (op.name=="s_endpgm") {
             if (!allocated || !position || !indices) refuse(pc,"mesh ended without complete position and triangle exports");
             if (!export_scratch.indices.empty()) {
+                // A staged triangle may reference any lane that wrote POS0.
+                // Each declared attribute must cover those lanes, in either export order.
+                for (const auto &[at,mask] : attribute_scopes)
+                    if (!covers_position(mask)) refuse(at,"mesh vertex outputs do not share the position mask");
                 guarded("1",[&] {
                     const auto present=ir.value("load i32, i32 addrspace(3)* "+export_scratch.position_written+", align 4");
                     const auto needs_dummy=ir.value("and i1 "+alu.cmp("ne",vertex_count,"0")+", "+alu.cmp("eq",present,"0"));
@@ -1570,9 +1637,12 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         }
         if (op.form==gfx1013::Form::exp) {
             const unsigned target=(raw>>4)&63, channels=raw&15;
-            if ((!full_exec && !masked_export && (export_limit.empty() || !exec_skip || exec_skip->guard!=lane_active ||
+            if ((!full_exec && !masked_export && (!legacy_export_guard || !exec_skip || exec_skip->guard!=lane_active ||
                  export_limit!=(target==20 ? primitive_count : vertex_count))) || !allocated || (raw&0x400))
                 refuse(pc,"unsupported mesh export mask or allocation");
+            // EXECZ branches on wave nonemptiness for a lane-linear count.
+            // The store must still honor the individual lane's EXEC bit.
+            const string export_lane=masked_export && !exec_skip->per_lane ? lane_active : string{};
             const auto sources=word(code,pc+4);
             const bool pos0=target==12 && channels==15 && !position;
             const bool distance=target==13;
@@ -1618,9 +1688,11 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                         rows.push_back(&s);
                     }
                     std::sort(rows.begin(),rows.end(),[](const auto *a,const auto *b) { return a->row<b->row; });
-                    if (rows.empty() || rows.front()->row!=packed->row || !position || position_scope!=lane_active ||
+                    if (rows.empty() || rows.front()->row!=packed->row ||
+                        (export_scratch.indices.empty() && (!position || position_scope!=lane_active)) ||
                         !parameter_exports.insert(target).second)
                         refuse(pc,unproven);
+                    if (!export_scratch.indices.empty()) attribute_scopes.emplace(pc,lane_active);
                     graphics.pc=pc;
                     unsigned dword=0;
                     guarded(vertex_count,[&] {
@@ -1644,15 +1716,14 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                             }
                             dword+=(width+1)/2;
                         }
-                    });
+                    },export_lane);
                     pc+=op.size;
                     continue;
                 }
             }
             if (pos0 || ((target>=32 || distance) && channels && parameter_exports.insert(target).second)) {
                 if (pos0) { position=true; position_scope=lane_active; }
-                else if (!export_scratch.indices.empty() && (!position || position_scope!=lane_active))
-                    refuse(pc,"mesh vertex outputs do not share the position mask");
+                else if (!export_scratch.indices.empty()) attribute_scopes.emplace(pc,lane_active);
                 graphics.pc=pc;
                 guarded(vertex_count,[&] {
                     for (unsigned c=0;c<4;++c) {
@@ -1686,7 +1757,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                     }
                     if (pos0 && !export_scratch.position_written.empty())
                         ir.body<<"  store i32 1, i32 addrspace(3)* "<<export_scratch.position_written<<", align 4\n";
-                });
+                },export_lane);
                 if (distance && reflected->mesh_clip_control==full_clip_vector)
                     clip_export=std::make_pair(pc+static_cast<unsigned>(op.size),sources);
             } else if (target==20 && channels==1 && !indices) {
@@ -1695,7 +1766,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                     const auto packed=alu.read_export(256+(sources&255));
                     if (export_scratch.indices.empty()) emit_triangle(packed);
                     else ir.body<<"  store i32 "<<packed<<", i32 addrspace(3)* "<<export_scratch.indices<<", align 4\n";
-                });
+                },export_lane);
             } else refuse(pc,"unmapped mesh export target "+to_string(target));
             pc+=op.size; continue;
         }
@@ -1778,11 +1849,18 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             for (unsigned j=0;j<2;++j)
                 if (auto it=alu.graphics_registers.find(i.src[j]); i.src[j]<106 && it!=alu.graphics_registers.end())
                     bound_operands[j]=it->second;
-        const unsigned vec_dst=i.enc==Encoding::Mubuf ? 256+i.dst : i.dst;
+        const bool image_load=i.enc==Encoding::Image && i.op<=1;
+        const unsigned image_mask=image_load ? (i.a>>8)&15 : 0;
+        unsigned vec_count=4;
+        if (image_load) {
+            vec_count=0;
+            for (unsigned mask=image_mask;mask;mask>>=1) vec_count+=mask&1;
+        }
+        const unsigned vec_dst=i.enc==Encoding::Mubuf || image_load ? 256+i.dst : i.dst;
         std::array<string,4> before_vec;
         std::array<bool,4> before_partial{};
         if (!full_exec && !lane_active.empty() && vec_dst>=256 && vec_dst<512) {
-            for (unsigned j=0;j<4;++j) {
+            for (unsigned j=0;j<vec_count;++j) {
                 const auto old=alu.graphics_registers.find(vec_dst+j);
                 if (old!=alu.graphics_registers.end()) before_vec[j]=old->second;
                 before_partial[j]=partial_writes.count(vec_dst+j)!=0;
@@ -1804,6 +1882,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             wave_active=alu.cmp("ugt",capped,base);
             lane_active=alu.cmp("ult",thread,capped);
             lane_limits.emplace(lane_active,limit);
+            if (!export_scratch.indices.empty()) export_count_masks.emplace(lane_active,ExportCountMask{limit,wave_active});
             for (unsigned j=0;j<2;++j) {
                 if (j && layout.wave32) { exec_value[j]="0"; continue; }
                 const auto begin=j ? ir.binary("add",base,"32") : base;
@@ -1858,6 +1937,8 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             auto pred=alu.comparison(i);
             lane_active=full_exec ? pred : ir.value("and i1 "+before+", "+pred);
             mask_parent[lane_active]=before;
+            if (!export_scratch.indices.empty() && full_exec && linear_threads.count(alu.operand32(i,i.src[0])))
+                export_count_masks.emplace(lane_active,ExportCountMask{alu.operand32(i,i.src[1]),{}});
             full_exec=false; wave_active.clear(); exec_value[0].clear();exec_value[1].clear();
         } else if ((float_cmpx(iname) || i.name=="v_cmpx_gt_u32") &&
                    !branch && !i.dpp_control && !i.subword && !i.abs && !i.neg &&
@@ -1871,6 +1952,9 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             auto pred=alu.comparison(i);
             lane_active=full_exec ? pred : ir.value("and i1 "+before+", "+pred);
             mask_parent[lane_active]=before;
+            if (!export_scratch.indices.empty() && full_exec && i.name=="v_cmpx_gt_u32" &&
+                linear_threads.count(alu.operand32(i,i.src[1])))
+                export_count_masks.emplace(lane_active,ExportCountMask{alu.operand32(i,i.src[0]),{}});
             full_exec=false; wave_active.clear(); exec_value[0].clear();exec_value[1].clear();
         } else if (i.name=="s_cbranch_execz" && !full_exec && !lane_active.empty() && !branch &&
                    i.target()>i.next && i.target()<code.size()) {
@@ -2112,41 +2196,78 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 if (full_exec) uniform_values.insert(word);
                 else if (whole_wave_execution() && !branch) active_uniform[word]={lane_active,word};
             }
-        } else if (i.enc==Encoding::Image && i.op==0 && !(i.b>>31) && (full_exec || exec_skip) &&
-                   ((i.b>>16)&31)*4+8<=106 && state[((i.b>>16)&31)*4].type==Symbol::Type::descriptor) {
-            // A load through a descriptor-table texture (#3703): the shared lowering checks the opcode and the
-            // eight descriptor words and binds the table record as a texture SRV of the encoded dimension, which
-            // the slot 86 runtime resolves from the table. It writes one VGPR per DMASK channel.
-            alu.image_io(i,state);
-            if (!full_exec)
-                for (unsigned mask=(i.a>>8)&15, j=0; mask; mask&=mask-1, ++j) partial_writes.insert(256+i.dst+j);
-        } else if (i.enc==Encoding::Image && i.op==0 && layout.texture_heap_slot_map &&
-                   vector_exec) {
+        } else if (image_load && vector_exec && (layout.texture_heap_slot_map ||
+                   state[((i.b>>16)&31)*4].type==Symbol::Type::descriptor)) {
             const auto base=((i.b>>16)&31)*4;
+            const unsigned dim=(i.a>>3)&7, addr=i.b&255, nsa=(i.a>>1)&3;
+            // UNORM leaves integer texel coordinates unchanged. GLC, DLC
+            // and SLC are read-only cache hints. Require a full T# and 32-bit
+            // operands, with neither LWE nor TFE status reporting.
+            if (!image_mask || (i.a&0x3c040u) || (i.b&0xfde00000u) || base+8>106)
+                refuse(pc,"unsupported mesh image load operands");
+            if (i.dst+vec_count>256) refuse(pc,"mesh image load destination overflow");
             const auto sym=state[base];
-            const auto fetch=texture_heap_fetches.find(sym.definition);
-            if ((i.a&0x3ffff)!=0x1f00 || (i.b&0xffe00000u) || base+8>106 || i.dst>252 ||
-                sym.type!=Symbol::Type::indexed_descriptor || sym.value!=compute_resource_heap ||
-                sym.offset || fetch==texture_heap_fetches.end())
-                refuse(pc,"mesh image load lacks a remapped Texture1D heap contract");
-            for (unsigned j=1;j<8;++j) {
-                auto expected=sym;
-                expected.offset=4*j;
-                expected.projected_numeric=j<=3;
-                if (!(expected==state[base+j])) refuse(pc,"overwritten mesh texture heap descriptor");
+            const bool table=sym.type==Symbol::Type::descriptor && sym.value!=compute_resource_heap;
+            if (table ? (dim!=0 && dim!=1 && dim!=5) : dim!=0)
+                refuse(pc,table ? "unsupported bound mesh image load dimension" :
+                                 "mesh image load lacks a remapped Texture1D heap contract");
+            const unsigned coords=dim==0 ? 1 : dim==1 ? 2 : 3;
+            const unsigned addresses=coords+i.op;
+            if (nsa ? (nsa!=1 || addresses==1) : addr+addresses>256)
+                refuse(pc,"unsupported mesh image load address list");
+            if (table) {
+                // The Mesh86 binder consumes a single aligned SRV record.
+                // Containers supply its declaration through reflection, while
+                // raw programs supply the physical ranges in the guest root.
+                if (reflected && !root.NumParameters) {
+                    ComputeViewBinding binding{ComputeViewKind::texture_srv,sym.value,sym.offset,0,0,1,0,dim};
+                    if (!apply_reflected_table_use(binding,*reflected))
+                        refuse(pc,"mesh image load descriptor lacks a reflected table record");
+                } else {
+                    const auto &descriptor_table=root.pParameters[sym.value].DescriptorTable;
+                    const auto slot=sym.offset/32;
+                    uint64_t end=0;
+                    bool covered=false;
+                    for (unsigned j=0;j<descriptor_table.NumDescriptorRanges;++j) {
+                        const auto &range=descriptor_table.pDescriptorRanges[j];
+                        const uint64_t first=range.OffsetInDescriptorsFromTableStart==D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND
+                            ? end : range.OffsetInDescriptorsFromTableStart;
+                        end=first+range.NumDescriptors;
+                        if (first<=slot && slot<end && range.RangeType==D3D12_DESCRIPTOR_RANGE_TYPE_SRV)
+                            covered=true;
+                    }
+                    if (!covered) refuse(pc,"mesh image load descriptor is outside its SRV table range");
+                }
+                alu.image_io(i,state);
+            } else {
+                // The mesh map's first word is a Texture1D heap index. Its
+                // remaining words project metadata from the same guest T#.
+                const auto fetch=texture_heap_fetches.find(sym.definition);
+                if (!layout.texture_heap_slot_map || sym.type!=Symbol::Type::indexed_descriptor ||
+                    sym.value!=compute_resource_heap || sym.offset || fetch==texture_heap_fetches.end())
+                    refuse(pc,"mesh image load lacks a remapped Texture1D heap contract");
+                for (unsigned j=1;j<8;++j) {
+                    auto expected=sym;
+                    expected.offset=4*j;
+                    expected.projected_numeric=j<=3;
+                    if (!(expected==state[base+j])) refuse(pc,"overwritten mesh texture heap descriptor");
+                }
+                ir.features|=0x40000000;
+                const auto handle=ir.heap_handle(fetch->second,1,1033);
+                const auto x=alu.read(256+addr);
+                const auto level=i.op ? alu.read(256+(nsa ? i.image_address_words[0]&255 : addr+1)) : "0";
+                const auto load=ir.invoke("%dx.types.ResRet.f32","textureLoad.f32",66,
+                    {{"%dx.types.Handle",handle},{"i32",level},{"i32",x},{"i32","undef"},{"i32","undef"},
+                     {"i32","undef"},{"i32","undef"},{"i32","undef"}},"nounwind readonly");
+                unsigned dst=256+i.dst;
+                for (unsigned ch=0;ch<4;++ch) {
+                    if (!(image_mask&(1u<<ch))) continue;
+                    const auto value=ir.value("extractvalue %dx.types.ResRet.f32 "+load+", "+to_string(ch));
+                    alu.write(dst++,ir.value("bitcast float "+value+" to i32"));
+                }
             }
-            ir.features|=0x40000000;
-            const auto handle=ir.heap_handle(fetch->second,1,1033);
-            const auto x=alu.read(256+(i.b&255));
-            const auto load=ir.invoke("%dx.types.ResRet.f32","textureLoad.f32",66,
-                {{"%dx.types.Handle",handle},{"i32","0"},{"i32",x},{"i32","undef"},{"i32","undef"},
-                 {"i32","undef"},{"i32","undef"},{"i32","undef"}},"nounwind readonly");
-            for (unsigned j=0;j<4;++j) {
-                const auto value=ir.value("extractvalue %dx.types.ResRet.f32 "+load+", "+to_string(j));
-                const auto dst=256+i.dst+j;
-                alu.write(dst,ir.value("bitcast float "+value+" to i32"));
-                if (!full_exec) partial_writes.insert(dst);
-            }
+            if (!full_exec)
+                for (unsigned j=0;j<vec_count;++j) partial_writes.insert(vec_dst+j);
         } else if (i.enc==Encoding::Image && i.op==0 && !layout.texture_heap_slot_map &&
                    (full_exec || exec_skip)) {
             // A full V# fetched from the resource heap drives one 1D UNORM load
@@ -2236,6 +2357,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 i.src[0]<106 && linear_threads.count(alu.operand32(i,i.src[1]))) {
                 count_limit=alu.operand32(i,i.src[0]);
                 lane_limits.emplace(bit,count_limit);
+                if (!export_scratch.indices.empty() && full_exec) exact_count_bits.insert(bit);
             }
             string uniform_pred;
             if (!i.subword) {
@@ -2515,6 +2637,8 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             exec_value[0]=narrowed[0]; exec_value[1]=narrowed[1];
             wave_active=narrowed[0].empty() || narrowed[1].empty() ? string{} :
                 alu.cmp("ne",ir.binary("or",narrowed[0],narrowed[1]),"0");
+            if (before.empty() && exact_count_bits.count(bit))
+                export_count_masks.emplace(lane_active,ExportCountMask{lane_limits.at(bit),wave_active});
             alu.write(128,wave_active.empty() ? string{} : ir.value("zext i1 "+wave_active+" to i32"));
         } else if ((i.name=="s_or_b64" || i.name=="s_and_b64" || i.name=="s_andn2_b64" ||
                     (i.name=="s_xor_b64" && i.dst==106)) &&
@@ -2764,10 +2888,9 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             } else if (i.src[0]==253) alu.write(i.dst,alu.read(128));
             else refuse(pc,"unsupported scalar mesh entry operand");
             state[i.dst]=provenance;
-        } else if (i.name=="s_bfe_u32" && i.src[0]==3 && !alu.graphics_registers.count(3) &&
-                   i.src[1]==255 && i.literal==0x40018 && i.dst<106) {
-            alu.write(i.dst,wave_number);
-            alu.write(128,ir.value("zext i1 "+alu.cmp("ne",wave_number,"0")+" to i32"));
+        } else if (const auto entry_wave_bits=entry_wave_info(i); !entry_wave_bits.empty()) {
+            alu.write(i.dst,entry_wave_bits);
+            alu.write(128,ir.value("zext i1 "+alu.cmp("ne",entry_wave_bits,"0")+" to i32"));
         } else if (i.name=="s_bcnt1_i32_b64" && i.src[0]<=104 && !(i.src[0]&1) && i.dst<106) {
             auto pop=[&](unsigned r) {
                 return ir.invoke("i32","unaryBits.i32",31,{{"i32",alu.read(r)}},"nounwind readnone");
@@ -2794,9 +2917,13 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             const auto proven=uniform(source);
             if (!proven.empty()) alu.write(i.dst,proven);
             else {
-                // Full guest EXEC alone does not prove that every wave reaches the barrier.
-                // group_flow stays false after a possibly wave-varying SCC or VCC branch.
-                if (!full_exec || branch || exec_skip || !forward.empty() || !group_flow)
+                // Under full guest EXEC lane 0 is active in every guest wave, so the first
+                // lane's value is the broadcast. A converged program point (no open arm,
+                // lane skip or pending edge) lets every wave reach the shared-memory
+                // barrier in the same order. group_flow can stay false after a wave-varying
+                // SCC or VCC branch whose arms still join here; the join is converged and
+                // each wave's lane 0 is active, so that flag alone does not forbid the read.
+                if (!full_exec || branch || exec_skip || !forward.empty())
                     refuse(pc,"unsupported mesh instruction or EXEC state: "+iname);
                 const auto tag=to_string(pc);
                 const auto name="meshReadFirstLane"+tag;
@@ -2971,7 +3098,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 refuse(pc,"mesh group memory outside a proven exchange");
             refuse(pc,"unsupported mesh instruction or EXEC state: "+string(op.name));
         }
-        for (unsigned j=0;j<4;++j) {
+        for (unsigned j=0;j<vec_count;++j) {
             if (!before_vec[j].empty() && !before_partial[j] && !value_limits.count(before_vec[j]) &&
                 partial_writes.count(vec_dst+j)) {
                 auto &value=alu.graphics_registers.at(vec_dst+j);

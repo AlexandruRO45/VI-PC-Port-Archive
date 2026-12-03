@@ -1602,6 +1602,28 @@ OperationResult run_startup_pixel_dump(const OperationContext& ctx)
     return {OutcomeKind::pass, nullptr};
 }
 
+// Draw the same full-screen triangle with a zero-initialized raw counter at u0.
+OperationResult run_startup_pixel_atomic(const OperationContext& ctx)
+{
+    const auto width = pixel_extent(ctx.argv[5]), height = pixel_extent(ctx.argv[6]);
+    const std::string_view reference = ctx.argv[7];
+    std::uint32_t expected = 0;
+    const auto end = reference.data() + reference.size();
+    const auto parsed = std::from_chars(reference.data(), end, expected);
+    if (parsed.ec != std::errc{} || parsed.ptr != end)
+        return {OutcomeKind::fail, "invalid expected pixel atomic count"};
+    std::vector<std::uint32_t> pixels(size_t(width) * height * 4);
+    std::uint32_t actual = 0;
+    check_startup_flat_param(ctx.device, ctx.argv[3], ctx.argv[4], pixels.data(), UINT(width), UINT(height),
+                             D3D12_CULL_MODE_NONE, FALSE, 3, nullptr, nullptr, 0, &actual);
+    if (actual != expected) {
+        std::fprintf(stderr, "pixel atomic counter mismatch: expected %u actual %u\n", expected, actual);
+        return {OutcomeKind::fail, "pixel atomic readback differs"};
+    }
+    std::printf("pixel atomic counter matched %u\n", actual);
+    return {OutcomeKind::pass, nullptr};
+}
+
 // --startup-flat-param <vs.cso> <ps.cso> <expected words>: draws one pixel with a gfx2hlsl vertex and
 // pixel stage pair (tests/startup_flat_param.cpp). The expected value is four 8-digit hex words,
 // comma separated. An optional fourth argument sets the four entry constants (ud0..ud3) as four hex words;
@@ -1751,6 +1773,9 @@ constexpr CapabilityGate kGateSm66MinLod{
     D3D_SHADER_MODEL_6_6, false, false, 0,
     "skip: MinLod fixture requires SM 6.6",
     CapsDiagnostic::none};
+constexpr CapabilityGate kGatePixelAtomic{
+    D3D_SHADER_MODEL_6_6, false, false, 0, "skip: pixel atomic fixture requires SM 6.6",
+    CapsDiagnostic::none};
 
 // Static argument shapes and unconditional adapter prerequisites for every named operation.
 // Scenario-dependent capability checks (such as DXR tier, mesh tier, or existing-heap support)
@@ -1799,6 +1824,7 @@ const OperationSpec kOperations[] = {
     {"--startup-flat-param", 6, 7, nullptr, kNoGate, run_startup_flat_param},
     {"--startup-entry-words", 7, 7, nullptr, kNoGate, run_startup_entry_words},
     {"--startup-pixel-words", 8, 9, validate_pixel_words_args, kNoGate, run_startup_pixel_words},
+    {"--startup-pixel-atomic", 8, 8, validate_pixel_words_args, kGatePixelAtomic, run_startup_pixel_atomic},
     {"--raster-reference", 10, 10, validate_raster_args, kNoGate, run_startup_pixel_words},
     {"--startup-pixel-dump", 8, 8, validate_pixel_words_args, kGateShaderWave, run_startup_pixel_dump},
     // <cso> <groups 1|2> <UAV bytes> <out.bin>: whole raw UAV after one dispatch (#775 GVN parity).

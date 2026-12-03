@@ -2651,6 +2651,57 @@ bool mesh57_descriptor_relocations()
         if (a == b || a != x2w_startup::normalize_mesh57_descriptor(a) || b != x2w_startup::normalize_mesh57_descriptor(b))
             return false;
     }
+
+    // Without a pixel stage, +0x30 and +0x38 are zero and the records keep their distances from +0x78
+    // (layout 3). +0x110/+0x270 keep a constant high word. The distances exceed 0x10000, so a normalized
+    // record whose offsets read as pointers must still be left as it is.
+    const auto mesh_only = [&](uint64_t base, uint64_t allocation, uint32_t second) {
+        Bytes bytes(0x300);
+        constexpr size_t offsets[]{0x78, 0x120, 0x128, 0x168, 0x178, 0x1d8, 0x280, 0x288, 0x2c8, 0x2d8};
+        for (size_t i = 0; i < std::size(offsets); ++i)
+            put(bytes, offsets[i], base + i * 0x40000);
+        put(bytes, 0x168, base - 0x21d60);
+        put(bytes, 0x110, uint64_t{0x150} << 32 | static_cast<uint32_t>(base + 0x1c00000));
+        put(bytes, 0x270, uint64_t{0x150} << 32 | static_cast<uint32_t>(base + 0x1c00160));
+        put(bytes, 0x1c8, uint64_t{second});
+        put(bytes, 0x70, uint64_t{1024});
+        put(bytes, 0x11c, uint32_t{0x04010000});
+        put(bytes, 0x27c, uint32_t{0x04010000});
+        put(bytes, 0x160, allocation);
+        put(bytes, 0x2c0, allocation + 0x1000);
+        return bytes;
+    };
+    constexpr uint64_t mesh_base = 0x1f142476180;
+    const auto mesh_raw = mesh_only(mesh_base, 0x1f13e31c000, 0x86da5700);
+    const auto mesh_normalized = x2w_startup::normalize_mesh57_descriptor(mesh_raw);
+    std::uint64_t mesh_presence = 0;
+    std::memcpy(&mesh_presence, mesh_normalized.data() + 0x160, sizeof(mesh_presence));
+    if (mesh_normalized == mesh_raw ||
+        mesh_presence != (x2w_startup::mesh57_extended_mesh_only_normalization | 0x44) ||
+        mesh_normalized != x2w_startup::normalize_mesh57_descriptor(mesh_only(0x2a1500a0040, 0x2a0f0010000, 0x1a0baf00)) ||
+        mesh_normalized != x2w_startup::normalize_mesh57_descriptor(mesh_normalized))
+        return false;
+    // A changed distance changes the result. A zero +0x38 with a pixel stage, or a nonzero +0x38 without
+    // one, is not a recognized layout and stays raw.
+    auto mesh_moved = mesh_raw;
+    put(mesh_moved, 0x1d8, mesh_base + 0x400);
+    auto zero_section_pixel = mesh_raw;
+    put(zero_section_pixel, 0x30, uint64_t{512});
+    auto section_without_pixel = mesh_raw;
+    put(section_without_pixel, 0x38, mesh_base - 0x100000);
+    if (mesh_normalized == x2w_startup::normalize_mesh57_descriptor(mesh_moved) ||
+        zero_section_pixel != x2w_startup::normalize_mesh57_descriptor(zero_section_pixel) ||
+        section_without_pixel != x2w_startup::normalize_mesh57_descriptor(section_without_pixel))
+        return false;
+    // With a pixel stage and the section 0x100000 below +0x78, a layout 2 result holds offsets that read as
+    // pointers from +0x78 on: it must not be normalized again as layout 3.
+    auto far_section = section_without_pixel;
+    put(far_section, 0x30, uint64_t{512});
+    const auto far_normalized = x2w_startup::normalize_mesh57_descriptor(far_section);
+    std::uint64_t far_presence = 0;
+    std::memcpy(&far_presence, far_normalized.data() + 0x160, sizeof(far_presence));
+    if (far_presence >> 32 != 2 || far_normalized != x2w_startup::normalize_mesh57_descriptor(far_normalized))
+        return false;
     std::puts("extended Mesh57 layout normalizes relocations and preserves metadata, presence and relative offsets");
     return true;
 }

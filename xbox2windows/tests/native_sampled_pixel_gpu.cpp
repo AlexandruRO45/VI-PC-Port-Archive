@@ -226,10 +226,10 @@ constexpr WaterfallTexture waterfall_textures[3]{
 // The guest program selects slot (column & 1) << spread from each pixel's own
 // U coordinate, samples that slot into MRT0 and samples C at mip 0 into MRT1.
 // Expected colors use only the texture contents above and the pixel position.
-Color waterfall_expected(unsigned x,unsigned y,bool spread,bool implicit) {
+Color waterfall_expected(unsigned x,unsigned y,bool spread,bool mip_one,bool offset) {
     if(x==width-1)return sentinel;  // scissored; this column runs helper lanes only
-    const auto& selected=waterfall_textures[(x&1u)<<(spread?1:0)];
-    const auto& rgb=selected.mip[implicit?1:0][selected.rows ? y>=height/2 : x>=width/2];
+    const auto& selected=waterfall_textures[((x&1u)<<(spread?1:0))+unsigned(offset)];
+    const auto& rgb=selected.mip[mip_one?1:0][selected.rows ? y>=height/2 : x>=width/2];
     const auto& fixed=waterfall_textures[2].mip[0][y>=height/2];
     return {rgb[0],rgb[1],rgb[2],fixed[0]};
 }
@@ -237,13 +237,14 @@ Color waterfall_expected(unsigned x,unsigned y,bool spread,bool implicit) {
 // --waterfall ADAPTER SDK CACHE PS VS MODE LAYOUT. MODE is alternate (slots 0
 // and 1), empty (slots 0 and 2 of a three-slot span; slot 1 has no lane) or
 // implicit (alternate with implicit LOD; mip 1 is correct only when the quad
-// gradient includes the helper lanes). LAYOUT names the guest view behind each
+// gradient includes the helper lanes) or offset (slots 1 and 2 at mip 1).
+// LAYOUT names the guest view behind each
 // translated SRV register, in register order: buf, A, B or C.
 int run_waterfall(int argc,wchar_t** argv) {
     if(argc!=9)return 2;
     const std::wstring_view mode=argv[7];
-    const bool implicit=mode==L"implicit",spread=mode==L"empty";
-    if(!implicit && !spread && mode!=L"alternate")return 2;
+    const bool offset=mode==L"offset",mip_one=mode==L"implicit" || offset,spread=mode==L"empty";
+    if(!mip_one && !spread && mode!=L"alternate")return 2;
     std::vector<int> layout;  // -1 is the offset buffer
     for(std::wstring_view rest=argv[8];;) {
         const auto comma=rest.find(L',');
@@ -364,7 +365,7 @@ dst.Store4(16*(id.y*8+id.x),asuint(float4(a.Load(int3(id.xy,0)),b.Load(int3(id.x
     D3D12_RANGE range{0,bytes};check(readback->Map(0,&range,&data),"map waterfall result");
     std::string failure;
     for(unsigned y=0;y<height && failure.empty();++y)for(unsigned x=0;x<width;++x){
-        const auto expected=waterfall_expected(x,y,spread,implicit);
+        const auto expected=waterfall_expected(x,y,spread,mip_one,offset);
         const auto actual=static_cast<const Color*>(data)[y*width+x];
         if(actual==expected)continue;
         char text[256];

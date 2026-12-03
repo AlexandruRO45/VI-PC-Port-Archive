@@ -27,6 +27,14 @@ refusals: XOR with 1 or with a 32-bit literal, an odd pair or VCC_HI, an
 unproven or overwritten pair, a class compare, and control flow or an EXEC
 write inside the run.
 
+The native pixel frontend also recognizes the wave64 live-mask sequence
+`v_cmpx_*_f32`, `s_andn2_b64 sK, sK, exec` and `s_cbranch_scc0` to a null
+export. After WQM entry, `s_and_b64 exec, sC, sK` restores surviving exact
+coverage when `sC` holds the saved entry mask. A move from a live mask saved
+in WQM supports a lane-local export suffix. See
+[native pixel live-mask kills](native-pixel-live-mask-kill.md) for the
+coverage proof and draw fixtures.
+
 The offline profile reports the binding requirements it uses:
 
 - A raw buffer SRV at `t1, space1` maps texture heap slots to two physical

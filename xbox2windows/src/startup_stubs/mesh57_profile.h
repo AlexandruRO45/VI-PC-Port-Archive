@@ -8,12 +8,13 @@
 
 namespace x2w_startup
 {
-// Normalized extended descriptors keep, in the cleared allocation word at +0x160, this layout
-// version in bits 32..39 and which optional slots held a relocated value: bits 0..3 for
+// Normalized extended descriptors keep, in the cleared allocation word at +0x160, a layout
+// version in bits 32..39 (2 with a pixel stage, 3 without) and which optional slots held a relocated value: bits 0..3 for
 // +0x198/+0x1b8/+0x1d8/+0x2f8, bits 4..7 for +0x188/+0x1a8/+0x1c8/+0x2e8. Without it a pointer
 // equal to its base and an absent one both normalize to zero. The earlier normalization left the
 // word zero; tools/startup/mesh57_profile.py refuses archives written with it.
 constexpr std::uint64_t mesh57_extended_normalization = std::uint64_t{2} << 32;
+constexpr std::uint64_t mesh57_extended_mesh_only_normalization = std::uint64_t{3} << 32;
 inline std::vector<unsigned char> normalize_mesh57_descriptor(std::vector<unsigned char> desc)
 {
     if (desc.size() < 15 * sizeof(std::uint64_t))
@@ -42,16 +43,21 @@ inline std::vector<unsigned char> normalize_mesh57_descriptor(std::vector<unsign
     const auto is_pointer = [](std::uint64_t value) {
         return value >= 0x10000 && value < 0x800000000000ull;
     };
-    const auto section = address(0x38);
-    if (address(0x48) || address(0x50) || !address(0x30) || !address(0x70) ||
+    // With a pixel stage (+0x30 nonzero) the records sit at fixed distances from the section pointer
+    // at +0x38. Without one, +0x38 is zero and the same distances hold from +0x78: measured on 85
+    // mesh-only pipelines captured in more than one run (1450 archives).
+    const bool pixel = address(0x30) != 0;
+    const auto section = address(pixel ? 0x38 : 0x78);
+    if (address(0x48) || address(0x50) || (!pixel && address(0x38)) || !address(0x70) ||
         word(0x11c) != 0x04010000 || word(0x27c) != 0x04010000 || !is_pointer(section))
         return desc;
     const auto near_section = [&](std::uint64_t value) {
         return is_pointer(value) && (value >= section ? value - section : section - value) <= INT32_MAX;
     };
 
+    // +0x38 is the section itself or zero, and is cleared below.
     constexpr std::size_t section_pointers[]{
-        0x38, 0x78, 0x120, 0x128, 0x168, 0x178, 0x280, 0x288, 0x2c8, 0x2d8
+        0x78, 0x120, 0x128, 0x168, 0x178, 0x280, 0x288, 0x2c8, 0x2d8
     };
     // Present in most captured records; a slot that holds no pointer keeps its value.
     constexpr std::size_t optional_pointers[]{0x198, 0x1b8, 0x1d8, 0x2f8};
@@ -63,7 +69,7 @@ inline std::vector<unsigned char> normalize_mesh57_descriptor(std::vector<unsign
         const auto relative = address(offset) - base;
         std::memcpy(desc.data() + offset, &relative, sizeof(relative));
     };
-    std::uint64_t present = mesh57_extended_normalization;
+    std::uint64_t present = pixel ? mesh57_extended_normalization : mesh57_extended_mesh_only_normalization;
     for (std::size_t i = 0; i < std::size(optional_pointers); ++i)
         if (near_section(address(optional_pointers[i]))) {
             relocate(optional_pointers[i], section);
@@ -87,6 +93,7 @@ inline std::vector<unsigned char> normalize_mesh57_descriptor(std::vector<unsign
     }
     std::memcpy(desc.data() + 0x160, &present, sizeof(present));
     std::memset(desc.data() + 0x2c0, 0, sizeof(std::uint64_t));
+    std::memset(desc.data() + 0x38, 0, sizeof(std::uint64_t));
     return desc;
 }
 // A reviewed fixed-state/entry record. The header is followed by the exact normalized fixed

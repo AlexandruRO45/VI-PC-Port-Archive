@@ -714,14 +714,23 @@ def main():
             'invalid scalar lane read destination')
         run('readfirstlane-wave-branch', varying_source + [0xbf068016, 0xbf840001, readfirst] + program,
             readfirstlane_error)
-        # Even after the pending edge is consumed, a wave-varying SCC branch invalidates group_flow.
+        # A wave-varying SCC branch can leave group_flow false after its arms join. The join itself
+        # is converged and EXEC stayed full, so lane 0 is active in each guest wave and the read
+        # broadcasts through one shared slot instead of refusing.
         wave_branch = [0xbf068016, 0xbf840001, 0xbf800000]
-        run('readfirstlane-after-wave-branch', varying_source + wave_branch + [readfirst] + program,
+        text = run('readfirstlane-after-wave-branch', varying_source + wave_branch + [readfirst] + program)
+        assert_readfirstlane_broadcast(text, 64)
+        # The same join with EXEC narrowed to one lane per wave still refuses: the shared-memory
+        # broadcast is only valid when every guest lane is active.
+        run('readfirstlane-after-wave-branch-partial-exec',
+            varying_source + wave_branch + [0x7da40081, readfirst, 0xbefe04c1] + program,
             readfirstlane_error)
-        # Changing a literal bit in a per-wave scalar still leaves the other bits per-wave.
+        # Changing a literal bit in a per-wave scalar leaves the scalar per-wave, but the branch
+        # rejoins under full EXEC and lane 0 is still active. The second read broadcasts too.
         varying_scc = [0xbe921d81, 0xbf068212, 0xbf840001, 0xbf800000]  # bitset1 s18,1; s18 == 2; skip nop
-        run('readfirstlane-broadcast-scc', varying_source + [readfirst] + varying_scc + [0x7e260506] + program,
-            readfirstlane_error)
+        text = run('readfirstlane-broadcast-scc',
+                   varying_source + [readfirst] + varying_scc + [0x7e260506] + program)
+        assert_readfirstlane_broadcast(text, 64, 2)
 
         flat = [
             *wave, 0xd7650000, 0x100c1,  # mbcnt_lo v0, -1, 0
@@ -1110,11 +1119,16 @@ def main():
                                ('table-texture-load-skip', table_texture(image=skip_into_v3, skip=True))):
             text = run(name, words_in)
             assert re.search(texture_2d, text) and re.search(texture_read, text), text
-        # Under the skip only some lanes overwrite v3, so its value once full EXEC returns is not one value for
-        # every lane and reading it is refused (without marking the load's write as partial, it would be accepted).
-        run('table-texture-load-skip-read-after',
-            table_texture(image=skip_into_v3, skip=True, after=[0x7e020303]),  # v_mov_b32 v1, v3
-            'graphics register undefined on an incoming path: 259')
+        # With a reaching value, the narrowed load selects the old value for inactive lanes.
+        text = run('table-texture-load-skip-read-after',
+                   table_texture(image=skip_into_v3, skip=True, after=[0x7e020303]))  # v_mov_b32 v1, v3
+        merged = re.search(r'(%[\w.]+) = select i1 %[\w.]+, i32 %[\w.]+, i32 0\b', text)
+        assert merged, text
+        assert_position_x(text, rf'phi i32 \[ 0, %mesh_empty\d+ \], '
+                                rf'\[ {re.escape(merged[1])}, %mesh_done\d+ \]')
+        run('table-texture-load-skip-unseeded',
+            table_texture(image=(0xf0001208, 0x00061e01), skip=True, after=[0x7e02031e]),  # v_mov_b32 v1, v30
+            'graphics register undefined on an incoming path: 286')
         run('table-texture-load-d16', table_texture(image=(0xf0001208, 0x80060101)), 'unsupported image dimension or D16')
         run('table-texture-load-overwritten', table_texture(extra=[0xbe990380]),  # s_mov_b32 s25, 0
             'non-contiguous resource descriptor')

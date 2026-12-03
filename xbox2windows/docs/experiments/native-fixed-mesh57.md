@@ -171,9 +171,10 @@ pipeline again with `X2W_MESH57_CAPTURE_STATE=1` on a build that has the
 presence word, then run `tools/startup/mesh57_profile.py` on the new archive
 with the same reviewed JSON. The tool accepts an extended descriptor only in
 the exact normalized shape: +0x38 zero, the other required record pointers
-within 2 GiB as signed section-relative values, +0x160 equal to layout 2 plus
-presence bits 0..7 and nothing else, and +0x2C0 zero. A raw allocation address
-whose bits happen to read as layout 2 is therefore refused.
+within 2 GiB as signed base-relative values, +0x160 equal to layout 2 (with a
+pixel stage) or layout 3 (without one, and then +0x78 zero) plus presence bits
+0..7 and nothing else, and +0x2C0 zero. A raw allocation address whose bits
+happen to read as layout 2 or 3 is therefore refused.
 `tests/mesh57_profile_draft_check.py` covers each condition with its own
 control (earlier normalization, raw, zero section with raw pointers, reserved
 bits, kept allocation word, absolute record pointer, nonzero section) and the
@@ -183,12 +184,25 @@ a cache that holds only the earlier profile for one extended record: no open,
 `profile_absent`. A second record whose profile uses the current
 normalization loads.
 
-Not covered: extended descriptors (both metadata words) whose section pointer
-at +0x38 is zero. Their other record pointers, +0x110 and +0x270 included, are
-full process addresses, so the helper keeps them raw and their variant can
-change between runs; the writer refuses them. In one 180 s capture this was 82
-of 349 extended archives. Choosing a base for that layout needs the same
-descriptors from two runs and is left to a follow-up.
+Extended descriptors without a pixel stage (+0x30 zero) have a zero section
+pointer at +0x38. Their records keep the same fixed distances from +0x78
+instead: the helper uses +0x78 as the base, with the same optional pointers,
+second-base values and +0x110/+0x270 low words (their high word was a constant
+0x150), clears +0x38, +0x160 and +0x2c0, and writes layout 3 in the presence
+word. A zero +0x38 with a pixel stage, or a nonzero one without, stays raw.
+In one 180 s capture this layout was 82 of 349 extended archives. Over 1524
+raw archives of this layout from earlier runs (159 pipelines, 85 of them
+captured in more than one run), the helper gives one normalized descriptor per
+pipeline and no two pipelines share a variant input. Two captures on a release build
+of this change with the same scripted input wrote 84 and 81 layout 3 archives.
+All 81 names of the second run were also written by the first, and the first
+run's other 3 belong to pipelines the second run did not create.
+`read_creation` and the draft accept all 81. The writer accepts layout
+3 only with an empty pixel stage and +0x78 and +0x2c0 zero, so a raw allocation
+address that reads as layout 3 is still refused. `mesh57_descriptor_relocations`
+and `tests/mesh57_profile_draft_check.py` cover the relocation, a changed
+distance, the two mismatched pixel/section forms, a layout 2 result whose
+offsets read as pointers from +0x78, and the writer refusals.
 
 The source-built `native_fixed_mesh57_constant_{warp,hardware}` tests exercise
 one reviewed MS root-constant block with a deferred guest root. The version 3

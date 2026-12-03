@@ -8,7 +8,7 @@ import tempfile
 from native_direct_mesh_check import assert_readfirstlane_broadcast
 
 
-def mesh_words(swap_values, wave_size=64):
+def mesh_words(swap_values, wave_size=64, branch=False):
     assert wave_size in (32, 64), wave_size
     if wave_size == 64:
         flat_id = [
@@ -28,8 +28,10 @@ def mesh_words(swap_values, wave_size=64):
         base_tri = 0x01204410            # packed (16, 17, 18): upper half of guest wave 0
         wave_delta = 0x01004010          # packed delta (16, 16, 16): *2 -> (48, 49, 50) in wave 1
     return [
-        0xbefc03ff, 0x4080, 0xbf900009,  # GS_ALLOC_REQ: 128 vertices, 4 triangles
         0x9396ff03, 0x40018,             # s_bfe_u32 s22, s3, 0x40018 (guest wave ID)
+        *(  # s_cmp_eq_u32 s22, 0; s_cbranch_scc0 over s_nop: both guest waves rejoin at the allocation.
+            [0xbf068016, 0xbf840001, 0xbf800000] if branch else []),
+        0xbefc03ff, 0x4080, 0xbf900009,  # GS_ALLOC_REQ: 128 vertices, 4 triangles
         *flat_id,
         # Swap the two waves' source values in the control, with the same geometry and barrier.
         swap_op if swap_values else 0x7e0c0300,  # v6 = v0 ^ wave_size, or v_mov_b32 v6, v0
@@ -59,9 +61,9 @@ def mesh_words(swap_values, wave_size=64):
     ]
 
 
-def compile_mesh(compiler, sdk, work, name, swap_values, wave_size=64):
+def compile_mesh(compiler, sdk, work, name, swap_values, wave_size=64, branch=False):
     raw = work / f"{name}.m57"
-    words = mesh_words(swap_values, wave_size)
+    words = mesh_words(swap_values, wave_size, branch)
     raw.write_bytes(struct.pack(f"<{len(words)}I", *words))
     raw.with_suffix(".mslayout").write_text(f"mesh1 128 128 4 2 128 {wave_size}", encoding="ascii")
     mesh = work / f"{name}.dxil"
@@ -93,24 +95,29 @@ def check(compiler, sdk, renderer, backend, work):
 
     for wave_size in (64, 32):
         left, right = 1, wave_size + 1
-        mesh = compile_mesh(compiler, sdk, work, f"broadcast-w{wave_size}", swap_values=False, wave_size=wave_size)
-        assert_readfirstlane_broadcast(subprocess.check_output([dxc, "-dumpbin", mesh], text=True), wave_size)
+        for branch in (False, True):
+            case = "branch-join" if branch else "straight-line"
+            mesh = compile_mesh(compiler, sdk, work, f"broadcast-{case}-w{wave_size}",
+                                swap_values=False, wave_size=wave_size, branch=branch)
+            assert_readfirstlane_broadcast(subprocess.check_output([dxc, "-dumpbin", mesh], text=True), wave_size)
 
-        print(f"wave{wave_size} broadcast: expected red bytes left={left} right={right}", flush=True)
-        run = readback(renderer, backend, mesh, pixel, fixture, left, right)
-        if run.returncode == 77:
-            return 77
-        assert run.returncode == 0 and "pixels=1024 mismatches=0" in run.stdout, (run.stdout, run.stderr)
+            print(f"wave{wave_size} {case} broadcast: expected red bytes left={left} right={right}", flush=True)
+            run = readback(renderer, backend, mesh, pixel, fixture, left, right)
+            if run.returncode == 77:
+                return 77
+            assert run.returncode == 0 and "pixels=1024 mismatches=0" in run.stdout, (run.stdout, run.stderr)
 
-        mutant = compile_mesh(compiler, sdk, work, f"swapped-w{wave_size}", swap_values=True, wave_size=wave_size)
-        print(f"wave{wave_size} swapped broadcast against original reference: expected 1024 mismatches", flush=True)
-        run = readback(renderer, backend, mutant, pixel, fixture, left, right)
-        assert run.returncode == 1 and "Draw reference mismatch" in run.stderr, (run.stdout, run.stderr)
-        assert "pixels=1024 mismatches=1024" in run.stdout, run.stdout
+            mutant = compile_mesh(compiler, sdk, work, f"swapped-{case}-w{wave_size}",
+                                  swap_values=True, wave_size=wave_size, branch=branch)
+            print(f"wave{wave_size} {case} swapped broadcast against original reference: "
+                  "expected 1024 mismatches", flush=True)
+            run = readback(renderer, backend, mutant, pixel, fixture, left, right)
+            assert run.returncode == 1 and "Draw reference mismatch" in run.stderr, (run.stdout, run.stderr)
+            assert "pixels=1024 mismatches=1024" in run.stdout, run.stdout
 
-        print(f"wave{wave_size} swapped broadcast: expected red bytes left={right} right={left}", flush=True)
-        run = readback(renderer, backend, mutant, pixel, fixture, right, left)
-        assert run.returncode == 0 and "pixels=1024 mismatches=0" in run.stdout, (run.stdout, run.stderr)
+            print(f"wave{wave_size} {case} swapped broadcast: expected red bytes left={right} right={left}", flush=True)
+            run = readback(renderer, backend, mutant, pixel, fixture, right, left)
+            assert run.returncode == 0 and "pixels=1024 mismatches=0" in run.stdout, (run.stdout, run.stderr)
     return 0
 
 

@@ -567,7 +567,8 @@ struct GraphicsMaskRegions {
     }
     // Track pairs equal to the initial EXEC, on every path. An inner save
     // followed by a restore may preserve the value even across nested skips.
-    static bool preserves_exec(const Program &p, size_t begin, size_t end, unsigned parent = 126) {
+    static bool preserves_exec(const Program &p, size_t begin, size_t end, unsigned parent = 126,
+                               bool wave32 = false) {
         using Pairs = std::bitset<128>;
         std::vector<std::optional<Pairs>> incoming(end-begin+1);
         incoming.front().emplace().set(126).set(parent);
@@ -577,10 +578,11 @@ struct GraphicsMaskRegions {
             auto known = *at;
             const auto &i = p.code[j];
             const bool was_exec = known[126];
-            const bool copy = i.name == "s_mov_b64" && i.src[0] < 128 && known[i.src[0]];
+            const bool copy = i.name == (wave32 ? "s_mov_b32" : "s_mov_b64") &&
+                i.src[0] < 128 && known[i.src[0]];
             auto clobber = [&](unsigned dst,unsigned count) {
                 for (unsigned n = dst; n < dst + count && n < 128; ++n)
-                    known.reset(n & ~1u);
+                    known.reset(wave32 ? n : n & ~1u);
             };
             clobber(i.dst, scalar_width(i));
             if (auto carry = carry_destination(i)) clobber(*carry,2);
@@ -2197,6 +2199,8 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
     alu.initialize_constants(linked_constants);
     const auto code = stage.full_precision_code();
     program = parse(code, 0, initial, true, true, !stage.wave32, stage.fixed_vertex_abi);
+    PixelLiveMaskKill live_kill;
+    if (pixel && !stage.wave32) live_kill.find(program);
     // A pixel discards when its invocation bit is removed from EXEC and the
     // only remaining work is local ALU plus its color export. The wave-empty
     // shortcut then reaches an empty EXP_NULL/end block. See Victory's pixel
@@ -2392,6 +2396,9 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
     string lane_alive;
     // Exact mode was entered at or after exact_tail, so it holds on the only path from there.
     bool exact_in_tail = false;
+    bool live_kill_saved_wqm = false;
+    // A live-mask save puts raster coverage into lane_alive before narrowing it.
+    bool live_coverage_saved = false;
     std::string parent_predicate, arm_condition, inner_parent;
     bool scalar_entry = true;
     std::set<string> uniform_vector_values;
@@ -2408,6 +2415,7 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
     std::map<string,IndexRange> heap_ranges;
     auto scalar_operand = [](unsigned s) { return s <= 105 || (s >= 128 && s <= 248) || s == 255; };
     auto covered_lane = [&] {
+        if (live_coverage_saved) return lane_alive;
         auto helper = alu.ir.invoke("i1","isHelperLane.i1",221,{},"nounwind readonly");
         alu.ir.dependencies[helper].set(128);
         auto exact = alu.ir.value("xor i1 " + helper + ", true");
@@ -2458,6 +2466,53 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
     };
     auto instruction = [&](const Inst &i, const State &state) {
         const auto pc = alu.graphics_pc = graphics.pc = i.pc;
+        const bool saving_live_mask = pc == live_kill.save;
+        if (saving_live_mask || live_kill.filters.count(pc)) {
+            if (saving_live_mask &&
+                (full_wave.saved || (!alu.graphics_predicate.empty() && !exact_after_wqm) || !straight))
+                refuse(pc, "live-mask kill requires unpartitioned pixel execution");
+            // Live coverage replaces both halves without a reusable compare bit.
+            compare_masks.erase(i.dst);
+            broken_compare_masks.erase(i.dst);
+            alu.write(i.dst, {});
+            alu.write(i.dst + 1, {});
+            if (saving_live_mask) {
+                saved_exec.erase(i.dst);
+                lane_alive = covered_lane();
+                live_coverage_saved = true;
+                live_kill_saved_wqm = whole_quad && !exact_after_wqm;
+            } else {
+                alu.write(128, {});
+            }
+            return;
+        }
+        if (live_kill.compares.count(pc)) {
+            const auto killed = alu.comparison(i);
+            alu.ir.invoke("void", "discard", 82, {{"i1", killed}}, "nounwind");
+            const auto keep = alu.ir.value("xor i1 " + killed + ", true");
+            lane_alive = alu.ir.value("and i1 " + lane_alive + ", " + keep);
+            return;
+        }
+        if (auto restore = live_kill.restores.find(pc); restore != live_kill.restores.end()) {
+            const unsigned coverage = restore->second;
+            if (coverage != live_kill.mask) {
+                const auto tag = alu.graphics_registers.find(512 + coverage);
+                if (tag == alu.graphics_registers.end() || tag->second != "0")
+                    refuse(pc, "live-mask kill requires saved entry coverage");
+                exact_after_wqm = whole_quad;
+            } else if (live_kill_saved_wqm) {
+                // Restoring a WQM live mask re-enables helper lanes in guest EXEC.
+                exact_after_wqm = false;
+            }
+            alu.exact_pixel_entry = exact_after_wqm;
+            alu.graphics_predicate.clear();
+            if (i.name == "s_and_b64") alu.write(128, {});
+            return;
+        }
+        const bool live_suffix = !live_kill.restores.empty() && pc > live_kill.restores.begin()->first;
+        if (live_suffix && whole_quad && !exact_after_wqm && i.enc != Encoding::Export &&
+            !PixelLiveMaskKill::local_tail(i, false))
+            refuse(pc, "live-mask kill without exact coverage requires a lane-local export suffix");
         if (alu.pixel_heap_slot_map && pc<prologue_end && alu.graphics_predicate.empty() &&
             i.name=="s_setreg_imm32_b32" && (i.a&0xffff)==0x881 && i.literal==3) {
             half_rtz=true;
@@ -2546,8 +2601,18 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
         mask_release.broken = &broken_compare_masks;
         if (waterfalls.restores.count(pc)) return;
         if (auto dead=waterfalls.poisoned.find(pc);dead!=waterfalls.poisoned.end())
-            for (unsigned reg:dead->second) alu.write(reg,{});
-        if (waterfalls.exits.count(pc)) alu.write(128,"0"); // no remaining lanes
+            for (unsigned reg:dead->second) {
+                alu.write(reg,{});
+                const unsigned mask=stage.wave32 ? reg : reg&~1u;
+                saved_exec.erase(mask);
+                invariant_entry_masks.erase(mask);
+                compare_masks.erase(mask);
+                broken_compare_masks.erase(mask);
+            }
+        if (waterfalls.exits.count(pc)) {
+            alu.write(128,"0"); // no remaining lanes
+            compare_scc_unknown=false;
+        }
         if (auto access=waterfalls.accesses.find(pc);access!=waterfalls.accesses.end()) {
             const auto &which=access->second;
             auto key=alu.read(which.key);
@@ -2563,6 +2628,14 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
             const auto &descriptor=state.at(((i.b>>16)&31)*4);
             if (descriptor.definition!=which.descriptor_pc || !alu.graphics_predicate.empty())
                 refuse(pc,"waterfall requires the selected descriptor and its enclosing pixel coverage");
+            const unsigned base_slot=descriptor.offset/32;
+            if (last>0x07ffffffu-base_slot)
+                refuse(pc,"waterfall descriptor span crosses a 32-bit descriptor-byte wrap");
+            if (base_slot) {
+                key=alu.ir.binary("add",key,to_string(base_slot));
+                first+=base_slot;
+                last+=base_slot;
+            }
             DirectCompute::PixelHeapIndex lanes_key{key,first,last,true};
             if (which.table!=compute_resource_heap) lanes_key.table=which.table;
             alu.image_io(i,state,lanes_key);
@@ -2995,7 +3068,7 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
             ((i.enc == Encoding::Vopc && i.name.size() >= 6 && i.name.substr(0, 6) == "v_cmp_" &&
               i.name.find("class") == std::string_view::npos) ||
              i.name == "v_cndmask_b32");
-        if (exact_after_wqm && !exact_mask_select && i.enc != Encoding::Smem && i.enc != Encoding::Sopp &&
+        if (exact_after_wqm && !live_suffix && !exact_mask_select && i.enc != Encoding::Smem && i.enc != Encoding::Sopp &&
             i.enc != Encoding::Sop1 && i.enc != Encoding::Sop2 && i.enc != Encoding::Sopk &&
             i.enc != Encoding::Export &&
             !(i.name == "v_mov_b32" && i.dst >= 256 && !i.dpp_control && !i.subword) &&

@@ -144,6 +144,9 @@ SUPPORTED_INSTRUCTIONS_REGEX = [
     r"s_setreg_imm32_b32\s+hwreg\(HW_REG_MODE, 2, 2\),\s+[03]",
     # s_round_mode keeping binary32 at nearest even and writing MODE[3:2] = 0 or 3, as pixel_aot lowers it.
     r"s_round_mode\s+0x[0c]",
+    # s_denorm_mode writes MODE[7:4]. pixel_aot tracks all 16 values; a float operation under a non-preserving
+    # field is refused at that operation. The scanner lists the decimal SIMM16[3:0] spellings it accepts.
+    r"s_denorm_mode\s+(?:[0-9]|1[0-5])",
     r"s_waitcnt_expcnt\s+(?:(?:null|s\d+),\s*)?(?:0x[0-7]|[0-7])",
     # SOPK wait forms: only null as the SGPR (reads as 0) and a count of 0..63, as in pixel_aot.
     r"s_waitcnt_(?:vmcnt|lgkmcnt|vscnt)\s+null,\s*(?:0x(?:0?[0-9a-f]|[1-3][0-9a-f])|[0-9]|[1-5][0-9]|6[0-3])",
@@ -325,6 +328,35 @@ if PIXEL_VOP2_F16_FUSED_SCALE:
     SUPPORTED_INSTRUCTIONS_REGEX.append(
         rf"v_(?:{'|'.join(map(re.escape, PIXEL_VOP2_F16_FUSED_SCALE))})_f16_e32\s+{INT16_VGPR},\s+{F16_ARITH_SOURCE},\s+{INT16_VGPR}"
     )
+    # Their VOP3 spellings take any source the e32 src0 accepts for v_fmac, and a signed 16-bit integer
+    # (VGPR, SGPR, inline integer or 16-bit literal) for the v_ldexp exponent.  Proof is a translator decision.
+    SUPPORTED_INSTRUCTIONS_REGEX.append(
+        rf"v_fmac_f16_e64\s+{INT16_VGPR},\s+{F16_ARITH_SOURCE},\s+{F16_ARITH_SOURCE}"
+    )
+    SUPPORTED_INSTRUCTIONS_REGEX.append(
+        rf"v_ldexp_f16_e64\s+{INT16_VGPR},\s+{F16_ARITH_SOURCE},\s+{INT16_SOURCE}"
+    )
+# The two VOP2 literal multiply-adds print S0, K, S1 for v_fmamk_f16 and S0, S1, K for v_fmaak_f16.  The literal is
+# a 32-bit hex word whose low half is read; a wider literal, a modifier or a missing K does not match.
+SUPPORTED_INSTRUCTIONS_REGEX.append(
+    rf"v_fmamk_f16(?:_e32)?\s+{INT16_VGPR},\s+{F16_ARITH_SOURCE},\s+0x[0-9a-f]{{1,8}},\s+{F16_ARITH_SOURCE}"
+)
+SUPPORTED_INSTRUCTIONS_REGEX.append(
+    rf"v_fmaak_f16(?:_e32)?\s+{INT16_VGPR},\s+{F16_ARITH_SOURCE},\s+{F16_ARITH_SOURCE},\s+0x[0-9a-f]{{1,8}}"
+)
+# VOP3 binary16 fused multiply-add and div_fixup.  div_fixup also accepts statically known non-finite sources, which
+# this syntactic scan cannot see; its three operands use the same source set.
+SUPPORTED_INSTRUCTIONS_REGEX.append(
+    rf"v_fma_f16(?:_e64)?\s+{INT16_VGPR},\s+{F16_ARITH_SOURCE},\s+{F16_ARITH_SOURCE},\s+{F16_ARITH_SOURCE}"
+)
+SUPPORTED_INSTRUCTIONS_REGEX.append(
+    rf"v_div_fixup_f16(?:_e64)?\s+{INT16_VGPR},\s+{F16_ARITH_SOURCE},\s+{F16_ARITH_SOURCE},\s+{F16_ARITH_SOURCE}"
+)
+# VOP2 v_dot2c_f32_f16 reads both halves of S0 and S1 and a binary32 accumulator in vdst.  S0 takes any proven word
+# (a binary16 inline constant, 0, a 16- or 32-bit literal, a VGPR or an SGPR); S1 is a VGPR in the VOP2 encoding.
+SUPPORTED_INSTRUCTIONS_REGEX.append(
+    rf"v_dot2c_f32_f16\s+{INT16_VGPR},\s+(?:{F16_ARITH_SOURCE}|0x[0-9a-f]{{1,8}}),\s+{INT16_VGPR}"
+)
 if PIXEL_VOP1_F16_ROUND:
     _vop1_f16_round = "|".join(map(re.escape, PIXEL_VOP1_F16_ROUND))
     SUPPORTED_INSTRUCTIONS_REGEX.append(
@@ -537,6 +569,7 @@ KNOWN_RDNA2_BASE_OPCODES |= (
         "v_cvt_norm_i16_f16", "v_cvt_norm_u16_f16",
         "v_frexp_mant_f16", "v_frexp_exp_i16_f16",
         "v_fmac_f16", "v_max_f16", "v_min_f16", "v_ldexp_f16", "v_pk_fmac_f16",
+        "v_dot2c_f32_f16", "v_fmaak_f16", "v_fmamk_f16",
     }
     | {name for name, _, _ in MUBUF_OPS.values()}
     | {name for name, _, _ in MTBUF_OPS.values()}

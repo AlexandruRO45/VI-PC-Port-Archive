@@ -1,15 +1,15 @@
 # Xbox2Windows GitHub export
 
-Issues, pull requests and comments from `R0Y00/Xbox2Windows`, exported from the GitHub REST API on 2026-12-02.
+Issues, pull requests and comments from `R0Y00/Xbox2Windows`, exported from the GitHub REST API on 2026-12-03.
 
 Each file in `data/` is gzipped JSON Lines: one API object per line, unchanged.
 
 | File | Contents | Items |
 |---|---|---|
-| `issues_and_prs.jsonl.gz` | every issue and PR (title, body, labels, state, author) | 1,656 |
-| `pulls.jsonl.gz` | PR details (head and base branch, merge state) | 3,372 |
-| `issue_comments.jsonl.gz` | conversation comments on issues and PRs | 8,694 |
-| `review_comments.jsonl.gz` | inline code-review comments | 734 |
+| `issues_and_prs.jsonl.gz` | every issue and PR (title, body, labels, state, author) | 1,657 |
+| `pulls.jsonl.gz` | PR details (head and base branch, merge state) | 3,378 |
+| `issue_comments.jsonl.gz` | conversation comments on issues and PRs | 8,714 |
+| `review_comments.jsonl.gz` | inline code-review comments | 735 |
 | `labels.jsonl.gz` | labels | 12 |
 | `releases.jsonl.gz` | release notes (attached files are not archived) | 1 |
 
