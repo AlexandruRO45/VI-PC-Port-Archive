@@ -441,7 +441,9 @@ if ($FsrFrameGen) { $settings.LEONIDA_FSR_FRAMEGEN = '1' }
 # Streamline files are here and the title upscales by itself (-Resolution: its depth and motion vectors are the
 # G-buffer pass's, fg.rs). Series X at -Resolution 1080 on an RTX 4060 Ti (2026-11-28): 15 frames rendered, 29
 # shown. It generates only while the game's window has the focus. -NoFrameGen leaves it off (Smooth Motion then).
-if (-not $FrameGen -and -not $NoFrameGen -and ($Resolution -or $Lowest) -and $StreamlineDir) {
+# Never by itself with ray tracing (software or hardware): turning ray tracing on does not turn frame generation on;
+# with it, frame generation runs only when asked for (-FrameGen, the F1 menu, LEONIDA_FRAME_GEN), rules below.
+if (-not $FrameGen -and -not $NoFrameGen -and ($Resolution -or $Lowest) -and -not $RayTracing -and -not $HardwareRT -and $StreamlineDir) {
     $card = try { (Get-CimInstance Win32_VideoController -ErrorAction Stop | ForEach-Object { $_.Name }) -join ';' } catch { '' }
     if ($card -match 'RTX\s*(40|50)\d\d') {
         $settings.LEONIDA_FRAME_GEN = '2'

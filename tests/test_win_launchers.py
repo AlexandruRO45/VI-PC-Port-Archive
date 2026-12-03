@@ -165,6 +165,7 @@ $options = @{
 $ErrorActionPreference = 'Stop'
 function Get-CimInstance {
     param([string]$ClassName)
+    if ($ClassName -eq 'Win32_VideoController') { return [pscustomobject]@{ Name = 'NVIDIA GeForce RTX 4070' } }
     if ($ClassName -ne 'Win32_OperatingSystem') { throw "Unexpected CIM query: $ClassName" }
     [pscustomobject]@{ BuildNumber = '26100' }
 }
@@ -202,6 +203,12 @@ Show-Case 'X-24' 24GB @{ SeriesX = $true }
 Show-Case 'X-8-unlocked' 8GB @{ SeriesX = $true; More = @{ LEONIDA_FG_WITH_RT = '1' } }
 Show-Case 'S-8-off' 8GB @{ More = @{ LEONIDA_FG_WITH_RT = '0' } }
 Show-Case 'X-unknown' 0 @{ SeriesX = $true }
+# No -FrameGen: the automatic 2x of RTX 40/50 (with -Lowest) never comes with ray tracing, and does without it.
+$options.Remove('FrameGen')
+Show-Case 'S-auto-hwrt' 8GB @{ Lowest = '1080' }
+$options.Remove('HardwareRT')
+Show-Case 'S-auto-rt' 8GB @{ Lowest = '1080'; RayTracing = $true }
+Show-Case 'S-auto-none' 8GB @{ Lowest = '1080' }
 """
             env = {name: value for name, value in os.environ.items() if not name.upper().startswith("LEONIDA_")}
             env.update(TEST_NVIDIA_LAUNCHER=str(launcher), TEST_NVIDIA_EXE=str(executable),
@@ -220,6 +227,9 @@ Show-Case 'X-unknown' 0 @{ SeriesX = $true }
                 "X-8-unlocked": "fg=2 with_rt=1",   # -More LEONIDA_FG_WITH_RT=1 keeps it under 20 GB
                 "S-8-off": "fg= with_rt=0",         # LEONIDA_FG_WITH_RT=0 leaves it off
                 "X-unknown": "fg=2 with_rt=1",      # memory unknown (0): not held back
+                "S-auto-hwrt": "fg= with_rt=",      # ray tracing on: no automatic frame generation
+                "S-auto-rt": "fg= with_rt=",        # the same with software ray tracing
+                "S-auto-none": "fg=2 with_rt=",     # without ray tracing the automatic 2x stays
             }, result.stdout + result.stderr)
 
     def test_static_quoting_and_no_pause_guards(self) -> None:
