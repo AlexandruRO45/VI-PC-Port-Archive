@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T10:16:56Z",
+  "generated_at": "2026-12-03T10:21:47Z",
   "counts": {
     "total_open_scanned": 902,
     "gate_passing_candidates": 431,
@@ -2920,6 +2920,36 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 431,
+      "title": "TLS: installing an image leaves other threads' blocks to the loader",
+      "url": "https://github.com/xcl-dev/xcl/pull/431",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "30378b241ece56458ce639e1e3a8bc33ffa03d1a",
+      "updated_at": "2026-12-03T10:20:16Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 2,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run cargo test -p xcl --lib with several test threads repeatedly and confirm no 0xC0000005. Check that a thread started before install sees the image template in its own TLS block.",
+      "red_flags": [
+        "Template is silently truncated to MAX_CARRIER_TEMPLATE, so images with larger TLS templates get incomplete blocks with no warning.",
+        "Relies on ntdll filling existing threads' blocks from a dynamically loaded DLL's template; the thread-race test that checks this is cut off ",
+        "fill_existing_threads removal may leave fill_block, tls_block_of, or the NtQueryInformationThread and ThreadBasicInformation imports unused,"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3734,
       "title": "D3D12.X: retain reserved backing through the final tile mapping",
       "url": "https://github.com/xcl-dev/xcl/pull/3734",
@@ -5222,34 +5252,6 @@
       "red_flags": [
         "Names loop after the change is not shown in the diff; check that name entries whose index falls past the break point do not reference missin",
         "Unit test covers only one Base value and two functions; no release-build run is evidenced for the wrap case."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 431,
-      "title": "TLS: installing an image leaves other threads' blocks to the loader",
-      "url": "https://github.com/xcl-dev/xcl/pull/431",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "30378b241ece56458ce639e1e3a8bc33ffa03d1a",
-      "updated_at": "2026-12-03T09:44:10Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 2,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run cargo test -p xcl --lib with several test threads repeatedly and confirm no 0xC0000005. Check that a thread started before install sees the image template in its own TLS block.",
-      "red_flags": [
-        "Template is silently truncated to MAX_CARRIER_TEMPLATE, so images with larger TLS templates get incomplete blocks with no warning.",
-        "Relies on ntdll filling existing threads' blocks from a dynamically loaded DLL's template; the thread-race test that checks this is cut off ",
-        "fill_existing_threads removal may leave fill_block, tls_block_of, or the NtQueryInformationThread and ThreadBasicInformation imports unused,"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
