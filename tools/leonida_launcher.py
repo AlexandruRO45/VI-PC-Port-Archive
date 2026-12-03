@@ -1256,12 +1256,13 @@ def display_adapters(read=None) -> list[str]:
 
 def card_memory(value) -> int:
     """A qwMemorySize value in bytes: the QWORD's number, or its 8 bytes when a driver wrote it as binary; 0 when
-    there is none or it is of another kind (unknown, as in play-nvidia.ps1)."""
+    there is none or it is of another kind, a shorter or longer byte array included (unknown, as in play-nvidia.ps1,
+    which reads exactly the same values)."""
     if isinstance(value, bool):
         return 0
     if isinstance(value, int):
         return max(value, 0)
-    if isinstance(value, (bytes, bytearray)) and 0 < len(value) <= 8:
+    if isinstance(value, (bytes, bytearray)) and len(value) == 8:
         return int.from_bytes(bytes(value), "little")
     return 0
 

@@ -160,7 +160,7 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
   32.0.16.2147), Python, Tk and Windows versions, the RAM and Windows' commit limit, the switches and variables PLAY
   passes, and whether the game folder holds the game. No folder names: they can carry the user's name.
 - **Controls**: the keyboard and mouse binds of the D3D12 runtime's stand-in pad, `LEONIDA_KBM_BINDS`
-  ([gameinput.md](gameinput.md#your-own-binds-leonida_kbm_binds); the runtime reads it once #3276 is in). The
+  ([gameinput.md](gameinput.md), "Your own binds"; the runtime reads it once #3276 is in). The
   main default keys in short, then the player's binds as rows: where (Both, On foot, In a vehicle), the key
   (its button reads "Press a key…" and takes the next key or the left or right mouse button; Esc cancels; F1,
   F3, F4, F8, F9, Alt, Caps Lock and keys the runtime cannot read are refused with a red line) and the pad input
