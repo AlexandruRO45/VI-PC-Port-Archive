@@ -214,6 +214,18 @@ impl Bits<'_> {
         (v << (24 + self.pos % 8) >> 32) as u32
     }
 
+    fn peek_prefix(&self) -> usize {
+        // Nine bits fit in two bytes even when the first byte contributes
+        // only one bit. Like peek32, pad past the physical end with zero.
+        let bytes = self.data.get(self.pos / 8..).unwrap_or_default();
+        let word = match bytes {
+            [first, second, ..] => u16::from_be_bytes([*first, *second]),
+            [first] => u16::from_be_bytes([*first, 0]),
+            [] => 0,
+        };
+        usize::from((word << (self.pos % 8)) >> (16 - PREFIX_BITS))
+    }
+
     fn read(&mut self, n: u32) -> u32 {
         if n == 0 {
             return 0;
@@ -240,11 +252,20 @@ impl Bits<'_> {
     }
 }
 
+const PREFIX_BITS: u32 = 9;
+const PREFIX_COUNT: usize = 1 << PREFIX_BITS;
+
+enum Prefix {
+    Symbol { value: i32, bits: u8 },
+    Search { first: u16, end: u16 },
+}
+
 /// A prefix code built like FFmpeg's `ff_vlc_init_from_lengths`: codes are
 /// handed out in table order, each the next free one of its length.
 struct Vlc {
     /// Left-aligned code, length, symbol; sorted by code.
     codes: Vec<(u32, u8, i32)>,
+    prefix: [Prefix; PREFIX_COUNT],
 }
 
 impl Vlc {
@@ -255,13 +276,35 @@ impl Vlc {
             codes.push((code as u32, len, symbol));
             code += 1 << (32 - len);
         }
-        Vlc { codes }
+        let prefix = std::array::from_fn(|index| {
+            let low = (index as u32) << (32 - PREFIX_BITS);
+            let high = low | (u32::MAX >> PREFIX_BITS);
+            let first = codes.partition_point(|c| c.0 <= low) - 1;
+            let end = codes.partition_point(|c| c.0 <= high);
+            if end == first + 1 {
+                let (_, bits, value) = codes[first];
+                Prefix::Symbol { value, bits }
+            } else {
+                Prefix::Search {
+                    first: u16::try_from(first).expect("XMA codebook fits in u16"),
+                    end: u16::try_from(end).expect("XMA codebook fits in u16"),
+                }
+            }
+        });
+        Vlc { codes, prefix }
     }
 
     fn read(&self, bits: &mut Bits) -> i32 {
-        let v = bits.peek32();
-        let i = self.codes.partition_point(|c| c.0 <= v) - 1;
-        let (_, len, symbol) = self.codes[i];
+        let (len, symbol) = match self.prefix[bits.peek_prefix()] {
+            Prefix::Symbol { value, bits } => (bits, value),
+            Prefix::Search { first, end } => {
+                let candidates = &self.codes[first as usize..end as usize];
+                let value = bits.peek32();
+                let index = candidates.partition_point(|c| c.0 <= value) - 1;
+                let (_, len, symbol) = candidates[index];
+                (len, symbol)
+            }
+        };
         bits.pos += len as usize;
         symbol
     }
@@ -1220,6 +1263,174 @@ mod tests {
             if value >> (n as usize - 1 - i) & 1 == 1 {
                 data[(pos + i) / 8] |= 1 << (7 - (pos + i) % 8);
             }
+        }
+    }
+
+    #[test]
+    fn vlc_prefix_matches_the_original_search_at_every_boundary() {
+        let c = codes();
+        for table in [
+            &c.scale,
+            &c.scale_rl,
+            &c.coef[0],
+            &c.coef[1],
+            &c.vec4,
+            &c.vec2,
+            &c.vec1,
+        ] {
+            // Within an interval between these boundaries, both searches
+            // use the same entry as at its start.
+            let boundaries = table
+                .codes
+                .iter()
+                .map(|&(start, _, _)| start)
+                .chain((0..PREFIX_COUNT as u32).map(|n| n << (32 - PREFIX_BITS)))
+                .chain([u32::MAX]);
+            for boundary in boundaries {
+                for word in [boundary, boundary.saturating_sub(1)] {
+                    let i = table.codes.partition_point(|c| c.0 <= word) - 1;
+                    let (_, len, symbol) = table.codes[i];
+                    for pos in 0..8 {
+                        let mut data = [0; 5];
+                        put_bits(&mut data, pos, 32, word);
+                        let mut bits = Bits {
+                            data: &data,
+                            pos,
+                            end: pos + 32,
+                        };
+                        assert_eq!(
+                            table.read(&mut bits),
+                            symbol,
+                            "word {word:#010x}, bit {pos}"
+                        );
+                        assert_eq!(bits.pos, pos + len as usize);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn vlc_prefix_zero_pads_past_the_last_input_byte() {
+        for byte in 0..=u8::MAX {
+            for pos in 0..16 {
+                let bits = Bits {
+                    data: &[byte],
+                    pos,
+                    end: 8,
+                };
+                assert_eq!(
+                    bits.peek_prefix(),
+                    (bits.peek32() >> (32 - PREFIX_BITS)) as usize
+                );
+            }
+        }
+    }
+
+    /// One full subframe per channel, no stereo transform, flat scale
+    /// factors, and a mixture of short and long vector coefficients.
+    fn synthetic_stereo_frame(decoder: &Decoder, seed: usize, groups: usize) -> (Vec<u8>, usize) {
+        let c = codes();
+        let short: Vec<_> = c
+            .vec4
+            .codes
+            .iter()
+            .copied()
+            .filter(|&(_, width, symbol)| symbol > 0 && u32::from(width) <= PREFIX_BITS)
+            .collect();
+        let long: Vec<_> = c
+            .vec4
+            .codes
+            .iter()
+            .copied()
+            .filter(|&(_, width, symbol)| symbol > 0 && u32::from(width) > PREFIX_BITS)
+            .collect();
+        let find = |table: &Vlc, symbol| {
+            table
+                .codes
+                .iter()
+                .copied()
+                .find(|code| code.2 == symbol)
+                .unwrap()
+        };
+
+        let mut data = vec![0; 2 * PACKET_BYTES];
+        let mut pos = LENGTH_BITS as usize;
+        let mut put = |width, value| {
+            put_bits(&mut data, pos, width, value);
+            pos += width as usize;
+        };
+        let code = |put: &mut dyn FnMut(u32, u32), (word, len, _): (u32, u8, i32)| {
+            put(len.into(), word >> (32 - len));
+        };
+        put(2, 0b10); // fixed, full-length subframes
+        put(10, 0); // no post-processing, gain or trim
+        put(5, 0b00010); // no extended header or channel transform
+        put(3, 0b111); // both transmit, explicit vector counts
+        put(8, groups as u32);
+        put(8, groups as u32);
+        put(11, 0); // default quantizer, no channel modifiers
+        for _ in 0..2 {
+            put(2, 0);
+            for _ in 0..decoder.num_sfb[0] {
+                code(&mut put, find(&c.scale, 0));
+            }
+        }
+        for channel in 0..2 {
+            put(1, channel as u32);
+            for i in 0..groups {
+                let group = if (seed + channel + i).is_multiple_of(4) {
+                    &long
+                } else {
+                    &short
+                };
+                let entry = group[(seed + 13 * channel + 17 * i) % group.len()];
+                code(&mut put, entry);
+                for shift in [12, 8, 4, 0] {
+                    if (entry.2 >> shift) & 0xf != 0 {
+                        put(1, ((seed + i + channel + shift) & 1) as u32);
+                    }
+                }
+            }
+            if 4 * groups < FRAME_SAMPLES {
+                code(&mut put, find(&c.coef[channel], 1)); // end of coefficients
+            }
+        }
+        let bits = pos + 2;
+        put_bits(&mut data, 0, LENGTH_BITS, bits as u32);
+        data.truncate(bits.div_ceil(8));
+        (data, bits)
+    }
+
+    #[test]
+    #[ignore = "benchmark"]
+    fn xma_synthetic_decode_throughput() {
+        use std::{hint::black_box, time::Instant};
+
+        for groups in [FRAME_SAMPLES / 4, 8] {
+            let mut decoder = Decoder::new(2, 48_000);
+            let frames: Vec<_> = (0..32)
+                .map(|seed| synthetic_stereo_frame(&decoder, seed, groups))
+                .collect();
+            let mut out = Vec::with_capacity(2 * FRAME_SAMPLES);
+            let mut rates = [0.0; 7];
+            for rate in &mut rates {
+                decoder.reset();
+                let start = Instant::now();
+                for _ in 0..160 {
+                    for (data, len) in &frames {
+                        out.clear();
+                        decoder.decode(black_box(data), *len, &mut out).unwrap();
+                        black_box(&out);
+                    }
+                }
+                *rate = 5120.0 / start.elapsed().as_secs_f64();
+            }
+            rates.sort_by(f64::total_cmp);
+            println!(
+                "{groups} vector groups/channel: {:.0} frames/s (median of seven)",
+                rates[3]
+            );
         }
     }
 
