@@ -517,7 +517,8 @@ namespace Foxhound
         public bool Live;   // takes effect at once, in a running game
         public Opt(string key, string label, bool live, string otherwise, string[] values, string[] names, string hint)
         {
-            Key = key; Label = label; Live = live; Otherwise = otherwise; Values = values; Names = names; Hint = hint;
+            Key = key; Label = Loc.T(label); Live = live; Otherwise = otherwise; Values = values;
+            Names = Loc.T(names); Hint = Loc.T(hint);
         }
     }
 
@@ -1182,7 +1183,7 @@ namespace Foxhound
         public static Button Button(string text, bool accent)
         {
             Button b = new Button();
-            b.Text = text;
+            b.Text = Loc.T(text);
             b.FlatStyle = FlatStyle.Flat;
             b.FlatAppearance.BorderColor = accent ? Accent : Color.FromArgb(70, 75, 88);
             b.BackColor = accent ? Accent : Panel;
@@ -1195,7 +1196,7 @@ namespace Foxhound
         public static Label Label(string text, Font font, Color color)
         {
             Label l = new Label();
-            l.Text = text; l.Font = font; l.ForeColor = color; l.BackColor = Color.Transparent; l.AutoSize = true;
+            l.Text = Loc.T(text); l.Font = font; l.ForeColor = color; l.BackColor = Color.Transparent; l.AutoSize = true;
             return l;
         }
     }
@@ -1229,7 +1230,7 @@ namespace Foxhound
             {
                 using (FolderBrowserDialog d = new FolderBrowserDialog())
                 {
-                    d.Description = description;
+                    d.Description = Loc.T(description);
                     d.ShowNewFolderButton = newFolder;
                     if (Directory.Exists(Chosen)) d.SelectedPath = Chosen;
                     if (d.ShowDialog(this) == DialogResult.OK) box.Text = d.SelectedPath;
@@ -1241,6 +1242,7 @@ namespace Foxhound
             cancel.Location = new Point(520, 162); cancel.Width = 100; cancel.DialogResult = DialogResult.Cancel;
             AcceptButton = ok; CancelButton = cancel;
             Controls.AddRange(new Control[] { what, how, box, browse, ok, cancel });
+            Loc.Apply(this);
         }
 
         // The folder given, null when the dialog was left or nothing was entered.
@@ -1341,12 +1343,12 @@ namespace Foxhound
         {
             string more = "";
             if (o.Key == "dlss" && !Settings.DlssUsable(store, card) || o.Key == "framegen" && !Settings.DlssUsable(store, card) && store.Get("framegen", "0") != "lossless")
-                more = Settings.SeriesS(store) ? " (Not with the Series S profile.)"
-                    : !card.Nvidia && card.Gb > 0 ? " (No NVIDIA card found.)" : " (Set the Streamline folder in the launcher window first.)";
+                more = Settings.SeriesS(store) ? Loc.T(" (Not with the Series S profile.)")
+                    : !card.Nvidia && card.Gb > 0 ? Loc.T(" (No NVIDIA card found.)") : Loc.T(" (Set the Streamline folder in the launcher window first.)");
             string ffxWhy = Settings.FfxProblem(store.Get("fidelityfx_dir", ""));
             if (ffxWhy != null && (o.Key == "fsr" || o.Key == "framegen" && store.Get("framegen", "0") == "fsr"))
-                more += " (FSR is off: " + ffxWhy + ". Set the FidelityFX folder in the launcher window.)";
-            Hint.Text = o.Hint + more;
+                more += "（FSR 已关闭：" + Loc.T(ffxWhy) + "。请在启动器窗口设置 FidelityFX 文件夹。）";
+            Hint.Text = Loc.T(o.Hint) + more;
         }
 
         void OnPick(object sender, EventArgs e)
@@ -1428,6 +1430,7 @@ namespace Foxhound
             skip.Visible = false;
             skip.Click += delegate { skip.Enabled = false; if (Skipped != null) Skipped(); };
             Controls.AddRange(new Control[] { head, stage, bar, detail, skip, cancel });
+            Loc.Apply(this);
         }
 
         // done < 0 or total <= 0: no known end (the bar runs to and fro).
@@ -1436,8 +1439,8 @@ namespace Foxhound
 
         public void Show_(string stageText, string detailText, int done, int total)
         {
-            stage.Text = stageText;
-            detail.Text = detailText;
+            stage.Text = Loc.T(stageText);
+            detail.Text = Loc.T(detailText);
             if (total > 0 && done >= 0)
             {
                 bar.Style = ProgressBarStyle.Continuous;
@@ -1653,6 +1656,7 @@ namespace Foxhound
             done.Click += delegate { Close(); };
             Controls.AddRange(new Control[] { mouse, sl, sensitivity, invert, defaults, done });
             ClientSize = new Size(24 + 880 + 24, my + 26 + 34 + 20 + 36);
+            Loc.Apply(this);
             Fill();
         }
 
@@ -1766,6 +1770,7 @@ namespace Foxhound
             };
             Controls.AddRange(new Control[] { head, note, panel, waiting, other, back, keys, restart, quit });
             ClientSize = new Size(680, by + 34 + 26);
+            Loc.Apply(this);
             KeyDown += delegate(object sender, KeyEventArgs e) { if ((e.KeyCode == Keys.Escape || e.KeyCode == Keys.F1) && Back != null) Back(); };
             Paint += delegate(object sender, PaintEventArgs e)
             {
@@ -1782,7 +1787,7 @@ namespace Foxhound
         void Count()
         {
             int n = panel.WaitingForRestart();
-            waiting.Text = n == 0 ? "" : n == 1 ? "1 changed setting takes effect after a restart of the game." : n + " changed settings take effect after a restart of the game.";
+            waiting.Text = n == 0 ? "" : n == 1 ? Loc.T("1 changed setting takes effect after a restart of the game.") : string.Format(Loc.T("{0} changed settings take effect after a restart of the game."), n);
         }
 
         public void Refill() { panel.Fill(); Count(); }
@@ -1962,7 +1967,7 @@ namespace Foxhound
             recommend.Enter += delegate { panel.Hint.Text = "Checks this PC (graphics card and its memory, monitor resolution and refresh rate, RAM, processor threads, Windows' GPU scheduling) and proposes the settings for the highest frame rate that keeps the picture. Nothing changes before you agree."; };
             recommend.Click += delegate
             {
-                if (Recommended.Ask(this, store, card, false)) { panel.Fill(); status.Text = "The recommended settings are set."; }
+                if (Recommended.Ask(this, store, card, false)) { panel.Fill(); status.Text = Loc.T("The recommended settings are set."); }
             };
             Controls.AddRange(new Control[] { head, sub, recommend, panel, extraLabel, extraBox, status, play, keys, shortcut, logs, quit });
             if (landscape) Controls.Add(panel.Hint);
@@ -1973,7 +1978,7 @@ namespace Foxhound
             Shown += delegate
             {
                 if (!invalidStreamline) { FirstStart(); return; }
-                status.Text = "--streamline needs the unpacked SDK folder or the folder containing sl.interposer.dll.";
+                status.Text = Loc.T("--streamline needs the unpacked SDK folder or the folder containing sl.interposer.dll.");
                 if (playAtOnce) { Console.Error.WriteLine(status.Text); Environment.ExitCode = 1; Close(); }
             };
             FormClosing += delegate(object sender, FormClosingEventArgs e)
@@ -1983,6 +1988,7 @@ namespace Foxhound
                 if (game != null && !quitting) { e.Cancel = true; Hide(); }
             };
             ShowPaths();
+            Loc.Apply(this);
             Shown += delegate { CheckProfile(); };
             panel.Fill();
         }
@@ -1994,7 +2000,7 @@ namespace Foxhound
         {
             string exe = store.Get("game_exe", "");
             if (exe.Length == 0 || !File.Exists(exe) || !File.Exists(Victory)) { ShowProfile("not-loaded"); return; }
-            profileBox.Text = "checking...";
+            profileBox.Text = Loc.T("checking...");
             System.Threading.ThreadPool.QueueUserWorkItem(delegate
             {
                 string answer = AskVictory("title-profile status \"" + exe + "\"");
@@ -2011,7 +2017,7 @@ namespace Foxhound
             profileKnown = true;
             Settings.ProfileState = answer;
             string state = Settings.ProfileState;
-            if (state.StartsWith("loaded ")) profileBox.Text = "loaded";
+            if (state.StartsWith("loaded ")) profileBox.Text = Loc.T("loaded");
             else if (state.StartsWith("other-version ")) profileBox.Text = "for another version of the game: not loaded (" + Settings.NeedsProfile + ": 1440p, DLSS, FSR, 40/60 fps)";
             else if (state.StartsWith("refused ")) profileBox.Text = "not loaded: " + state.Substring(8);
             else profileBox.Text = "not loaded (" + Settings.NeedsProfile + ": 1440p and ultrawide output, DLSS, FSR, 40/60 fps)";
@@ -2023,15 +2029,15 @@ namespace Foxhound
         void LoadProfile()
         {
             string exe = store.Get("game_exe", "");
-            if (exe.Length == 0 || !File.Exists(exe)) { status.Text = "Choose the game folder first."; return; }
+            if (exe.Length == 0 || !File.Exists(exe)) { status.Text = Loc.T("Choose the game folder first."); return; }
             using (OpenFileDialog d = new OpenFileDialog())
             {
                 d.Title = "Title profile (profile.toml, with its table files beside it)";
                 d.Filter = "Title profile|profile.toml|TOML files|*.toml";
                 if (d.ShowDialog(this) != DialogResult.OK) return;
                 string answer = AskVictory("title-profile install \"" + d.FileName + "\" \"" + exe + "\"");
-                if (answer.StartsWith("loaded ")) status.Text = "Title profile: loaded.";
-                else if (answer.StartsWith("other-version ")) status.Text = "Title profile: for another version of the game, not loaded.";
+                if (answer.StartsWith("loaded ")) status.Text = Loc.T("Title profile: loaded.");
+                else if (answer.StartsWith("other-version ")) status.Text = Loc.T("Title profile: for another version of the game, not loaded.");
                 else status.Text = "Title profile: not loaded (" + answer + ").";
             }
             CheckProfile();
@@ -2077,20 +2083,20 @@ namespace Foxhound
         void ShowPaths()
         {
             string exe = store.Get("game_exe", "");
-            gameBox.Text = exe.Length > 0 ? Path.GetDirectoryName(exe) : "(not set)";
+            gameBox.Text = exe.Length > 0 ? Path.GetDirectoryName(exe) : Loc.T("(not set)");
             string sl = Settings.StreamlineDir(store);
-            streamlineBox.Text = sl.Length > 0 ? sl : "(not set: no DLSS)";
+            streamlineBox.Text = sl.Length > 0 ? sl : Loc.T("(not set: no DLSS)");
             string ffx = Settings.FidelityFxDir(store);
-            fidelityfxBox.Text = ffx.Length > 0 ? ffx : "(not set: no FSR)";
+            fidelityfxBox.Text = ffx.Length > 0 ? ffx : Loc.T("(not set: no FSR)");
             string cache = Settings.CacheDir(store);
-            cacheBox.Text = cache.Length > 0 ? cache : "(default: " + Settings.DefaultCacheDir + ")";
+            cacheBox.Text = cache.Length > 0 ? cache : string.Format(Loc.T("(default: {0})"), Settings.DefaultCacheDir);
         }
 
         void FirstStart()
         {
             if (!File.Exists(Victory))
             {
-                status.Text = "victory.exe is not beside this launcher. Keep the files of the release together.";
+                status.Text = Loc.T("victory.exe is not beside this launcher. Keep the files of the release together.");
                 return;
             }
             string exe = store.Get("game_exe", "");
@@ -2101,7 +2107,7 @@ namespace Foxhound
             }
             if (store.Get("shortcut_made", "0") != "1" && File.Exists(store.Get("game_exe", "")))
             {
-                if (MakeShortcut()) status.Text = "A shortcut to this launcher was put on the desktop.";
+                if (MakeShortcut()) status.Text = Loc.T("A shortcut to this launcher was put on the desktop.");
                 store.Set("shortcut_made", "1");
                 store.Save();
             }
@@ -2111,7 +2117,7 @@ namespace Foxhound
             {
                 store.Set("recommended_asked", "1");
                 store.Save();
-                if (Recommended.Ask(this, store, card, true)) { panel.Fill(); status.Text = "The recommended settings are set."; }
+                if (Recommended.Ask(this, store, card, true)) { panel.Fill(); status.Text = Loc.T("The recommended settings are set."); }
             }
             if (playAtOnce && File.Exists(store.Get("game_exe", ""))) Play();
         }
@@ -2183,8 +2189,8 @@ namespace Foxhound
         // patched images and the data folder (the saves) are never touched.
         void ClearOldCaches()
         {
-            if (game != null) { status.Text = "Close the game first."; return; }
-            if (!File.Exists(Victory)) { status.Text = "victory.exe is not beside this launcher. Keep the files of the release together."; return; }
+            if (game != null) { status.Text = Loc.T("Close the game first."); return; }
+            if (!File.Exists(Victory)) { status.Text = Loc.T("victory.exe is not beside this launcher. Keep the files of the release together."); return; }
             Directory.CreateDirectory(Store.LogDir);
             string log = Path.Combine(Store.LogDir, "caches.log");
             Dictionary<string, string> env = Settings.Environment_(store, card);
@@ -2206,8 +2212,8 @@ namespace Foxhound
             int code;
             try { code = RunTool("caches", env, log, read); }
             finally { Cursor = Cursors.Default; }
-            if (code != 0) { status.Text = "The caches could not be looked at (see caches.log under Logs)."; return; }
-            if (found[1] == 0) { status.Text = "There are no translated shaders of other builds in the cache folder."; return; }
+            if (code != 0) { status.Text = Loc.T("The caches could not be looked at (see caches.log under Logs)."); return; }
+            if (found[1] == 0) { status.Text = Loc.T("There are no translated shaders of other builds in the cache folder."); return; }
             string where = Settings.CacheDir(store).Length > 0 ? Settings.CacheDir(store) : Settings.DefaultCacheDir;
             string ask = string.Format(
                 "Translated shaders of other Foxhound builds take {0} in {1} ({2} folder(s)). This build does not use them.\n\n" +
@@ -2217,7 +2223,7 @@ namespace Foxhound
             Cursor = Cursors.WaitCursor;
             try { code = RunTool("caches --delete", env, log, read); }
             finally { Cursor = Cursors.Default; }
-            if (code != 0) { status.Text = "The old caches could not be removed (see caches.log under Logs)."; return; }
+            if (code != 0) { status.Text = Loc.T("The old caches could not be removed (see caches.log under Logs)."); return; }
             status.Text = "Freed " + Gb(freed[0]) + "." + (kept.Count > 0 ? " " + kept.Count + " item(s) were in use or read only and are kept (see caches.log)." : "");
         }
 
@@ -2306,7 +2312,7 @@ namespace Foxhound
             if (game != null || loading != null) return;
             store.Set("extra", extraBox.Text.Replace("\r", ""));
             store.Save();
-            if (!File.Exists(Victory)) { status.Text = "victory.exe is not beside this launcher."; return; }
+            if (!File.Exists(Victory)) { status.Text = Loc.T("victory.exe is not beside this launcher."); return; }
             string exe = store.Get("game_exe", "");
             if (exe.Length == 0 || !File.Exists(exe)) { PickGame(); exe = store.Get("game_exe", ""); if (exe.Length == 0 || !File.Exists(exe)) return; }
             // (A start at once, from a shortcut: the profile's state before the switches are made of it.)
@@ -2314,11 +2320,11 @@ namespace Foxhound
             string memory = MemoryCheck.Warning();
             if (memory != null && MessageBox.Show(this, memory, "Foxhound", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             string away = D3d12Check.Away(here);
-            if (away != null) { MessageBox.Show(this, away, "Foxhound", MessageBoxButtons.OK, MessageBoxIcon.Warning); status.Text = "victory.exe is not beside Foxhound.exe."; return; }
+            if (away != null) { MessageBox.Show(this, away, "Foxhound", MessageBoxButtons.OK, MessageBoxIcon.Warning); status.Text = Loc.T("victory.exe is not beside Foxhound.exe."); return; }
             bool fetchD3d12 = D3d12Check.Missing(here);
             if (fetchD3d12 && MessageBox.Show(this, D3d12Check.Question, "Foxhound", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             {
-                status.Text = "On Windows 10 the game needs Microsoft's Direct3D 12 runtime beside victory.exe.";
+                status.Text = Loc.T("On Windows 10 the game needs Microsoft's Direct3D 12 runtime beside victory.exe.");
                 return;
             }
             Dictionary<string, string> env = Settings.Environment_(store, card);
@@ -2343,7 +2349,7 @@ namespace Foxhound
 
         void Stage(string stage, string detail, int done, int total)
         {
-            Ui(delegate { if (loading != null) loading.Show_(stage, detail, done, total); });
+            Ui(delegate { if (loading != null) loading.Show_(Loc.T(stage), Loc.T(detail), done, total); });
         }
 
         // An unattended preparation has no launcher window to return to on failure.
@@ -2454,12 +2460,22 @@ namespace Foxhound
             i.RedirectStandardOutput = true; i.RedirectStandardError = true;
             i.StandardOutputEncoding = Encoding.UTF8; i.StandardErrorEncoding = Encoding.UTF8;
             i.WorkingDirectory = folder;
+            // Build the child environment ourselves: reading i.EnvironmentVariables copies
+            // NO_PROXY and no_proxy into a case-insensitive StringDictionary and throws.
+            Dictionary<string, string> vars = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (System.Collections.DictionaryEntry e in System.Environment.GetEnvironmentVariables())
+            {
+                string key = e.Key.ToString();
+                if (!vars.ContainsKey(key)) vars[key] = e.Value == null ? "" : e.Value.ToString();
+            }
             // Switches left over in this session do not reach the run.
             List<string> old = new List<string>();
-            foreach (System.Collections.DictionaryEntry e in i.EnvironmentVariables)
-                if (e.Key.ToString().StartsWith("VICTORY_", StringComparison.OrdinalIgnoreCase)) old.Add(e.Key.ToString());
-            foreach (string k in old) i.EnvironmentVariables.Remove(k);
-            foreach (KeyValuePair<string, string> p in env) i.EnvironmentVariables[p.Key] = p.Value;
+            foreach (string key in vars.Keys)
+                if (key.StartsWith("VICTORY_", StringComparison.OrdinalIgnoreCase)) old.Add(key);
+            foreach (string key in old) vars.Remove(key);
+            foreach (KeyValuePair<string, string> p in env) vars[p.Key] = p.Value;
+            System.Reflection.FieldInfo field = typeof(ProcessStartInfo).GetField("_environmentVariables", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            field.SetValue(i, Activator.CreateInstance(field.FieldType, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public, null, new object[] { vars }, null));
             return i;
         }
 
