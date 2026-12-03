@@ -18666,6 +18666,13 @@ Linux controls (including exhaustive verification against `fractions.Fraction` a
 Independent Windows 11 (`26200.9974`, DXC `1.9.2602.17`, `debug_layer=unavailable`) measurements on `bd8f6f42` ([comment 1](https://github.com/R0Y00/Xbox2Windows/pull/2857#issuecomment-7196200555)) and `3100f363` ([comment 2](https://github.com/R0Y00/Xbox2Windows/pull/2857#issuecomment-7200844836)) passed `pixel_aot_f16_cvt_norm_hardware` (`AMD Radeon RX 9070 XT` `1002:7550`, driver `32.0.32029.2010`) and `pixel_aot_f16_cvt_norm_warp` with `max_absolute_error=0`, all 20 mutation draws mismatching, and DXIL disassembly confirming the `-Od` pass retains the `mul`/`lshr`/`shl` integer path. Scope limits: under `#839`'s static finite-proof contract (`half16_arith_source` / `half16_dpp_source`), operands are statically known per-lane uniform values, so device draw readbacks do not distinguish lane-routing changes on `dpp16`/`dpp8` (the permutation-to-intrinsic mapping is pinned statically in `check_f16_cvt_norm_controls`), mutation draws compile optimized rather than `-Od`, and the exhaustive 63,488-value check runs in Python rather than on-device.
 
 
+## Native pixel VCC shortcuts
+
+The direct DXIL path can lower a forward varying VCCZ shortcut when every live
+write keeps the old value for lanes with a clear VCC bit. The
+[source-built fixtures](experiments/native-pixel-vcc-shortcuts.md) check both
+CNDMASK and matching SAVEEXEC bodies.
+
 ## Binary16 pknorm and RTZ packs and the SDWA conditional select in pixel_aot
 
 [The pixel shader translator](../tools/pixel_aot.py) adds four forms that stay outside the binary16 interpolation slice: the VOP3 packed normalized conversions `v_cvt_pknorm_i16_f16` and `v_cvt_pknorm_u16_f16`, the VOP3 pack `v_cvt_pkrtz_f16_f32_e64`, and the exact VOP2 SDWA select `v_cndmask_b32_sdwa`. The two pknorm forms read the statically proven finite low half of each source (a binary16 inline constant, a 16-bit literal, a tracked SGPR or constant copy, or a proven earlier result), apply the same exact integer nearest-even model and saturation as `v_cvt_norm_i16_f16`/`v_cvt_norm_u16_f16` (`[-32767, 32767]` for the signed form and `[0, 65535]` for the unsigned one), and place src0 in bits 15:0 and src1 in 31:16. The VOP3 RTZ pack writes a fully defined dword instead of the export-only `(lo, hi)` pair of the e32 spelling: each binary32 source accepts the bitwise `abs`/`neg` modifiers, `pack16_rtz` starts from the integer nearest-even `narrow16` result and steps it back toward zero when the rounded magnitude exceeds the input, so a tie truncates, finite overflow gives `0x7bff`/`0xfbff`, infinities stay infinities and a NaN keeps its sign and quieted top payload.

@@ -82,11 +82,13 @@ def check_wave_info(run):
     assert_export_column(text, assigned(text, rf'and i32 1, {0x0f000000}'), 0)
 
     # Unlike a root constant, the wave field cannot prove group-wide control.
+    # The arms rejoin under full EXEC, so each wave still reaches the
+    # per-wave broadcast (#3894); the read must not become a plain copy.
     branch = [0xbf068016, 0xbf840001, 0xbf800000, 0x7e240500]  # SCC branch, then readfirstlane(v0)
     program = position_x([], 18)
     branched = program[3:5] + branch + program[:3] + program[5:]
-    run('wave-varying-branch', wave_mask(0x0f000000) + branched,
-        error='unsupported mesh instruction or EXEC state: v_readfirstlane_b32')
+    text = run('wave-varying-branch', wave_mask(0x0f000000) + branched)
+    assert 'meshReadFirstLane' in text, text
     text = run('root-uniform-branch', branched, inputs=((0, 14, 1, 0),))
     assert 'meshReadFirstLane' in text, text
 

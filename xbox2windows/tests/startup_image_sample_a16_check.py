@@ -311,9 +311,12 @@ def controls():
     # Unmodeled modifiers, empty dmask, 3D/array A16, fake NSA and reserved bits are refused for both ops.
     for prefix, op, op_name in (('sample', IMG_SAMPLE, 'image_sample'),
                                 ('lz', IMG_SAMPLE_LZ, 'image_sample_lz')):
-        for mod in ('unorm', 'tfe', 'lwe', 'd16', 'r128'):
+        for mod in ('unorm', 'tfe', 'lwe', 'r128'):
             expect_refused(lambda b=MIMG_LLVM_MC[f'{prefix}_{mod}'][1]: translate(b),
                            f'{op_name} modifier {mod}', f'{op_name} {mod}')
+        # d16 alone is lowered (tests/startup_image_sample_d16_check.py); with a16 it stays refused.
+        expect_refused(lambda o=op: translate(encode_mimg(o, a16=1, d16=1)),
+                       f'{op_name} with a16 and d16', f'{op_name} a16+d16')
         expect_refused(lambda o=op: translate(encode_mimg(o, a16=1, nsa=1, extra_addrs=(1,))),
                        f'{op_name} modifier invalid_nsa', f'{op_name} invalid_nsa')
         for dim_label, dim in (('3D', DIM_3D), ('2D_ARRAY', DIM_2D_ARRAY)):

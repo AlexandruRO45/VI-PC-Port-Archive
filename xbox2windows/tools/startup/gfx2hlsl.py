@@ -8762,7 +8762,13 @@ class Stage:
             if not one and how in ('sample', 'lz'):
                 op_name = 'image_sample' if how == 'sample' else 'image_sample_lz'
                 packed_2d = dim == 'SQ_RSRC_IMG_2D' and 'a16' in mods
-                allowed = ('dlc', 'glc', 'slc') + (('a16',) if packed_2d else ())
+                # d16 narrows the filtered binary32 channels to binary16 and packs them pairwise, as the native
+                # compute d16_sample_srv lowering does (packed_half_rne), for 2D, 2D-array and 3D. 1D samples never
+                # reach this branch (their modifier check above refuses d16) and cube samples refuse d16 above;
+                # a16 with d16 and compute stages stay refused by name.
+                if 'd16' in mods and packed_2d:
+                    raise Unsupported('%s with a16 and d16' % op_name)
+                allowed = ('dlc', 'glc', 'slc') + (('a16',) if packed_2d else ('d16',))
                 for m in mods:
                     if not (m.startswith(('dim:', 'dmask:')) or m in allowed):
                         raise Unsupported('%s modifier %s' % (op_name, m))
@@ -8771,6 +8777,12 @@ class Stage:
                 expected = 1 if packed_2d else (3 if three else 2)
                 if len(cs) != expected:
                     raise Unsupported('%s with %d address registers' % (op_name, len(cs)))
+                if mods.count('d16') > 1:
+                    raise Unsupported('%s with a repeated d16 modifier' % op_name)
+                if 'd16' in mods:
+                    expected_dst = (bin(dmask).count('1') + 1) // 2
+                    if not dst or dst[0] != 'v' or dst[2] - dst[1] + 1 != expected_dst or dst[2] > 255:
+                        raise Unsupported('%s d16 destination %s for dmask %#x' % (op_name, ops[0], dmask))
             heap = self.heap_sampler(ops[3])
             words = None if heap else self.const_words(ops[3])
             name = 'image_sample' + ('' if how == 'sample' else '_' + how)
@@ -8862,6 +8874,15 @@ class Stage:
             mode_arg = 'ud%d' % self.pipe.ud(('d16unorm16', res['index']))
             self.pipe.uses_pack16_rne = True
             halves = ['pack16_d16(t.%s, %s)' % (comp, mode_arg) for bit, comp in enumerate('xyzw') if dmask & (1 << bit)]
+            for i in range(0, len(halves), 2):
+                odd_tail = i + 1 == len(halves)
+                expr = halves[i] if odd_tail else '%s | (%s << 16)' % (halves[i], halves[i + 1])
+                self.set_v(dst[1] + i // 2, expr, low16_only=odd_tail)
+        elif how in ('sample', 'lz') and 'd16' in mods:
+            # Every SRV format is narrowed with the same RNE: a filtered result has no exact binary16 value to
+            # select per format, unlike the d16 loads above. An odd tail leaves bits 31:16 undefined.
+            self.pipe.uses_pack16_rne = True
+            halves = ['pack16_rne(t.%s)' % comp for bit, comp in enumerate('xyzw') if dmask & (1 << bit)]
             for i in range(0, len(halves), 2):
                 odd_tail = i + 1 == len(halves)
                 expr = halves[i] if odd_tail else '%s | (%s << 16)' % (halves[i], halves[i + 1])

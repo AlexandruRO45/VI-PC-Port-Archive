@@ -21,6 +21,7 @@ int main() {
         shader.pixel_heap_spans = {{4, 17, 5, 1024}, {60, 63, 1, 1038}};
         shader.mesh_heap_reads = {{2, 3, 1023, 4, 6}};
         shader.mesh_texture_heap_slot_map = true;
+        shader.mesh_texture_heap_d16 = true;
         shader.pixel_texture_heap_slot_map = true;
         shader.pixel_quad_coverage_branch = true;
         shader.pixel_descriptor_word_tables = {2, 5};
@@ -36,7 +37,8 @@ int main() {
         shader.hlsl = "fixture HLSL\n";
         shader.dxil_ir = "fixture DXIL IR\n";
         shader.bindings = {{ComputeViewKind::cube_sample_srv, 3, 80, 5, 32, 4, 2, 3,
-                            ComputeViewBinding::ScalarTable::srv, true, true}};
+                            ComputeViewBinding::ScalarTable::srv, true, true},
+                           {ComputeViewKind::d16_load_srv, 1, 32, 6, 0, 1, 0, 1}};
         shader.samplers = {{{17, 29, 61, 85}, true, true}};
         shader.sampler_heap = true;
         shader.instruction_count = 73;

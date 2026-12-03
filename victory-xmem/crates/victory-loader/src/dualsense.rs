@@ -313,34 +313,60 @@ pub fn show(out: Output) {
     }
 }
 
+/// How long to wait for an output change before looking for the controller
+/// again while none is open.
+const RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Opens the first Sony pad, if one is connected.
+fn open() -> Option<(Device, std::fs::File)> {
+    let d = find()?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&d.path)
+        .ok()?;
+    tracing::info!(
+        path = %d.path,
+        kind = ?d.kind,
+        bluetooth = d.bluetooth,
+        "Sony pad: writing light bar and trigger effects to it"
+    );
+    Some((d, file))
+}
+
 /// Starts the thread that writes the controller's output reports. It finds
-/// the controller again when it is plugged in later or a write fails.
+/// the controller at start, and again when it is plugged in later or a write
+/// fails.
 pub fn start() {
     let spawned = std::thread::Builder::new().name("victory-sony-pad".into()).spawn(|| {
         use std::io::Write;
-        let mut device: Option<(Device, std::fs::File)> = None;
+        let mut device = open();
         let mut seq = 0u8;
-        let mut announced = false;
+        let mut announced = device.is_none();
+        if announced {
+            tracing::warn!("Sony pad: none found under /sys/class/hidraw; light bar and trigger effects are not shown");
+        }
         loop {
             let out = {
                 let mut wanted = WANTED.lock().unwrap_or_else(|e| e.into_inner());
                 while wanted.1 {
-                    wanted = CHANGED.wait(wanted).unwrap_or_else(|e| e.into_inner());
+                    if device.is_none() {
+                        let (next, timeout) = CHANGED
+                            .wait_timeout(wanted, RETRY)
+                            .unwrap_or_else(|e| e.into_inner());
+                        wanted = next;
+                        if timeout.timed_out() {
+                            break;
+                        }
+                    } else {
+                        wanted = CHANGED.wait(wanted).unwrap_or_else(|e| e.into_inner());
+                    }
                 }
                 wanted.1 = true;
                 wanted.0
             };
             if device.is_none() {
-                device = find().and_then(|d| {
-                    let file = std::fs::OpenOptions::new().read(true).write(true).open(&d.path).ok()?;
-                    tracing::info!(
-                        path = %d.path,
-                        kind = ?d.kind,
-                        bluetooth = d.bluetooth,
-                        "Sony pad: writing light bar and trigger effects to it"
-                    );
-                    Some((d, file))
-                });
+                device = open();
                 if device.is_none() && !announced {
                     tracing::warn!("Sony pad: none found under /sys/class/hidraw; light bar and trigger effects are not shown");
                     announced = true;

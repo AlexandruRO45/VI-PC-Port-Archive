@@ -16,6 +16,7 @@ struct NativeMesh86Bindings {
     std::vector<x2w::MeshHeapRead> mesh_heap;
     std::vector<x2w::PixelHeapSpan> pixel_heap;
     UINT heap_prefix = 0, view_count = 0, sampler_parameter = UINT_MAX;
+    bool mesh_texture_heap_d16 = false;
 };
 
 namespace {
@@ -31,6 +32,7 @@ x2w_startup::ComPtr<ID3D12RootSignature> make_native_mesh86_root(
     };
     require(ms.samplers.empty() && !ms.sampler_heap, "unexpected MS sampler binding");
     plan.mesh_heap = ms.mesh_heap_reads;
+    plan.mesh_texture_heap_d16 = ms.mesh_texture_heap_d16;
     plan.pixel_heap = ps.pixel_heap_spans;
     for (const auto& read : plan.mesh_heap) {
         const auto last = UINT64{read.base} + read.mask;
@@ -69,7 +71,8 @@ x2w_startup::ComPtr<ID3D12RootSignature> make_native_mesh86_root(
             [](const auto& view) { return view.kind == Kind::heap_sampler; }), target.views.end());
         for (UINT i = 0; i < target.views.size(); ++i) {
             const auto& view = target.views[i];
-            const bool image = view.kind == Kind::texture_srv || view.kind == Kind::comparison_texture_srv;
+            const bool image = view.kind == Kind::texture_srv || view.kind == Kind::comparison_texture_srv ||
+                (!pixel && view.kind == Kind::d16_load_srv);
             const bool indexed_raw = view.kind == Kind::indexed_raw_srv;
             const bool scalar = view.kind == Kind::buffer_srv || view.kind == Kind::raw_vector_srv ||
                 view.kind == Kind::byte_window_srv || view.kind == Kind::root_buffer_srv || indexed_raw;
@@ -299,7 +302,7 @@ D3D12_SHADER_RESOURCE_VIEW_DESC mesh86_null_texture(D3D12_SRV_DIMENSION dimensio
 // record is a typed null. The frontend declares every table texture with a float result (Texture2D<float4> with
 // textureLoad.f32 or a sample), so an integer view would bind an SRV the shader cannot read.
 const char* mesh86_table_texture(const UINT (&words)[8], D3D12_SRV_DIMENSION dimension, bool compare,
-                                 Mesh86Texture& texture)
+                                 Mesh86Texture& texture, bool d16_load = false)
 {
     if (std::all_of(std::begin(words), std::end(words), [](UINT word) { return !word; })) {
         texture.view = mesh86_null_texture(dimension, compare);
@@ -312,6 +315,8 @@ const char* mesh86_table_texture(const UINT (&words)[8], D3D12_SRV_DIMENSION dim
     if (integer_uav_format(format) || format == DXGI_FORMAT_X24_TYPELESS_G8_UINT ||
         format == DXGI_FORMAT_X32_TYPELESS_G8X24_UINT)
         return "native Mesh86 material texture has an integer format";
+    if (d16_load && x2w_startup::d16_srv_mode(format) != x2w_startup::D16SrvMode::float_exact)
+        return "native Mesh86 D16 table image requires a float-exact SRV format";
     return nullptr;
 }
 
@@ -457,7 +462,8 @@ const char* bind_native_mesh86(Wrapper* self, Pass& pass, ID3D12GraphicsCommandL
         std::vector<UINT> strides(stage.views.size());
         for (const auto& source : stage.views) {
             const UINT slot = stage.table_start + source.shader_register;
-            if (source.kind == Kind::texture_srv || source.kind == Kind::comparison_texture_srv) {
+            const bool d16_load = source.kind == Kind::d16_load_srv;
+            if (source.kind == Kind::texture_srv || source.kind == Kind::comparison_texture_srv || d16_load) {
                 UINT words[8];
                 if (!mesh86_read_record(pass.view_tables[source.root_parameter], source.byte_offset, words))
                     return "native Mesh86 material texture descriptor is outside its table";
@@ -465,7 +471,7 @@ const char* bind_native_mesh86(Wrapper* self, Pass& pass, ID3D12GraphicsCommandL
                 const auto dim = source.image_dimension == 0 ? D3D12_SRV_DIMENSION_TEXTURE1D :
                     source.image_dimension == 1 ? D3D12_SRV_DIMENSION_TEXTURE2D : D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
                 if (const char* reason = mesh86_table_texture(words, dim, source.kind == Kind::comparison_texture_srv,
-                                                              texture))
+                                                              texture, d16_load))
                     return reason;
                 if (!image(texture)) return "native Mesh86 material texture does not resolve to the expected SRV";
                 descriptors[slot] = {texture.resource, texture.view};
@@ -585,6 +591,9 @@ const char* bind_native_mesh86(Wrapper* self, Pass& pass, ID3D12GraphicsCommandL
             const auto dim = texture.view.ViewDimension;
             const unsigned column = dim == dims[0] ? 0 : dim == dims[1] ? 1 : dim == dims[2] ? 2 : 3;
             if (column == 3 || !(wanted & (1u << column)) || !texture.owner) continue;
+            if (column == 0 && plan.mesh_texture_heap_d16 &&
+                x2w_startup::d16_srv_mode(texture.view.Format) != x2w_startup::D16SrvMode::float_exact)
+                return "native Mesh86 D16 heap image requires a float-exact SRV format";
             if (!image(texture)) return "native Mesh86 heap image could not be materialized";
             const auto physical = add_image(texture);
             if (physical == no_index) return "native Mesh86 physical descriptor heap is full";

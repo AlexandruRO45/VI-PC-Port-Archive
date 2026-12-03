@@ -1,4 +1,5 @@
 #include "gfx1013_sampled_pixel.h"
+#include "gfx1013_registers.h"
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -8,6 +9,7 @@
 #include <vector>
 
 namespace {
+namespace gfx1013 = x2w::gfx1013;
 using Word = uint32_t;
 using std::string;
 enum class Type { undefined, constant, table, descriptor_word, value, primitive_mask };
@@ -56,12 +58,12 @@ class PixelProgram {
     Scalar source(Word index) {
         if(index<scalars.size()) return scalars[index];
         Word bits{};
-        if(index>=128 && index<=192) bits=index-128;
-        else if(index>=193 && index<=208) bits=192u-index;
+        if(index>=gfx1013::operand::zero && index<=gfx1013::operand::int_pos_last) bits=index-gfx1013::operand::zero;
+        else if(index>=gfx1013::operand::int_neg_first && index<=gfx1013::operand::int_neg_last) bits=192u-index;
         else if(index>=240 && index<=247) {
             constexpr Word floats[]{0x3f000000,0xbf000000,0x3f800000,0xbf800000,0x40000000,0xc0000000,0x40800000,0xc0800000};
             bits=floats[index-240];
-        } else if(index==255) {
+        } else if(index==gfx1013::operand::literal) {
             // Every literal selector in the instruction names the same trailing dword.
             if(!instruction_literal) instruction_literal=word();
             bits=*instruction_literal;
@@ -71,8 +73,8 @@ class PixelProgram {
     }
     static string literal(Word bits) {return std::to_string(bits)+"u";}
     string as_float(Word index) {
-        if(index>=256) {
-            const auto& v=vectors[index-256];
+        if(index>=gfx1013::operand::vgpr_base) {
+            const auto& v=vectors[index-gfx1013::operand::vgpr_base];
             require(!v.value.empty(),"undefined float VGPR");
             return v.value;
         }
@@ -194,7 +196,7 @@ class PixelProgram {
         if((op>>16)==0xbfa0 || (op>>16)==0xbfa1 || (op>>16)==0xbf8c) return; // prefetch, clause and waitcnt
         if((op&0xff80ff00)==0xbe800300 || (op&0xff80ff00)==0xbe800400) {
             auto s=source(op&255);
-            if(dst==124) {
+            if(dst==gfx1013::reg::m0) {
                 require(((op>>8)&255)==3 && s.type==Type::primitive_mask,"unsupported m0 write");
                 primitive_mask=true;return;
             }
@@ -205,11 +207,12 @@ class PixelProgram {
                 if(selector<scalars.size()-1) {
                     require(scalars[selector+1].type!=Type::undefined,"undefined scalar pair source");
                     scalars[dst+1]=scalars[selector+1];
-                } else if(selector==255 && !(s.number>>31)) {
+                } else if(selector==gfx1013::operand::literal && !(s.number>>31)) {
                     scalars[dst+1]={Type::constant,0};
                 } else {
-                    require(selector>=128 && selector<=208,"unsupported 64-bit scalar constant");
-                    scalars[dst+1]={Type::constant,selector<=192?0u:0xffffffffu};
+                    require(selector>=gfx1013::operand::zero && selector<=gfx1013::operand::int_neg_last,
+                            "unsupported 64-bit scalar constant");
+                    scalars[dst+1]={Type::constant,selector<=gfx1013::operand::int_pos_last?0u:0xffffffffu};
                 }
             }
             scalars[dst]=s;
@@ -259,8 +262,8 @@ class PixelProgram {
             }
         } else if(op>>25==3 || op>>25==5 || op>>25==43) {
             auto d=(op>>17)&255;
-            auto a=as_float(op&511), b=as_float(256+((op>>9)&255));
-            if(op>>25==43) put(d,"mad("+a+","+b+","+as_float(256+d)+")");
+            auto a=as_float(op&511), b=as_float(gfx1013::operand::vgpr_base+((op>>9)&255));
+            if(op>>25==43) put(d,"mad("+a+","+b+","+as_float(gfx1013::operand::vgpr_base+d)+")");
             else put(d,op>>25==3?a+"+"+b:b+"-"+a);
         } else if(op==0xf800040f || op==0xf8001c13) export_mrt(op);
         else fail("unsupported sampled pixel instruction");

@@ -96,11 +96,11 @@ template<class T>
 constexpr auto cache_fields(T &value) {
     using Type = std::remove_cv_t<T>;
     if constexpr (std::is_same_v<Type, NativeComputeShader>) {
-        auto &[pixel_heap_spans, mesh_heap_reads, mesh_texture_heap_slot_map, pixel_texture_heap_slot_map,
+        auto &[pixel_heap_spans, mesh_heap_reads, mesh_texture_heap_slot_map, mesh_texture_heap_d16, pixel_texture_heap_slot_map,
                pixel_quad_coverage_branch, pixel_descriptor_word_tables, pixel_descriptor_records, mesh_heap_tokens,
                inputs, outputs, constants, stride_sources, image_fields, heap_token_word_count, hlsl, dxil_ir, bindings,
                samplers, sampler_heap, instruction_count, group, vertex_fetch, pixel_writes] = value;
-        return std::tie(pixel_heap_spans, mesh_heap_reads, mesh_texture_heap_slot_map, pixel_texture_heap_slot_map,
+        return std::tie(pixel_heap_spans, mesh_heap_reads, mesh_texture_heap_slot_map, mesh_texture_heap_d16, pixel_texture_heap_slot_map,
                         pixel_quad_coverage_branch, pixel_descriptor_word_tables, pixel_descriptor_records, mesh_heap_tokens,
                         inputs, outputs, constants, stride_sources, image_fields, heap_token_word_count, hlsl, dxil_ir,
                         bindings, samplers, sampler_heap, instruction_count, group, vertex_fetch, pixel_writes);
@@ -132,7 +132,7 @@ constexpr auto cache_fields(T &value) {
         return std::tie(value.first, value.second);
     }
 }
-static_assert(std::tuple_size_v<decltype(cache_fields(std::declval<NativeComputeShader &>()))> == 23,
+static_assert(std::tuple_size_v<decltype(cache_fields(std::declval<NativeComputeShader &>()))> == 24,
               "Update the frontend cache visitor, round-trip fixture, and revision for new shader fields");
 
 struct ShaderWriter {
@@ -181,7 +181,7 @@ struct ShaderReader {
     void operator()(unsigned &value) { value = in.word(); }
     void operator()(bool &value) { value = in.count(1) != 0; }
     void operator()(ComputeViewKind &kind) {
-        kind = static_cast<ComputeViewKind>(in.count(static_cast<unsigned>(ComputeViewKind::heap_token_miss_uav)));
+        kind = static_cast<ComputeViewKind>(in.count(static_cast<unsigned>(ComputeViewKind::d16_load_srv)));
     }
     void operator()(ComputeViewBinding::ScalarTable &table) {
         using Table = ComputeViewBinding::ScalarTable;
@@ -1197,9 +1197,9 @@ static const char *view_kind_name(ComputeViewKind kind) {
         "indexed_atomic_uav", "d16_sample_srv", "byte_window_srv", "heap_buffer_srv", "heap_sampler",
         "uint_texture_uav", "float_texture_uav", "float2_texture_uav", "float3_texture_uav", "packed_d16_x_uav",
         "indexed_raw_srv", "heap_typed_srv", "root_buffer_uav", "heap_token_srv", "heap_token_dims_srv",
-        "heap_token_miss_uav"};
+        "heap_token_miss_uav", "d16_load_srv"};
     // ponytail: catches a renamed last kind, not one appended after it; extend both together.
-    static_assert(std::size(names) == static_cast<size_t>(ComputeViewKind::heap_token_miss_uav) + 1);
+    static_assert(std::size(names) == static_cast<size_t>(ComputeViewKind::d16_load_srv) + 1);
     const auto index = static_cast<size_t>(kind);
     return index < std::size(names) ? names[index] : "unknown";
 }

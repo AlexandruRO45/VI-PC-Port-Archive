@@ -75,6 +75,8 @@ shell line before `run.sh` are cleared; put them after the mode instead:
 | `VICTORY_SKIP_BINK=1` | Skip the title's movies that play once (logos, intro); `all` skips the looping menu backgrounds too (they stay dark). Off by default |
 | `VICTORY_SKIP_INTRO=1` | Skip only the intro movie, straight to the menu (the other movies play) |
 | `VICTORY_WARM=0` | Open the game without preparing pipelines first; they are made at first use |
+| `VICTORY_WARM_JOBS=32` | Processes that prepare the pipelines (1 to 64; default two thirds of the logical processors, at most 16) |
+| `VICTORY_WARM_SYNC=1` | Sync each prepared pipeline's file to the disk as it is written, as before (slower) |
 | `VICTORY_PLACED_COPIED=1` | Share GPU-written mips with compatible placed views, including views made after a copy. Off by default |
 | `VICTORY_KEEP_GPU_WRITTEN=1` | Preserve individual GPU-written mips through deferred title uploads. Enabled by `VICTORY_PLACED_COPIED=1` unless explicitly set to `0` |
 | `VICTORY_GLASS_DITHER_OFF=1` | House window glass: stop the stripes that blink every other frame |
@@ -90,7 +92,7 @@ shell line before `run.sh` are cleared; put them after the mode instead:
 ## Presets
 
 `VICTORY_PRESET=potato|low|medium|high|ultra` applies one of the presets in
-`run.<preset>.conf`. The F1 menu lists the same five. Settings in `run.conf`,
+`presets/<preset>.conf`. The F1 menu lists the same five. Settings in `run.conf`,
 `local/menu.conf` or after the mode on the command line override the preset:
 
 ```bash

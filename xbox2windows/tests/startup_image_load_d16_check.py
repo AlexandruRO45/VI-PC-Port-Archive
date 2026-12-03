@@ -956,13 +956,14 @@ def check_refusals():
         expect_refused(lambda o=op_code: build_ps(encode_mimg(o, w0_reserved=0x40, d16=1)), 'reserved', f'{op_name} w0 reserved d16')
     expect_refused(lambda: build_ps(encode_mimg(IMG_LOAD, a16=1, d16=1, nsa=1, extra_addrs=(1,))), 'invalid_nsa', 'a16+d16 fake NSA')
 
+    # Plain d16 samples are lowered (tests/startup_image_sample_d16_check.py); a16 with d16 stays refused.
     sample_pre = PRE_WORDS + bytes.fromhex('800398be800399be80039abe80039bbe')
     for name, op in (('image_sample', IMG_SAMPLE), ('image_sample_lz', IMG_SAMPLE_LZ)):
         expect_refused(
-            lambda o=op: G.Pipeline(VS_WORDS, sample_pre + encode_mimg(o, ssamp=24, d16=1) + POST_WORDS,
+            lambda o=op: G.Pipeline(VS_WORDS, sample_pre + encode_mimg(o, ssamp=24, a16=1, d16=1) + POST_WORDS,
                                     root_blob(), ps_hw_inputs=PACKED_INPUT),
-            f'{name} modifier d16',
-            f'{name} d16',
+            f'{name} with a16 and d16',
+            f'{name} a16+d16',
         )
 
     pipe = G.Pipeline(VS_WORDS, PS_WORDS_A, root_blob(), ps_hw_inputs=PACKED_INPUT, rtv_formats=UINT_RTV)

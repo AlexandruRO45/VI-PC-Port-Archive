@@ -8,6 +8,7 @@ import tempfile
 
 from native_direct_mesh_check import TRIANGLE_LAYOUT, _v_mov_b32, triangle
 from native_direct_container_check import pack, signature, words
+from native_mesh_image_d16_check import result_words
 
 
 HEAP_LAYOUT = TRIANGLE_LAYOUT + '\nconstants 21 0 1\nresource_heap 23\nvalidate_uint_heap_reads'
@@ -81,7 +82,7 @@ def mesh_container(code, uses):
                 program_version=(13 << 16) | 0x65)
 
 
-def assert_load(text, mask, arguments, kind, *, heap=False, narrowed=False, at_end=False, reflected=False):
+def assert_load(text, mask, arguments, kind, *, heap=False, narrowed=False, at_end=False, reflected=False, d16=False):
     values = {reg: expr.split(';', 1)[0].rstrip()
               for reg, expr in re.findall(r'^\s*(%[\w.]+) = (.*)$', text, re.M)}
     loads = [(name, expr) for name, expr in values.items() if 'call %dx.types.ResRet.f32 @dx.op.textureLoad.f32' in expr]
@@ -99,6 +100,7 @@ def assert_load(text, mask, arguments, kind, *, heap=False, narrowed=False, at_e
                  if expr.startswith(f'extractvalue %dx.types.ResRet.f32 {name}, ')}
     channels = [ch for ch in range(4) if mask & (1 << ch)]
     assert sorted(extracted) == channels, text
+    results = result_words(text, mask)[1] if d16 else [extracted[ch] for ch in channels]
 
     def origin(value):
         expr = values.get(value, '')
@@ -109,7 +111,7 @@ def assert_load(text, mask, arguments, kind, *, heap=False, narrowed=False, at_e
                          r'i8 (\d+), float (\S+),', text)
     assert len(exports) == (4 if reflected else 6), text
     pos = [origin(value) for _, _, value in exports[:4]]
-    for col, ch in enumerate(channels):
+    for col, result in enumerate(results):
         value = pos[col]
         if narrowed:
             old = sentinel(col + 1)
@@ -119,13 +121,13 @@ def assert_load(text, mask, arguments, kind, *, heap=False, narrowed=False, at_e
             select = re.fullmatch(rf'select i1 %[\w.]+, i32 (\S+), i32 {old}', values[phi[2]])
             assert select, text
             value = origin(select[1])
-        assert value == extracted[ch], text
+        assert value == result, text
     if at_end:
-        assert pos == [extracted[channels[0]]] * 4, text
+        assert pos == results * 4, text
         assert origin(exports[4][2]) == str(sentinel(0)), text
-        assert origin(exports[5][2]) == extracted[channels[0]], text
+        assert origin(exports[5][2]) == results[0], text
     else:
-        assert pos[len(channels):] == [str(sentinel(j)) for j in range(1 + len(channels), 5)], text
+        assert pos[len(results):] == [str(sentinel(j)) for j in range(1 + len(results), 5)], text
         if not reflected:
             assert [origin(value) for _, _, value in exports[4:]] == [str(sentinel(0)), str(sentinel(5))], text
 
@@ -158,6 +160,7 @@ def check(compiler, sdk, work):
         assert result.returncode == 0, (name, result.stdout, result.stderr)
         if uses is not None:
             assert re.search(r'requires_srv t0 root=1 offset=96 size=0 kind=\d+ dim=1\b', result.stdout), result.stdout
+            assert ('d16_float_exact=1' in result.stdout) == bool(load[1] >> 31), result.stdout
         return subprocess.check_output([dxc, '-dumpbin', output], text=True, timeout=30)
 
     for mask in (1, 3, 5, 7, 15):
@@ -170,6 +173,8 @@ def check(compiler, sdk, work):
     assert_load(text, 5, (0, 2, 'undef', 'undef'), '1d', heap=True)
     text = run('heap-mip', HEAP, image_load(mip=True, nsa=(27,), first=glc_dlc, second=slc))
     assert_load(text, 5, (6, 2, 'undef', 'undef'), '1d', heap=True)
+    text = run('heap-mip-d16', HEAP, image_load(mip=True, nsa=(27,), second=1 << 31))
+    assert_load(text, 5, (6, 2, 'undef', 'undef'), '1d', heap=True, d16=True)
     text = run('heap-last-vgpr', HEAP, image_load(8, dst=255), dst=255)
     assert_load(text, 8, (0, 2, 'undef', 'undef'), '1d', heap=True, at_end=True)
 
@@ -182,12 +187,19 @@ def check(compiler, sdk, work):
         text = run(name, table_descriptor(96), image_load(dim=dim, mip=mip, nsa=nsa),
                    layout=TABLE_LAYOUT, narrowed=narrowed)
         assert_load(text, 5, args, kind, narrowed=narrowed)
+    text = run('table-array-mip-nsa-d16', table_descriptor(96),
+               image_load(7, dim=5, mip=True, nsa=(0x17151b,), second=1 << 31),
+               layout=TABLE_LAYOUT, narrowed=True)
+    assert_load(text, 7, (5, 2, 6, 3), '2darray', narrowed=True, d16=True)
     text = run('heap-narrowed', HEAP, image_load(), narrowed=True)
     assert_load(text, 5, (0, 2, 'undef', 'undef'), '1d', heap=True, narrowed=True)
     # FSSM UsedResource for an eight-dword texture at byte 96 of root table 1.
     reflected_use = (0x300, 24, 0, 0, 8 | (8 << 8) | (1 << 16))
     text = run('reflected-table-2d', table_descriptor(96), image_load(dim=1), uses=(reflected_use,))
     assert_load(text, 5, (0, 2, 3, 'undef'), '2d', reflected=True)
+    text = run('reflected-table-2d-d16', table_descriptor(96), image_load(dim=1, mip=True, second=1 << 31),
+               uses=(reflected_use,))
+    assert_load(text, 5, (4, 2, 3, 'undef'), '2d', reflected=True, d16=True)
 
     operands = 'unsupported mesh image load operands'
     heap_contract = 'remapped Texture1D heap contract'
@@ -199,7 +211,6 @@ def check(compiler, sdk, work):
         ('too-many-nsa-words', image_load(mip=True, nsa=(27, 23)), 'unsupported mesh image load address list'),
         ('descriptor-overflow', image_load(second=0x00190000), operands),
         ('a16', image_load(second=1 << 30), operands),
-        ('d16', image_load(second=1 << 31), 'unsupported image dimension or D16'),
         ('lwe', image_load(first=1 << 17), operands),
         ('tfe', image_load(first=1 << 16), operands),
         ('r128', image_load(first=1 << 15), operands),
@@ -218,6 +229,8 @@ def check(compiler, sdk, work):
         expected='unaligned descriptor table entry')
     run('table-overwritten', table_descriptor(0) + [0xbea70380], image_load(), layout=TABLE_LAYOUT,
         expected='non-contiguous resource descriptor')
+    run('table-d16-uav', table_descriptor(128), image_load(second=1 << 31), layout=TABLE_LAYOUT,
+        expected='mesh image load descriptor is outside its SRV table range')
     run('heap-overwritten', HEAP + [0xbea70380], image_load(), expected='overwritten mesh texture heap descriptor')
     run('heap-no-map', HEAP, image_load(), layout=HEAP_LAYOUT, expected='unsupported mesh image load or descriptor')
     run('descriptor-unproven', [], image_load(), expected=heap_contract)
@@ -226,7 +239,7 @@ def check(compiler, sdk, work):
     run('table-reflection-short', table_descriptor(96), image_load(dim=1),
         uses=((*reflected_use[:-1], reflected_use[-1] - 4),),
         expected='raw load disagrees with reflected table record')
-    print('14 mesh image DXIL fixtures and 29 refusal controls passed')
+    print('17 mesh image DXIL fixtures and 29 refusal controls passed')
 
 
 if __name__ == '__main__':

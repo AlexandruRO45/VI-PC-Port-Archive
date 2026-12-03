@@ -52,3 +52,30 @@ register`.
 **Reproduce** with
 `ctest --preset release --no-tests=error -R '^native_direct'`.
 
+## Small ALU follow-up: `v_xad_u32` and `v_log_f32`
+
+The next census row was the small ALU group: `v_xad_u32` (66 first refusals),
+`v_log_f32` (37) and `ds_swizzle_b32` (17). The first two join the same vector
+list; `ds_swizzle_b32` still needs a lane-swizzle exchange and stays refused.
+
+- `v_xad_u32` (VOP3 `0x345`) takes three sources and lowers to
+  `(S0 ^ S1) + S2` modulo 2^32, the same expression the compute frontend
+  uses. The plain VOP3 spelling is required; `abs`, `neg`, `clamp`, `omod`,
+  `op_sel`, SDWA and DPP stay refused by the shared operand gate.
+- `v_log_f32` (VOP1 `0x27`) evaluates DXIL Log
+  (`dx.op.unary.f32`, opcode 23) through the shared float ALU. Source
+  modifiers, `clamp`, `omod`, `op_sel`, SDWA and DPP keep their existing
+  refusals.
+
+With `s20 = 0x0000ffff` and `s21 = 0x00ff0000`, the source-built
+`v_xad_u32 v1, v0, s20, s21` emits `xor i32 %v0, 65535` then
+`add i32 %xor, 16711680`, and POS0.x exports that word. The unbound-source
+control keeps `unbound numeric SGPR s24`.
+
+`v_log_f32 v1, v0` emits `call float @dx.op.unary.f32(i32 23, float ...)`
+and exports the bitcast result through POS0.x.
+
+**Reproduce** with
+`python -B tests/native_direct_mesh_check.py <compile_dxil.exe> <dxc dir>`
+or `ctest --preset release --no-tests=error -R '^native_direct'`.
+

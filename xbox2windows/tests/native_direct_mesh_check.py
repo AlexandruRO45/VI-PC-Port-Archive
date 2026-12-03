@@ -1029,6 +1029,25 @@ def main():
         run('v-and-or-b32-unproven', program[:5] + [
             *_sop1_literal(3, 20, 0x0000FFFF), *_vop3(0x371, 1, 256, 20, 24)] + program[6:],
             '+0x1c: unbound numeric SGPR s24')
+        # VOP3 v_xad_u32 v1, v0, s20, s21 is (S0 ^ S1) + S2 through the
+        # shared three-source rule; s20 is 0x0000ffff and s21 0x00ff0000.
+        xad = program[:5] + [
+            *_sop1_literal(3, 20, 0x0000FFFF), *_sop1_literal(3, 21, 0x00FF0000),
+            *_vop3(0x345, 1, 256, 20, 21)] + program[6:]
+        text = run('v-xad-u32', xad)
+        xored = re.search(r'(?P<low>%[\w.]+) = xor i32 %[\w.]+, 65535\n'
+                          r'\s*(?P<sum>%[\w.]+) = add i32 (?P=low), 16711680\n', text)
+        assert xored, text
+        assert_export_column(text, xored['sum'], 0)
+        run('v-xad-unproven', program[:5] + [
+            *_sop1_literal(3, 20, 0x0000FFFF), *_vop3(0x345, 1, 256, 20, 24)] + program[6:],
+            '+0x1c: unbound numeric SGPR s24')
+        # VOP1 0x27: v_log_f32 v1, v0 is DXIL Log (dx.op.unary.f32 opcode 23).
+        text = run('v-log-f32', program[:5] + program[6:7] + [_vop1(0x27, 1, 256)] + program[7:])
+        logarithm = re.search(r'(?P<log>%[\w.]+) = call float @dx\.op\.unary\.f32\(i32 23, float [^\n]+\)[^\n]*\n',
+                              text)
+        assert logarithm, text
+        assert_position_x(text, rf'bitcast float {re.escape(logarithm["log"])} to i32')
         # VOP3B v_sub_co_u32 v3, vcc, 0, 1 writes the wrapped difference and the
         # borrow lane bit to VCC. v_cndmask_b32 v1, 4, 9, vcc reads that bit.
         sub_co = program[:5] + program[6:7] + [
@@ -1129,7 +1148,10 @@ def main():
         run('table-texture-load-skip-unseeded',
             table_texture(image=(0xf0001208, 0x00061e01), skip=True, after=[0x7e02031e]),  # v_mov_b32 v1, v30
             'graphics register undefined on an incoming path: 286')
-        run('table-texture-load-d16', table_texture(image=(0xf0001208, 0x80060101)), 'unsupported image dimension or D16')
+        text = run('table-texture-load-d16', table_texture(image=(0xf0001308, 0x80060101)))
+        assert re.search(texture_2d, text) and re.search(texture_read, text), text
+        high = re.search(r'(%[\w.]+) = shl i32 %[\w.]+, 16\b', text)
+        assert high and re.search(rf'or i32 %[\w.]+, {re.escape(high[1])}\b', text), text
         run('table-texture-load-overwritten', table_texture(extra=[0xbe990380]),  # s_mov_b32 s25, 0
             'non-contiguous resource descriptor')
 

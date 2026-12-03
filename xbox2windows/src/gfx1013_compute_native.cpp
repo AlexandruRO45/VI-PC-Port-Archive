@@ -134,6 +134,14 @@ bool is_ds_bpermute(const Inst &i) {
     return i.enc == Encoding::Lds && (i.a >> 16) == 0xdacc;
 }
 unsigned memory_count(const Inst &i) { return 1u << (i.op & 7); }
+unsigned image_result_registers(const Inst &i) {
+    const bool gather = i.op == 64 || i.op == 68 || i.op == 71 || i.op == 79 || i.op == 87;
+    unsigned components = 0;
+    for (unsigned mask = (i.a >> 8) & 15; mask; mask &= mask - 1)
+        ++components;
+    if (gather) components = 4;
+    return i.b >> 31 ? (components + 1) / 2 : components;
+}
 
 static bool sdwa_profile(Name name, Encoding enc, SdwaProfile &profile) {
     const bool f16f16 = name == "v_floor_f16" || name == "v_ceil_f16" || name == "v_trunc_f16" ||
@@ -241,11 +249,23 @@ Inst decode(const string &bytes, unsigned pc,bool direct=false, bool graphics=fa
         i.src[0] = (a & 63) * 2;
         const unsigned soffset = i.b >> 25;
         const unsigned limit = smem_sgpr_limit(direct && !graphics);
-        if ((i.b & 0x01f00000u) || (a & 0x14000) || (i.op & ~8u) > 4 ||
+        // GFX10 SMEM uses a seven-bit register offset (125 is NULL). Keep
+        // signed-negative immediates and the four reserved upper bits out of
+        // the byte-offset and descriptor-slot arithmetic below.
+        const bool cache_policy = (a & 0x14000u) != 0; // DLC at bit 14, GLC at bit 16
+        if ((i.b & 0x01f00000u) || (cache_policy && !(direct && graphics)) || (i.op & ~8u) > 4 ||
+            (graphics && (a & 0x2a000u)) ||
             (soffset != gfx1013::reg::null && ((!direct && i.op < 8 && i.op != 2) || soffset >= limit)))
             refuse(pc, "unsupported scalar memory addressing");
-        if (direct && !graphics && i.dst + memory_count(i) > limit)
+        const unsigned count = memory_count(i);
+        if (direct && i.dst + count > limit)
             refuse(pc, "unsupported scalar memory destination range");
+        // On graphics loads DLC/GLC only control caching. Apply the existing
+        // read-only binding proof to the same aligned address and destination.
+        if (cache_policy && ((i.b & 3u) || i.src[0] + (i.op < 8 ? 2u : 4u) > limit ||
+                             (i.op >= 8 && (i.src[0] & 3u)) ||
+                             (i.dst % (std::min)(count, 4u))))
+            refuse(pc, "unsupported scalar memory addressing");
         i.name = "smem";
     } else if ((a & 0xfc000000u) == 0xf0000000) {
         i.enc = Encoding::Image;
@@ -257,9 +277,10 @@ Inst decode(const string &bytes, unsigned pc,bool direct=false, bool graphics=fa
             refuse(pc, "image NSA count");
         for (unsigned j = 0; j < extra; ++j)
             i.image_address_words[j] = take();
-        const bool sample_d16 = direct && (i.op == 32 || i.op == 34 || i.op == 36 || i.op == 37 || i.op == 39) &&
-                                ((a >> 3) & 7) != 3;
-        if ((!direct && ((a >> 3) & 7) != 1) || ((i.b & 0x80000000u) && !sample_d16 &&
+        const unsigned dim = (a >> 3) & 7;
+        const bool direct_d16_read = direct && dim != 3 && dim < 6 &&
+            (i.op == 0 || i.op == 1 || i.op == 32 || i.op == 34 || i.op == 36 || i.op == 37 || i.op == 39);
+        if ((!direct && dim != 1) || ((i.b & 0x80000000u) && !direct_d16_read &&
             (i.op != 8 || (!direct && ((a >> 8) & 15) != 1))))
             refuse(pc, "unsupported image dimension or D16");
         i.name = "image";
@@ -696,14 +717,8 @@ static void clear_vector_spills(const Inst &i, State &s) {
             s.clear_spills(gfx1013::operand::vgpr_base + i.dst);
         break;
     case Encoding::Image:
-        if (i.op != 8) {
-            unsigned count = 0;
-            for (unsigned mask = (i.a >> 8) & 15; mask; mask >>= 1)
-                count += mask & 1;
-            if (i.op == 68) count = 4;
-            if (i.b >> 31) count = (count + 1) / 2;
-            s.clear_spills(gfx1013::operand::vgpr_base + i.dst, count);
-        }
+        if (i.op != 8)
+            s.clear_spills(gfx1013::operand::vgpr_base + i.dst, image_result_registers(i));
         break;
     default: break;
     }

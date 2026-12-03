@@ -147,7 +147,7 @@ pub fn enabled() -> bool {
 pub struct Menu {
     pub settings: Vec<Setting>,
     values: Vec<Option<String>>,
-    /// `run.<preset>.conf` values, by preset name.
+    /// `presets/<preset>.conf` values, by preset name.
     presets: Vec<(String, Vec<(String, String)>)>,
     /// Settings the game turned off at this start, and why.
     pub attention: Vec<(String, String)>,
@@ -349,7 +349,7 @@ impl Menu {
     }
 }
 
-/// Reads `run.<preset>.conf` next to `run.conf.default` for each choice of
+/// Reads `presets/<preset>.conf` next to `run.conf.default` for each choice of
 /// `VICTORY_PRESET`.
 fn load_presets(defs: &Path, settings: &[Setting]) -> Vec<(String, Vec<(String, String)>)> {
     let Some(choice) = settings.iter().find(|s| s.name == "VICTORY_PRESET") else {
@@ -360,7 +360,8 @@ fn load_presets(defs: &Path, settings: &[Setting]) -> Vec<(String, Vec<(String, 
         .choices
         .iter()
         .filter_map(|name| {
-            let text = std::fs::read_to_string(dir.join(format!("run.{name}.conf"))).ok()?;
+            let text =
+                std::fs::read_to_string(dir.join("presets").join(format!("{name}.conf"))).ok()?;
             Some((name.clone(), parse(settings, &text)))
         })
         .collect()
@@ -457,12 +458,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let defs = dir.path().join("run.conf.default");
         std::fs::write(&defs, PRESETS).unwrap();
+        std::fs::create_dir(dir.path().join("presets")).unwrap();
         std::fs::write(
-            dir.path().join("run.potato.conf"),
+            dir.path().join("presets/potato.conf"),
             "VICTORY_LOD_SCALE=0.05\nVICTORY_SMALL_CULL=16.0\n",
         )
         .unwrap();
-        std::fs::write(dir.path().join("run.low.conf"), "VICTORY_LOD_SCALE=0.1\n").unwrap();
+        std::fs::write(
+            dir.path().join("presets/low.conf"),
+            "VICTORY_LOD_SCALE=0.1\n",
+        )
+        .unwrap();
         let settings = parse_defs(PRESETS);
         let presets = load_presets(&defs, &settings);
         assert_eq!(presets.len(), 2);

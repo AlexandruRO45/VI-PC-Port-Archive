@@ -3125,10 +3125,16 @@ These are measured on one executable; treat them as hypotheses for others.
   IEEE binary16 coordinates from one VGPR (`float2(f16tof32(p), f16tof32(p >> 16))`) without an NSA
   extension, and both the offline and runtime cache keys advance to `x2w-startup-shader-6` so pre-fix
   two-VGPR translations are not reused. Non-1D `image_sample` and `image_sample_lz` accept cache-policy
-  flags (`glc`, `slc`, `dlc`) and refuse `unorm`, `r128`, `tfe`, `lwe`, `d16`, reserved bits, an empty
+  flags (`glc`, `slc`, `dlc`) and refuse `unorm`, `r128`, `tfe`, `lwe`, reserved bits, an empty
   `dmask`, wrong address-register counts, fake NSA extensions, and `a16` on 3D or 2D-array images
   (`ctest --preset dev --no-tests=error -R "^startup_image_sample_a16_" -V`). `image_sample_l` and 3D /
   2D-array `a16` stay refused.
+- **D16 sample results.** Non-1D, non-cube `image_sample` and `image_sample_lz` in a graphics stage
+  accept `d16`: the filtered binary32 channels selected by `dmask` are narrowed with `pack16_rne` and
+  packed pairwise, low half first, into `ceil(popcount(dmask) / 2)` VGPRs, as the native compute
+  `d16_sample_srv` lowering does. An odd tail keeps only its low half, and a whole-word read of it is
+  refused. `a16` with `d16`, a wrong destination width, compute stages and `image_sample_l` or `_b`
+  with `d16` stay refused (`ctest --preset dev --no-tests=error -R "^startup_image_sample_d16_" -V`).
 - **2D array images.** `image_sample`, `image_sample_lz`, `image_sample_l` and `image_load` with
   `dim:SQ_RSRC_IMG_2D_ARRAY` use a `Texture2DArray<float4>` (manifest kind `tex2da`). The slice is
   the third address component, as `float3(u, v, slice)` for a sample and `int4(x, y, slice, 0)`

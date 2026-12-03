@@ -176,6 +176,8 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
     alu.initialize_constants();
     // Proofs belong to reaching SSA values, so moves (including a proven
     // uniform READFIRSTLANE) keep the proof and an overwrite loses it.
+    // The runtime evaluates ((root >> shift) & mask) + base on the CPU.
+    // Refer only to entry constants, whose recorded values it can validate.
     struct RootBits {
         MeshHeapRead selector;
         string root;
@@ -239,50 +241,93 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             }
     }
     constexpr unsigned max_heap_slot=~0u >> 5;
-    auto root_bits=[&](const Inst &i) -> std::optional<RootBits> {
-        if (root_values.empty() || i.enc!=Encoding::Sop2 || i.dst>=106) return {};
-        const bool commutative=i.name=="s_and_b32" || i.name=="s_mul_i32" ||
-                               i.name=="s_add_u32" || i.name=="s_or_b32";
-        if (!commutative && i.name!="s_lshl_b32" && i.name!="s_lshr_b32" && i.name!="s_bfe_u32")
-            return {};
-        const unsigned src=commutative && constant32(i,i.src[0]) ? 1 : 0;
-        const auto imm=constant32(i,i.src[1-src]);
-        if (!imm || i.src[src]>=106) return {};
-        const auto reg=alu.graphics_registers.find(i.src[src]);
-        if (reg==alu.graphics_registers.end()) return {};
+    auto constant_operand=[&](const Inst &i, unsigned r) -> std::optional<Word> {
+        if (r<106 && state[r].type==Symbol::Type::constant) return state[r].value;
+        return constant32(i,r);
+    };
+    auto register_bits=[&](unsigned r) -> const RootBits * {
+        if (r>=106 && (r<256 || r>=512)) return nullptr;
+        const auto reg=alu.graphics_registers.find(r);
+        if (reg==alu.graphics_registers.end()) return nullptr;
         const auto bits=root_values.find(reg->second);
-        if (bits==root_values.end()) return {};
-
-        auto out=bits->second;
+        return bits==root_values.end() ? nullptr : &bits->second;
+    };
+    const auto same_bits=[](const RootBits &a, const RootBits &b) {
+        const auto &x=a.selector, &y=b.selector;
+        return a.root==b.root && a.scaled==b.scaled && x.root_parameter==y.root_parameter &&
+               x.dword==y.dword && x.mask==y.mask && x.shift==y.shift && x.base==y.base;
+    };
+    const auto add_slot_base=[&](RootBits &bits, Word add) {
+        auto &s=bits.selector;
+        if (s.mask==~0u || uint64_t{add}+s.base+s.mask>max_heap_slot) return false;
+        s.base+=add;
+        return true;
+    };
+    const auto root_heap_slot=[&](const RootBits &bits) {
+        const auto &selector=bits.selector;
+        emitter.result.mesh_heap_reads.push_back(selector);
+        const auto word=selector.shift ? ir.binary("lshr",bits.root,to_string(selector.shift)) : bits.root;
+        const auto slot=ir.binary("and",word,to_string(selector.mask));
+        return selector.base ? ir.binary("add",slot,to_string(selector.base)) : slot;
+    };
+    auto root_bits=[&](const Inst &i) -> std::optional<RootBits> {
+        if (root_values.empty()) return {};
+        const auto name=i.name;
+        if (name=="s_cselect_b32" || name=="v_cndmask_b32") {
+            const auto a=register_bits(i.src[0]), b=register_bits(i.src[1]);
+            if (a && b && same_bits(*a,*b)) return *a;
+            return {};
+        }
+        const bool mask=name=="s_and_b32" || name=="v_and_b32";
+        const bool add=name=="s_add_u32" || name=="s_add_i32" || name=="v_add_nc_u32";
+        const bool or_bits=name=="s_or_b32" || name=="v_or_b32";
+        const bool multiply=name=="s_mul_i32";
+        const bool right=name=="s_lshr_b32" || name=="v_lshrrev_b32";
+        const bool left=name=="s_lshl_b32" || name=="v_lshlrev_b32";
+        const bool extract=name=="s_bfe_u32" || name=="v_bfe_u32";
+        const bool commutative=mask || add || or_bits || multiply;
+        if (!commutative && !right && !left && !extract) return {};
+        const unsigned src=name=="v_lshrrev_b32" || name=="v_lshlrev_b32" ||
+                           (commutative && constant_operand(i,i.src[0])) ? 1 : 0;
+        const auto imm=constant_operand(i,i.src[1-src]);
+        const auto bits=register_bits(i.src[src]);
+        if (!imm || !bits) return {};
+        auto out=*bits;
         auto &selector=out.selector;
-        if (out.scaled) {
-            if ((i.name!="s_add_u32" && i.name!="s_or_b32") || (*imm&31)) return {};
-            const auto base=*imm >> 5;
+        if (add || or_bits) {
+            if (out.scaled && (*imm&31)) return {};
+            const auto base=out.scaled ? *imm >> 5 : *imm;
             // OR is an addition when the constant sets no possible selector
             // bits and the existing selector has no additive base.
-            if (i.name=="s_or_b32" && (selector.base || (base&selector.mask))) return {};
-            if (uint64_t{base}+selector.mask+selector.base>max_heap_slot) return {};
-            selector.base+=base;
-        } else if (i.name=="s_lshr_b32" || i.name=="s_bfe_u32") {
-            const bool extract=i.name=="s_bfe_u32";
-            const unsigned shift=extract ? (*imm&31) : *imm;
-            const unsigned width=(*imm>>16)&127;
-            if (shift>31-selector.shift || (extract && (!width || width>=32))) return {};
+            if (or_bits && (selector.base || (base&selector.mask))) return {};
+            if (!add_slot_base(out,base)) return {};
+        } else if (out.scaled) {
+            return {};
+        } else if (right || extract) {
+            if (selector.base) return {};
+            const unsigned shift=*imm&31;
+            if (shift>31-selector.shift) return {};
             selector.shift+=shift;
             // Keep an unmasked value ineligible for scaling until AND or BFE
             // supplies a mask. A logical right shift alone does not qualify.
             if (selector.mask!=~0u) selector.mask>>=shift;
-            if (extract) selector.mask&=((1u<<width)-1)&(~0u>>selector.shift);
-        } else if (i.name=="s_and_b32") {
+            if (extract) {
+                const auto width=name=="v_bfe_u32" ? constant_operand(i,i.src[2]) :
+                                 std::optional<Word>((*imm>>16)&127);
+                if (!width || !*width || *width>=32) return {};
+                selector.mask&=((1u<<*width)-1)&(~0u>>selector.shift);
+            }
+        } else if (mask) {
+            if (selector.base) return {};
             if (*imm!=~0u) selector.mask&=*imm&(~0u>>selector.shift);
-        } else if ((i.name=="s_lshl_b32" && *imm==5) || (i.name=="s_mul_i32" && *imm==32)) {
-            if (selector.mask>max_heap_slot) return {};
+        } else if ((left && (*imm&31)==5) || (multiply && *imm==32)) {
+            if (uint64_t{selector.mask}+selector.base>max_heap_slot) return {};
             out.scaled=true;
         } else return {};
         return out;
     };
     auto scalar_arithmetic=[&](const Inst &i) {
-        const auto bits=root_bits(i);
+        const auto bits=i.enc==Encoding::Sop2 && i.dst<106 ? root_bits(i) : std::nullopt;
         alu.arithmetic(i,state);
         if (bits) root_values.emplace(alu.read(i.dst),*bits);
     };
@@ -1048,7 +1093,10 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 }
                 const auto av=uniform(a->second), bv=uniform(v);
                 const auto bits=alu.graphics_bits(a->second)&alu.graphics_bits(v);
+                const auto lhs=root_values.find(a->second), rhs=root_values.find(v);
                 v=phi(a->second,v);
+                if (lhs!=root_values.end() && rhs!=root_values.end() && same_bits(lhs->second,rhs->second))
+                    root_values.emplace(v,lhs->second);
                 alu.record_graphics_bits(v,bits);
                 if (left_limit!=value_limits.end()) value_limits.emplace(v,left_limit->second);
                 else if (right_limit!=value_limits.end()) value_limits.emplace(v,right_limit->second);
@@ -1851,11 +1899,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                     bound_operands[j]=it->second;
         const bool image_load=i.enc==Encoding::Image && i.op<=1;
         const unsigned image_mask=image_load ? (i.a>>8)&15 : 0;
-        unsigned vec_count=4;
-        if (image_load) {
-            vec_count=0;
-            for (unsigned mask=image_mask;mask;mask>>=1) vec_count+=mask&1;
-        }
+        const unsigned vec_count=image_load ? image_result_registers(i) : 4;
         const unsigned vec_dst=i.enc==Encoding::Mubuf || image_load ? 256+i.dst : i.dst;
         std::array<string,4> before_vec;
         std::array<bool,4> before_partial{};
@@ -2064,12 +2108,45 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             const auto offset_reg=i.b>>25;
             if ((offset_reg!=125 && offset_reg>=106) || i.src[0]>=105 || i.dst+memory_count(i)>106)
                 refuse(pc,"unsupported mesh scalar memory address");
-            if (i.op<8 && state[i.src[0]].type!=Symbol::Type::table)
-                refuse(pc,"mesh scalar memory needs a verified guest root mapping: "+string(op.name));
-            if (i.op<8 && offset_reg!=125 && state[i.src[0]].value!=compute_resource_heap)
-                refuse(pc,"indexed mesh descriptor table lacks a binding contract");
-            auto next=transfer(i, state, !layout.wave32, true, false, true);
-            const bool global=state[i.src[0]].value==compute_resource_heap && state[i.src[0]].type==Symbol::Type::table;
+            const auto &base=state[i.src[0]];
+            const bool root_address=base.type==Symbol::Type::root_address;
+            const bool global=base.type==Symbol::Type::table && base.value==compute_resource_heap;
+            if (i.op<8 && base.type!=Symbol::Type::table) {
+                const Symbol high{Symbol::Type::root_address,base.value,1,base.index_mask};
+                const auto mapping="mesh scalar memory needs a verified guest root mapping: "+string(op.name);
+                if (!root_address) refuse(pc,mapping);
+                if (base.offset || !(state[i.src[0]+1]==high))
+                    refuse(pc,mapping+" (mismatched root address high half)");
+            }
+            auto load=i;
+            if (i.op<8 && !global && offset_reg!=125) {
+                const auto reg_offset=constant_operand(i,offset_reg);
+                if (!reg_offset || (!root_address && i.op!=2))
+                    refuse(pc,root_address ? "unbounded root scalar memory offset" :
+                                   "indexed mesh descriptor table lacks a binding contract");
+                const auto offset=uint64_t{*reg_offset}+(i.b&0xfffff);
+                if (offset>0xfffff || (offset&3))
+                    refuse(pc,"unsupported mesh scalar memory offset");
+                if (!root_address) {
+                    // The fixed SGPR offset names a single record in the declared table.
+                    if (offset&31 || base.value>=root.NumParameters)
+                        refuse(pc,"invalid fixed mesh descriptor table offset");
+                    const auto &table=root.pParameters[base.value].DescriptorTable;
+                    const auto slot=offset/32;
+                    uint64_t end=0;
+                    bool covered=false;
+                    for (unsigned j=0;j<table.NumDescriptorRanges;++j) {
+                        const auto &range=table.pDescriptorRanges[j];
+                        const auto start=range.OffsetInDescriptorsFromTableStart==D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND ?
+                            end : range.OffsetInDescriptorsFromTableStart;
+                        end=start+range.NumDescriptors;
+                        covered|=start<=slot && slot<end;
+                    }
+                    if (!covered) refuse(pc,"fixed mesh descriptor offset outside declared table range");
+                }
+                load.b=(125u<<25)|static_cast<Word>(offset);
+            }
+            auto next=transfer(load, state, !layout.wave32, true, false, true);
             std::array<string,3> texture_metadata;
             if (global && layout.texture_heap_slot_map && i.op==3) {
                 if (offset_reg>=106 || (i.b&0xfffff) ||
@@ -2098,19 +2175,26 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 ir.features|=16;
                 emitter.result.mesh_texture_heap_slot_map=true;
             } else if (global && layout.validate_uint_heap_reads) {
-                // A typed-buffer descriptor is one s_load_dwordx4 (op 2) and a
-                // texture descriptor is one s_load_dwordx8 (op 3); both take
-                // the same resource-heap address.
-                if ((i.op!=2 && i.op!=3) || offset_reg>=106 || (i.b&0xfffff) ||
+                // Both descriptor widths use the same 32-byte heap slot address.
+                const auto immediate=i.b&0xfffff;
+                if ((i.op!=2 && i.op!=3) || offset_reg>=106 || (immediate&31) ||
                     !(state[i.src[0]+1]==Symbol{Symbol::Type::constant,0}))
                     refuse(pc,"unsupported mesh heap descriptor address");
                 const auto bytes=alu.operand32(i,offset_reg);
                 bool heap_descriptor=false;
                 const auto bits=root_values.find(bytes);
                 if (bits!=root_values.end() && bits->second.scaled) {
-                    heap_fetches[pc]=bits->second;
+                    auto selected=bits->second;
+                    if (!add_slot_base(selected,immediate>>5))
+                        refuse(pc,"mesh heap descriptor offset exceeds slot range");
+                    heap_fetches.emplace(pc,selected);
+                    // The selector carries the full byte displacement. The symbolic descriptor
+                    // offsets are only the positions of the words within that fetched record.
+                    if (immediate)
+                        for (unsigned j=0;j<memory_count(i);++j) next[i.dst+j].offset-=immediate;
                     heap_descriptor=true;
-                }
+                } else if (immediate)
+                    refuse(pc,"unsupported mesh heap descriptor address");
                 else if (layout.heap_tokens && heap_entry_offsets.count(bytes))
                     token_fetches[pc]=bytes;
                 else if (layout.heap_tokens)
@@ -2128,14 +2212,15 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                     // available here. Record only the heap slot; a consumer that can
                     // name the fields supplies its own contract, and a numeric read
                     // keeps refusing until then.
-                    heap_descriptor_slots[pc]=ir.binary("lshr",bytes,"5");
+                    const auto slot=ir.binary("lshr",bytes,"5");
+                    heap_descriptor_slots[pc]=immediate ? ir.binary("add",slot,to_string(immediate>>5)) : slot;
                 }
             } else {
-                const auto offset=alu.graphics_registers.find(offset_reg);
-                const bool uniform_load=i.op>=8 && whole_wave_execution() && !branch && forward.empty() &&
-                    (offset_reg==125 ||
+                const auto offset=alu.graphics_registers.find(load.b>>25);
+                const bool uniform_load=(root_address || i.op>=8) && whole_wave_execution() && !branch && forward.empty() &&
+                    ((load.b>>25)==125 ||
                      (offset!=alu.graphics_registers.end() && !uniform(offset->second).empty()));
-                alu.memory(i,state);
+                alu.memory(load,state);
                 if (uniform_load) {
                     for (unsigned j=0;j<memory_count(i);++j) {
                         if (full_exec) remember_scalar(i.dst+j);
@@ -2146,7 +2231,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                     }
                 }
             }
-            if (i.op<8) {
+            if (i.op<8 && !root_address) {
                 for (unsigned j=0;j<memory_count(i);++j)
                     alu.write(i.dst+j,j>=1 && j<=3 ? texture_metadata[j-1] : string{});
             }
@@ -2179,12 +2264,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 descriptor=heap_token_slot(token->second);
                 uniform_slot=true;
             } else {
-                const auto &bits=heap_fetches.at(sym.definition);
-                const auto &selector=bits.selector;
-                emitter.result.mesh_heap_reads.push_back(selector);
-                const auto word=selector.shift ? ir.binary("lshr",bits.root,to_string(selector.shift)) : bits.root;
-                descriptor=ir.binary("and",word,to_string(selector.mask));
-                if (selector.base) descriptor=ir.binary("add",descriptor,to_string(selector.base));
+                descriptor=root_heap_slot(heap_fetches.at(sym.definition));
             }
             ir.features|=0x40000000;
             const auto handle=ir.heap_handle(descriptor,10,261,false,!uniform_slot); // TypedBuffer, one U32 component.
@@ -2200,10 +2280,11 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                    state[((i.b>>16)&31)*4].type==Symbol::Type::descriptor)) {
             const auto base=((i.b>>16)&31)*4;
             const unsigned dim=(i.a>>3)&7, addr=i.b&255, nsa=(i.a>>1)&3;
+            const bool d16=(i.b>>31)!=0;
             // UNORM leaves integer texel coordinates unchanged. GLC, DLC
             // and SLC are read-only cache hints. Require a full T# and 32-bit
-            // operands, with neither LWE nor TFE status reporting.
-            if (!image_mask || (i.a&0x3c040u) || (i.b&0xfde00000u) || base+8>106)
+            // addresses, with neither LWE nor TFE status reporting.
+            if (!image_mask || (i.a&0x3c040u) || (i.b&0x7de00000u) || base+8>106)
                 refuse(pc,"unsupported mesh image load operands");
             if (i.dst+vec_count>256) refuse(pc,"mesh image load destination overflow");
             const auto sym=state[base];
@@ -2220,7 +2301,8 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 // Containers supply its declaration through reflection, while
                 // raw programs supply the physical ranges in the guest root.
                 if (reflected && !root.NumParameters) {
-                    ComputeViewBinding binding{ComputeViewKind::texture_srv,sym.value,sym.offset,0,0,1,0,dim};
+                    const auto kind=d16 ? ComputeViewKind::d16_load_srv : ComputeViewKind::texture_srv;
+                    ComputeViewBinding binding{kind,sym.value,sym.offset,0,0,1,0,dim};
                     if (!apply_reflected_table_use(binding,*reflected))
                         refuse(pc,"mesh image load descriptor lacks a reflected table record");
                 } else {
@@ -2259,11 +2341,16 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 const auto load=ir.invoke("%dx.types.ResRet.f32","textureLoad.f32",66,
                     {{"%dx.types.Handle",handle},{"i32",level},{"i32",x},{"i32","undef"},{"i32","undef"},
                      {"i32","undef"},{"i32","undef"},{"i32","undef"}},"nounwind readonly");
-                unsigned dst=256+i.dst;
-                for (unsigned ch=0;ch<4;++ch) {
-                    if (!(image_mask&(1u<<ch))) continue;
-                    const auto value=ir.value("extractvalue %dx.types.ResRet.f32 "+load+", "+to_string(ch));
-                    alu.write(dst++,ir.value("bitcast float "+value+" to i32"));
+                if (d16) {
+                    emitter.result.mesh_texture_heap_d16=true;
+                    alu.write_d16_image_result(i,load,[&](unsigned dst,const string &bits) { alu.write(dst,bits); });
+                } else {
+                    unsigned dst=vec_dst;
+                    for (unsigned ch=0;ch<4;++ch) {
+                        if (!(image_mask&(1u<<ch))) continue;
+                        const auto value=ir.value("extractvalue %dx.types.ResRet.f32 "+load+", "+to_string(ch));
+                        alu.write(dst++,ir.value("bitcast float "+value+" to i32"));
+                    }
                 }
             }
             if (!full_exec)
@@ -2291,16 +2378,7 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             string slot;
             const auto fetch=heap_fetches.find(sym.definition);
             if (fetch!=heap_fetches.end()) {
-                const auto &guard=fetch->second;
-                const auto &read=guard.selector;
-                const auto entry=std::find_if(root_values.begin(),root_values.end(),[&](const auto &x) {
-                    return x.second.selector.root_parameter==read.root_parameter &&
-                           x.second.selector.dword==read.dword &&
-                           !x.second.selector.shift && x.second.selector.mask==~0u;
-                });
-                if (entry==root_values.end()) refuse(pc,"missing mesh heap selector");
-                emitter.result.mesh_heap_reads.push_back(read);
-                slot=ir.binary("and",entry->first,to_string(read.mask));
+                slot=root_heap_slot(fetch->second);
             } else {
                 const auto stored=heap_descriptor_slots.find(sym.definition);
                 if (stored==heap_descriptor_slots.end())
@@ -2406,7 +2484,9 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             if (i.neg&2) b=ir.binary("xor",b,"2147483648");
             auto bit=alu.graphics_lane_mask(i,state,i.src[2],"unproven mesh CNDMASK");
             const auto value=alu.place_subword(i,alu.select(alu.cmp("ne",bit,"0"),b,a));
+            const auto bits=full_exec && !i.subword && !i.abs && !i.neg ? root_bits(i) : std::nullopt;
             alu.write(i.dst,value);
+            if (bits) root_values.emplace(value,*bits);
             if (mask_uniform.count(bit) && mask_uniform.at(bit).first==lane_active && !uniform(a).empty() && !uniform(b).empty() && !i.subword) {
                 const auto &predicate=mask_uniform.at(bit).second;
                 const auto selected=alu.select(predicate,uniform(b),uniform(a));
@@ -2915,7 +2995,8 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                    !i.dpp_control && !i.subword && vector_exec) {
             const auto source=alu.read(i.src[0]);
             const auto proven=uniform(source);
-            if (!proven.empty()) alu.write(i.dst,proven);
+            if (full_exec && root_values.count(source)) alu.write(i.dst,source);
+            else if (!proven.empty()) alu.write(i.dst,proven);
             else {
                 // Under full guest EXEC lane 0 is active in every guest wave, so the first
                 // lane's value is the broadcast. A converged program point (no open arm,
@@ -3023,10 +3104,10 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                     i.name=="v_subrev_f32" || i.name=="v_fmac_f32" || i.name=="v_fmamk_f32" || i.name=="v_fmaak_f32" ||
                     i.name=="v_rsq_f32" || i.name=="v_rcp_f32" || i.name=="v_rcp_iflag_f32" || i.name=="v_sqrt_f32" ||
                     i.name=="v_ashrrev_i32" || i.name=="v_fma_mixlo_f16" || i.name=="v_fma_mixhi_f16" || i.name=="v_fma_mix_f32" || i.name=="v_pack_b32_f16" ||
-                    i.name=="v_sin_f32" || i.name=="v_cos_f32" ||
+                    i.name=="v_log_f32" || i.name=="v_sin_f32" || i.name=="v_cos_f32" ||
                     i.name.substr(0,15)=="v_cvt_f32_ubyte" || i.name=="v_min_u32" || i.name=="v_max_f32" ||
                     i.name=="v_min_f32" || i.name=="v_bfi_b32" ||
-                    i.name=="v_mad_u32_u24" || i.name=="v_add3_u32" || i.name=="v_bfe_u32" || i.name=="v_mov_b32" || i.name=="v_add_nc_u32" || i.name=="v_sub_nc_u32" || i.name=="v_subrev_nc_u32" || i.name=="v_add_co_ci_u32" || i.name=="v_lshlrev_b32" ||
+                    i.name=="v_mad_u32_u24" || i.name=="v_add3_u32" || i.name=="v_xad_u32" || i.name=="v_bfe_u32" || i.name=="v_mov_b32" || i.name=="v_add_nc_u32" || i.name=="v_sub_nc_u32" || i.name=="v_subrev_nc_u32" || i.name=="v_add_co_ci_u32" || i.name=="v_lshlrev_b32" ||
                     i.name=="v_sub_co_u32" || i.name=="v_subrev_co_u32" ||
                     i.name=="v_lshrrev_b32" || i.name=="v_or_b32" || i.name=="v_or3_b32" || i.name=="v_and_or_b32" ||
                     i.name=="v_and_b32" ||
@@ -3071,7 +3152,11 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 i.dst>=256 && i.dst<512 && !i.dpp_control && !i.subword &&
                 std::all_of(i.src.begin(),i.src.begin()+sources,uniform_alu_source) &&
                 (!accumulator || uniform_alu_source(i.dst)) && (!pair || !register_pair || uniform_alu_source(pair_src+1));
+            const auto bits=full_exec && i.dst>=256 && i.dst<512 && !i.dpp_control &&
+                !(i.wide && (i.a&0x7800)) && !i.subword && !i.abs && !i.neg && !i.scale &&
+                !i.clamp ? root_bits(i) : std::nullopt;
             alu.arithmetic(i,state);
+            if (bits) root_values.emplace(alu.read(i.dst),*bits);
             if (flat) linear_threads.insert(alu.read(i.dst));
             // Proofs belong to reaching SSA values. A later VGPR write
             // replaces the value read by readfirstlane.

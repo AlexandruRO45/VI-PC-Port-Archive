@@ -46,7 +46,8 @@ is of another dimension (-mismatch), the view has no description (-undescribed),
 texture (-clamped), and the published manifest line rewritten to another dimension (the runtime must read
 the manifest's dimension, not the title's). The 2D case has no -mismatch/-undescribed/-clamped consumer
 mode, so it uses the unbound view instead and the same manifest mutants. The compile controls also refuse
-a cube D16 sample, a 2D D16 load and an a16 D16 sample by name.
+cube D16 reads, a legacy 2D D16 load, a D16 load without a format-aware runtime manifest
+and an a16 D16 sample by name.
 A failure after publication prints the refused: line, the x2w-d3d12-debug and x2w-draw compute lines
 and the compute census, so it names whether the runtime refused the dispatch or ran it without writing.
 Exit 77 when the adapter is not available.
@@ -236,19 +237,22 @@ def check_compiler(compile_dxil, sdk):
         cache.mkdir()
         key = write_request(cache, program('2d', dmask=0x3), STATE, root=root_blob(table_range=True))
         publish(compile_dxil, sdk, cache, f'{key:016x}', 'srv 1 tex2d table 1 64')
-        # A cube D16 sample and a 2D D16 load are refused by the decoder (sample_d16 admits only sample
-        # opcodes on non-cube dimensions), and an a16 D16 sample is refused by the translator.
+        # Cube D16 reads are refused by the decoder. The translator refuses packed A16 explicit samples.
         refusals = (
             ('image_sample_lz v12, v[8:10], s[24:31], s[20:23] dmask:0x1 dim:SQ_RSRC_IMG_CUBE d16',
              bytes([3 << 3, 1, 0x9c, 0xf0]).hex() + '080ca680', (0, 0, 0), True,
-             'unsupported image dimension or D16'),
+             'unsupported image dimension or D16', False),
+            ('image_load v12, v[8:10], s[24:31] dmask:0x1 dim:SQ_RSRC_IMG_CUBE d16',
+             bytes([3 << 3, 1, 0, 0xf0]).hex() + '080c0680', (1, 0, 0), False,
+             'unsupported image dimension or D16', False),
             ('image_load v12, v[8:9], s[24:31] dmask:0x1 dim:SQ_RSRC_IMG_2D d16',
-             bytes([1 << 3, 1, 0, 0xf0]).hex() + '080c0680', (1, 0), False,
-             'unsupported image dimension or D16'),
+             '080100f0080c0680', (1, 0), False, 'unsupported image dimension or D16', True),
+            ('image_load v12, v[8:9], s[24:31] dmask:0x1 dim:SQ_RSRC_IMG_2D d16',
+             '080100f0080c0680', (1, 0), False, 'SRV kind d16_load_srv', False),
             ('image_sample_l v12, v8, s[24:31], s[20:23] dmask:0x1 dim:SQ_RSRC_IMG_2D a16 d16',
-             '080190f0080ca6c0', (0,), True, 'packed image addressing'),
+             '080190f0080ca6c0', (0,), True, 'packed image addressing', False),
         )
-        for index, (load, encoding, coordinates, sampler, reason) in enumerate(refusals):
+        for index, (load, encoding, coordinates, sampler, reason, legacy) in enumerate(refusals):
             C.SPLICE.update({T.XOR: '05190a3a', 's_waitcnt vmcnt(0)': '703f8cbf', load: encoding})
             C.SPLICE.update({'v_mov_b32 v%d, %d' % (8 + i, value): vmov(8 + i, value)
                              for i, value in enumerate(coordinates)})
@@ -261,13 +265,26 @@ def check_compiler(compile_dxil, sdk):
             assert code[8:24] == LOADS_X4, code[:24].hex()
             cache = work / f'bad-{index}'
             cache.mkdir()
+            if legacy:
+                # Isolate the image from the direct-only arithmetic in the fixture prefix.
+                code = bytes.fromhex(encoding + '000081bf')
             write_request(cache, code, STATE, root=root_blob(table_range=True))
-            result = subprocess.run([compile_dxil, sdk, work / 'native', 'gfx1013-direct-cs@0',
-                                     '--requests', cache, cache], capture_output=True, text=True, timeout=30)
-            assert result.returncode and reason in result.stdout + result.stderr, (load, result.stdout, result.stderr)
-            assert not list(cache.glob('*.cs.cso')) and not list(cache.glob('*.txt')), list(cache.iterdir())
+            command = [compile_dxil, sdk, work / 'native']
+            if legacy:
+                request, = cache.glob('req_*.c67')
+                command += ['gfx1013-compute-wave32@0', request, cache / 'legacy.cso']
+            else:
+                command += ['gfx1013-direct-cs@0', '--requests', cache, cache]
+            result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+            if reason == 'SRV kind d16_load_srv':
+                assert result.returncode == 0 and 'no_manifest' in result.stdout and reason in result.stdout, result
+                assert len(list(cache.glob('*.cs.cso'))) == 1, list(cache.iterdir())
+            else:
+                assert result.returncode and reason in result.stdout + result.stderr, (load, result.stdout, result.stderr)
+                assert not list(cache.glob('*.cso')), list(cache.iterdir())
+            assert not list(cache.glob('*.txt')), list(cache.iterdir())
     print('startup_compute_d16_sample_srv controls: 4 dimensions publish their srv line, a 2D dmask:0x3 '
-          'sample publishes its srv line, a cube D16 sample, a 2D D16 load and an a16 D16 sample are refused')
+          'sample publishes its srv line, and D16 dimension, legacy, manifest and A16 refusals passed')
 
 
 def controls():

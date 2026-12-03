@@ -54,7 +54,8 @@ enum class ComputeViewKind {
     // is one raw dword counting the waves that read the null slot.
     heap_token_srv,
     heap_token_dims_srv,
-    heap_token_miss_uav
+    heap_token_miss_uav,
+    d16_load_srv // Float-exact D16 image loads require a format-aware runtime binding.
 };
 inline unsigned exact_texture_uav_channels(ComputeViewKind kind) {
     switch (kind) {
@@ -178,6 +179,7 @@ struct NativeComputeShader {
     std::vector<PixelHeapSpan> pixel_heap_spans;
     std::vector<MeshHeapRead> mesh_heap_reads;
     bool mesh_texture_heap_slot_map = false;
+    bool mesh_texture_heap_d16 = false;
     bool pixel_texture_heap_slot_map = false;
     bool pixel_quad_coverage_branch = false;
     std::vector<unsigned> pixel_descriptor_word_tables;

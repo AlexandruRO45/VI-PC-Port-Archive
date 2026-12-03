@@ -310,6 +310,13 @@ std::array<UINT, 8> raw_record(const std::uint8_t* address, UINT64 bytes)
             static_cast<UINT>(bytes / 4), 0x31016facu, 0, 0, 0, 0};
 }
 
+std::array<UINT, 8> byte_record(const std::uint8_t* address, UINT64 bytes)
+{
+    const auto value = reinterpret_cast<UINT64>(address);
+    return {static_cast<UINT>(value), static_cast<UINT>(value >> 32) | (1u << 16),
+            static_cast<UINT>(bytes), 0x31016facu, 0, 0, 0, 0};
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
@@ -448,6 +455,24 @@ int main(int argc, char** argv)
     check(second_ok && second_resource == backing.Get() && second_offset == second_srv_offset && second_bytes == 16 &&
               second_source == 4,
           "second raw SRV names a distinct offset of the same backing");
+    {
+        std::array<UINT, 8> byte_view = byte_record(title, 18);
+        ID3D12Resource* resource = nullptr;
+        UINT64 offset = 0, bytes = 0;
+        int source = 0;
+        const bool ok = resolve_words(device, list, byte_view.data(), &resource, &offset, &bytes, &source, reason);
+        check(ok && resource == backing.Get() && offset == 0 && bytes == 16,
+              ("an 18-byte material descriptor binds as four dwords: " + reason).c_str());
+    }
+    {
+        std::array<UINT, 8> byte_view = byte_record(title, 3);
+        ID3D12Resource* resource = nullptr;
+        UINT64 offset = 0, bytes = 0;
+        int source = 0;
+        const bool refused = !resolve_words(device, list, byte_view.data(), &resource, &offset, &bytes, &source, reason);
+        check(refused && reason.find("no whole dwords") != std::string::npos,
+              ("a three-byte material descriptor is refused: " + reason).c_str());
+    }
     if (failures) return 1;
 
     X2wLinearBufferInfo info{};

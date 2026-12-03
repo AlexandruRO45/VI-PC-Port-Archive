@@ -40,7 +40,7 @@ VICTORY_HAPTICS_GAIN_DB=8
 VICTORY_FRAME_INTERVAL_MS=
 
 # Settings preset: potato, low, medium, high or ultra. Rows below override it;
-# changing the preset resets the preset's rows. See run.<preset>.conf.
+# changing the preset resets the preset's rows. See presets/<preset>.conf.
 # choices: potato|low|medium|high|ultra
 VICTORY_PRESET=
 
@@ -200,6 +200,14 @@ VICTORY_SKIP_INTRO=
 
 # 0: open the game without preparing pipelines first (made at first use).
 VICTORY_WARM=
+
+# Processes that prepare the pipelines, 1 to 64. Unset: two thirds of the
+# logical processors, at most 16, as many as the memory takes.
+VICTORY_WARM_JOBS=
+
+# 1: sync each prepared pipeline's file to the disk as it is written (slower;
+# a file a power cut leaves short fails its hash and is made again anyway).
+VICTORY_WARM_SYNC=
 
 # Share GPU-written mips with compatible placed views.
 VICTORY_PLACED_COPIED=

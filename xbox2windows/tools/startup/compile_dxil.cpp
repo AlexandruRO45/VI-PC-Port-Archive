@@ -208,6 +208,7 @@ static void report_mesh86_bindings(const x2w::NativeComputeShader& shader, std::
         report << "requires_srv t" << binding.shader_register << " root=" << binding.root_parameter
                << " offset=" << binding.byte_offset << " size=" << binding.required_bytes
                << " kind=" << static_cast<unsigned>(binding.kind) << " dim=" << binding.image_dimension;
+        if (binding.kind == x2w::ComputeViewKind::d16_load_srv) report << " d16_float_exact=1";
         if (binding.array_count > 1)
             report << " array_count=" << binding.array_count << " array_position=" << binding.array_position;
         report << '\n';
@@ -308,6 +309,8 @@ static std::optional<std::string> compile_one(x2w::ShaderDxilCompiler& compiler,
             }
             if (shader.mesh_texture_heap_slot_map)
                 report<<"requires_mesh_texture1d_heap_slot_map t0,space1 stride=16 null=record0 slot_n=record_n_plus_1\n";
+            if (shader.mesh_texture_heap_d16)
+                report<<"requires_mesh_texture1d_float_exact_srv\n";
             if (const auto &tokens=shader.mesh_heap_tokens)
                 report<<"requires_heap_tokens srv="<<tokens->token_srv<<" kinds_srv="<<tokens->kinds_srv
                       <<" miss_uav="<<tokens->miss_uav<<" words=b1 reads="<<tokens->reads<<'\n';

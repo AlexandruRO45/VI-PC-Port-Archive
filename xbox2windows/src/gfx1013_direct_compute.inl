@@ -1567,6 +1567,25 @@ struct DirectCompute {
             write(256 + i.dst, previous);
         ir.body << "  br label %imageAtomicEnd" << label << "\nimageAtomicEnd" << label << ":\n";
     }
+    template<class WriteResult>
+    void write_d16_image_result(const Inst &i, const string &result, const WriteResult &write_result) {
+        const unsigned mask = (i.a >> 8) & 15;
+        unsigned dst = 256 + i.dst;
+        string low;
+        // DMASK selects consecutive halfwords in channel order, starting in the low half.
+        for (unsigned ch = 0; ch < 4; ++ch) {
+            if (!(mask & (1u << ch))) continue;
+            const auto value = ir.value("extractvalue %dx.types.ResRet.f32 " + result + ", " + to_string(ch));
+            const auto half = packed_half_rne(ir.value("bitcast float " + value + " to i32"));
+            if (low.empty())
+                low = half;
+            else {
+                write_result(dst++, ir.binary("or", low, ir.binary("shl", half, "16")));
+                low.clear();
+            }
+        }
+        if (!low.empty()) write_result(dst, low);
+    }
     void image_io(const Inst &i, const State &s, std::optional<PixelHeapIndex> selected = {}) {
         if (is_image_atomic(i)) {
             image_atomic(i, s);
@@ -1625,7 +1644,9 @@ struct DirectCompute {
         if ((dim == 3 && ((!sample && !gather && !dimensions) || (i.a & 0x1000u))) ||
             (dim >= 6 && (sample || gather || store || lod)))
             refuse(i.pc, "unsupported cube or multisample operation");
-        const bool d16_sample = !store && (i.b >> 31);
+        const bool d16_read = !store && (i.b >> 31);
+        if (d16_read && i.dst + image_result_registers(i) > 256)
+            refuse(i.pc, "image destination overflow");
         const unsigned channels = (half || exact_store) && mask == 1 ? 1 :
                                   (half || exact_store) && mask == 3 ? 2 : exact_store ? 3 : 4;
         const bool cube_sample = dim == 3 && (sample || gather);
@@ -1635,7 +1656,7 @@ struct DirectCompute {
                                            channels == 2 ? ComputeViewKind::float2_texture_uav : ComputeViewKind::float3_texture_uav)
                           : store ? ComputeViewKind::texture_uav
                           : cube_sample ? (compare ? ComputeViewKind::cube_comparison_srv : ComputeViewKind::cube_sample_srv)
-                          : d16_sample ? ComputeViewKind::d16_sample_srv
+                          : d16_read ? (sample ? ComputeViewKind::d16_sample_srv : ComputeViewKind::d16_load_srv)
                           : compare ? ComputeViewKind::comparison_texture_srv
                                   : ComputeViewKind::texture_srv;
         string h;
@@ -1880,26 +1901,19 @@ struct DirectCompute {
                                {"i32", "undef"},
                                {"i32", "undef"}},
                               "nounwind readonly");
+            if (d16_read) {
+                write_d16_image_result(i, r, [&](unsigned dst, const string &bits) { vector_write(dst, bits); });
+                return;
+            }
             unsigned dst = i.dst;
-            string pending_half;
-            for (unsigned c = 0; c < 4; ++c)
-                if (gather || (mask & (1u << c))) {
+            for (unsigned ch = 0; ch < 4; ++ch)
+                if (gather || (mask & (1u << ch))) {
                     if (dst > 255)
                         refuse(i.pc, "image destination overflow");
-                    auto value = ir.value("extractvalue %dx.types.ResRet.f32 " + r + ", " + to_string(c));
+                    auto value = ir.value("extractvalue %dx.types.ResRet.f32 " + r + ", " + to_string(ch));
                     auto bits = ir.value("bitcast float " + value + " to i32");
-                    if (d16_sample) {
-                        bits = packed_half_rne(bits);
-                        if (pending_half.empty()) {
-                            pending_half = bits;
-                            continue;
-                        }
-                        bits = ir.binary("or", pending_half, ir.binary("shl", bits, "16"));
-                        pending_half.clear();
-                    }
-                    vector_write(256 + dst++, bits, !d16_sample && (sample || gather) ? value : string{});
+                    vector_write(256 + dst++, bits, (sample || gather) ? value : string{});
                 }
-            if (!pending_half.empty()) vector_write(256 + dst, pending_half);
         } else {
             if (i.dst + (half ? (channels + 1) / 2 : channels) > 256)
                 refuse(i.pc, "image data overflow");

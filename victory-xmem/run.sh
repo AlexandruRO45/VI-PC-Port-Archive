@@ -57,13 +57,13 @@ for kv in "$@"; do case "$kv" in VICTORY_PRESET=*) preset=${kv#VICTORY_PRESET=};
 case "$preset" in
   "") ;;
   potato|low|medium|high|ultra)
-    if [ -f "$root/run.$preset.conf" ]; then
+    if [ -f "$root/presets/$preset.conf" ]; then
       set -a
-      source "$root/run.$preset.conf"
+      source "$root/presets/$preset.conf"
       set +a
       echo "preset: $preset"
     else
-      echo "warning: preset '$preset' has no run.$preset.conf" >&2
+      echo "warning: preset '$preset' has no presets/$preset.conf" >&2
     fi
     ;;
   *) echo "warning: unknown preset '$preset' (potato, low, medium, high, ultra)" >&2;;
