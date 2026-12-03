@@ -217,23 +217,31 @@ function Get-CimInstance {
     if ($ClassName -ne 'Win32_OperatingSystem') { throw "Unexpected CIM query: $ClassName" }
     [pscustomobject]@{ BuildNumber = '26100' }
 }
-# The display class key: one adapter per value of $global:vram, each an integer or a byte array.
+# The display class key: one adapter per value of $global:vram, each an integer, a byte array, a string, or 'THROW'
+# (reading it throws, a terminating error); $global:listError makes the listing report an error (not terminating) before the adapters.
 function Get-ChildItem {
+    [CmdletBinding()]
     param([Parameter(Position = 0)]$Path, [Parameter(ValueFromRemainingArguments = $true)]$Rest)
     if ("$Path" -like 'HKLM:*{4d36e968*') {
+        if ($global:listError) { Write-Error 'Requested registry access is not allowed.' }
         return @(for ($i = 0; $i -lt @($global:vram).Count; $i++) { [pscustomobject]@{ PSPath = "stub$i" } })
     }
     Microsoft.PowerShell.Management\Get-ChildItem -Path $Path @Rest
 }
 function Get-ItemProperty {
+    [CmdletBinding()]
     param([Parameter(Position = 0)]$Path, [string]$Name, [Parameter(ValueFromRemainingArguments = $true)]$Rest)
     if ("$Path" -like 'stub*') {
         $value = @($global:vram)[[int]("$Path".Substring(4))]
+        if ($value -is [string] -and $value -eq 'THROW') { throw [System.Security.SecurityException]::new('Requested registry access is not allowed.') }
         return [pscustomobject]@{ 'HardwareInformation.qwMemorySize' = $value }
     }
     Microsoft.PowerShell.Management\Get-ItemProperty -Path $Path -Name $Name @Rest
 }
-function Bytes([uint64]$memory) { ,[BitConverter]::GetBytes($memory) }
+function Bytes([uint64]$memory, [int]$length = 8) {
+    $all = [BitConverter]::GetBytes($memory) + [byte[]]::new(8)
+    ,[byte[]]$all[0..($length - 1)]
+}
 $options = @{
     Exe = $env:TEST_NVIDIA_EXE
     DryRun = $true
@@ -263,6 +271,17 @@ Show-Case 'X-8-bytes' (Bytes 8GB) @{ SeriesX = $true }
 Show-Case 'X-24-bytes' (Bytes 24GB) @{ SeriesX = $true }
 Show-Case 'X-8-int-24-bytes' @([uint64]8GB, (Bytes 24GB)) @{ SeriesX = $true }
 Show-Case 'X-24-bytes-8-int' @((Bytes 24GB), [uint64]8GB) @{ SeriesX = $true }
+# Not a size: a shorter or longer array, a string (the launcher's card_memory says the same).
+Show-Case 'X-8-short-bytes' (Bytes 8GB 5) @{ SeriesX = $true }
+Show-Case 'X-8-long-bytes' (Bytes 8GB 9) @{ SeriesX = $true }
+Show-Case 'X-8-string' ('' + 8GB) @{ SeriesX = $true }
+Show-Case 'X-8-int-24-short' @([uint64]8GB, (Bytes 24GB 5)) @{ SeriesX = $true }
+Show-Case 'X-8-int-24-long' @([uint64]8GB, (Bytes 24GB 9)) @{ SeriesX = $true }
+# An adapter that cannot be read, and a listing that reports an error: the adapters after them still count.
+Show-Case 'X-throw-8' @('THROW', [uint64]8GB) @{ SeriesX = $true }
+$global:listError = $true
+Show-Case 'X-list-error-8' ([uint64]8GB) @{ SeriesX = $true }
+$global:listError = $false
 # No -FrameGen: the automatic 2x of RTX 40/50 (with -Lowest) never comes with ray tracing, and does without it.
 $options.Remove('FrameGen')
 Show-Case 'S-auto-hwrt' 8GB @{ Lowest = '1080' }
@@ -291,6 +310,13 @@ Show-Case 'S-auto-none' 8GB @{ Lowest = '1080' }
                 "X-24-bytes": "fg=2 with_rt=1",     # 24 GB as bytes: kept
                 "X-8-int-24-bytes": "fg=2 with_rt=1",   # the largest adapter counts, whatever its value's type
                 "X-24-bytes-8-int": "fg=2 with_rt=1",
+                "X-8-short-bytes": "fg=2 with_rt=1",    # no size read: memory unknown, not held back
+                "X-8-long-bytes": "fg=2 with_rt=1",
+                "X-8-string": "fg=2 with_rt=1",
+                "X-8-int-24-short": "fg= with_rt=",     # the 8 GB integer is the only size: left off
+                "X-8-int-24-long": "fg= with_rt=",
+                "X-throw-8": "fg= with_rt=",            # the adapter after the unreadable one counts: 8 GB, off
+                "X-list-error-8": "fg= with_rt=",       # the listing's error does not stop the walk: 8 GB, off
                 "S-auto-hwrt": "fg= with_rt=",      # ray tracing on: no automatic frame generation
                 "S-auto-rt": "fg= with_rt=",        # the same with software ray tracing
                 "S-auto-none": "fg=2 with_rt=",     # without ray tracing the automatic 2x stays
