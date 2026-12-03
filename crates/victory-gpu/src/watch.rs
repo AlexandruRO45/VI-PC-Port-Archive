@@ -307,20 +307,40 @@ impl Drop for JournalMut {
 /// Every check took the journal's lock, ~900 a frame and some 8,000 checks of copies known to
 /// copy nothing (those a batch of up to 256 at a time), on the submitting thread and its helpers.
 /// A thread noting what the kernel or the guards found waited for the readers (~70 us a noting),
-/// and every reader behind that waiting writer (~7 us a check): 5-15 ms a frame of the
-/// submitting thread's in the heavy scenes (log 200155). A check without the lock sees each page
-/// as noted before or after a noting that runs beside it, as it did taking the lock before or
-/// after it; a page it misses is seen by the next check, which finds it written after the copy.
+/// and every reader behind that waiting writer (~7 us a `writes_into` answer): 5-9 ms a frame of
+/// all threads' in the heavy scenes. A check without the lock sees each page as noted before or
+/// after a noting that runs beside it, as it did taking the lock before or after it; a page it
+/// misses is seen by the next check, which finds it written after the copy.
+///
+/// The mirror stands aside when the journal is split in shards ([`mirror_wanted`]).
 fn mirror_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var_os("VICTORY_JOURNAL_MIRROR").is_none_or(|v| v != "0");
+        let mirror = std::env::var_os("VICTORY_JOURNAL_MIRROR");
+        let shards = std::env::var_os("VICTORY_JOURNAL_SHARDS");
+        let on = mirror_wanted(mirror.as_deref(), shards.as_deref());
         tracing::info!(
             "the write watch's journal read {} (VICTORY_JOURNAL_MIRROR)",
-            if on { "without its lock by the refreshes' checks" } else { "under its lock, as before" }
+            if on {
+                "without its lock by the refreshes' checks"
+            } else if mirror_wanted(mirror.as_deref(), None) {
+                "under its lock: the journal is split in shards (VICTORY_JOURNAL_SHARDS)"
+            } else {
+                "under its lock, as before"
+            }
         );
         on
     })
+}
+
+/// Whether the mirror stands in for the journal, from the values of `VICTORY_JOURNAL_MIRROR` and
+/// `VICTORY_JOURNAL_SHARDS`: the mirror unless it is `0`, and never with the journal split in
+/// shards (that switch set and not `0`, as #478 reads it). Notes into a shard do not go through
+/// [`JournalMut::note`], and the sharded journal keeps its own asking ahead, so the mirror would
+/// miss both and a check could take a written page for unchanged. Set both and the journal is
+/// read under its locks.
+fn mirror_wanted(mirror: Option<&std::ffi::OsStr>, shards: Option<&std::ffi::OsStr>) -> bool {
+    mirror.is_none_or(|v| v != "0") && !shards.is_some_and(|v| v != "0")
 }
 
 /// Pages a leaf of [`MIRROR`] holds: 256 MiB of title memory.
@@ -7628,6 +7648,22 @@ mod ask_holds {
 #[cfg(test)]
 mod mirror_tests {
     use super::*;
+
+    #[test]
+    fn the_mirror_stands_aside_for_a_sharded_journal() {
+        use std::ffi::OsStr;
+        let (zero, one) = (Some(OsStr::new("0")), Some(OsStr::new("1")));
+        // The mirror by default, and `VICTORY_JOURNAL_MIRROR=0` turns it off.
+        assert!(mirror_wanted(None, None));
+        assert!(mirror_wanted(one, None));
+        assert!(!mirror_wanted(zero, None));
+        // A journal split in shards keeps its notes out of the mirror: never both.
+        assert!(!mirror_wanted(None, one));
+        assert!(!mirror_wanted(one, one));
+        assert!(!mirror_wanted(None, Some(OsStr::new("16"))));
+        // `VICTORY_JOURNAL_SHARDS=0` is no sharding.
+        assert!(mirror_wanted(None, zero));
+    }
 
     #[test]
     fn the_mirror_answers_as_the_journal() {
