@@ -48,6 +48,8 @@ shell line before `run.sh` are cleared; put them after the mode instead:
 | `VICTORY_KBM_PC=1` | PC-style keyboard and mouse controls (see [Controls](#controls)) |
 | `VICTORY_DUALSENSE=1` | A DualSense on USB: the PS5 build's light bar, adaptive triggers and haptics (see [Controls](#controls)) |
 | `VICTORY_DUALSHOCK=1` | A DualShock 4 on USB or Bluetooth: light bar colours only (no adaptive triggers or haptics) |
+| `VICTORY_RUMBLE_GAIN=2` | Sony pad rumble strength, 0.5 to 8 |
+| `VICTORY_DUALSENSE_RUMBLE=0` | Leave a Sony pad's rumble motors alone |
 | `VICTORY_HAPTICS_GAIN_DB=8` | DualSense haptics gain in dB (default 8) |
 | `VICTORY_PILLARBOX=1` | With `VICTORY_FULLSCREEN=1`, black bars on a screen that is not 16:9 (ultrawide); uses a little more VRAM |
 | `VICTORY_BVH_BUILDER=0` | No ray tracing |
@@ -85,15 +87,15 @@ shell line before `run.sh` are cleared; put them after the mode instead:
 | `VICTORY_PANEL=full` | Performance panel: `full` (everything), `compact` (graph and a summary line), `fps` (just the frame rate) or `off`. `F3` hides it, `Shift+F3` steps through the modes; the in-game menu changes it at once |
 | `VICTORY_LOG=warn` | How much VIctory logs: `info` (default), `warn`, `error` or `off`; quieter runs format and write less text. Also takes a filter such as `victory_gpu=warn,info`. `VERBOSE=1` turns the Wine, vkd3d-proton and DXVK lines back on |
 | `VICTORY_PRESET=medium` | Settings preset: `potato`, `low`, `medium`, `high` or `ultra` (see [Presets](#presets)); individual settings override it |
-| `VICTORY_MENU=0` | In-game settings menu on `F1` (on by default; `0` turns it off): Up/Down select, Left/Right change, Del clear. It edits the settings in this table, saves them at once to `local/menu.conf` (read after `run.conf`), and they apply at the next start (the menu's "Save and restart game" row restarts for you, "Quit game" closes it). Every setting, with its description and default, is listed in `run.conf.default`: add a switch there and it appears in the menu |
+| `VICTORY_MENU=0` | In-game settings menu on `F1` (on by default; `0` turns it off): Up/Down select, Left/Right change, Del clear. It shows and edits the settings of this table in `run.conf` (commented or missing: not set), saves them at once, and they apply at the next start (the menu's "Save and restart game" row restarts for you, "Quit game" closes it). Every setting, with its description and default, is listed in `run.conf.default`: add a switch there and it appears in the menu |
 | `MUTE=1` | No sound |
 | `LSFGVK_PROFILE=<profile>` | [lsfg-vk](https://lsfg-vk.dev) 2.x frame generation with that profile of its `conf.toml` (`LSFG_PROCESS=<entry>` for lsfg-vk 1.0). Off by default |
 
 ## Presets
 
 `VICTORY_PRESET=potato|low|medium|high|ultra` applies one of the presets in
-`presets/<preset>.conf`. The F1 menu lists the same five. Settings in `run.conf`,
-`local/menu.conf` or after the mode on the command line override the preset:
+`presets/<preset>.conf`. The F1 menu lists the same five. Settings in `run.conf`
+or after the mode on the command line override the preset:
 
 ```bash
 ./run.sh play VICTORY_PRESET=medium
@@ -182,6 +184,19 @@ whether its replay reproduced the recorded RGB image. Image comparison also
 works when GPU replay is unavailable. The comparison uses the capture and
 reference PNGs independently of a game installation.
 
+## Benchmark
+
+`./run.sh play VICTORY_BENCH=rt` (or `nort` for no ray tracing) runs a
+[PortWatch](https://portwatch-vi.xyz/lab/#report) benchmark: Series X, FSR 4
+Quality to 3840x2160, no frame generation, intro skipped, full panel. It presses
+Enter through the first minute, closes after `VICTORY_BENCH_MINUTES` (5 by
+default, 1 to 240), saves `screenshot.png` and `bench_stats.txt` under
+`local/benchmark/<date>-rt|nort/`, writes `bench_results.txt`, and restarts
+with your settings. A crash writes the results and restarts too.
+
+Put these after the mode like other settings, or in `run.conf`; a
+`VICTORY_...=... ./run.sh` prefix is cleared.
+
 ## Controls
 Input: a gamepad connected or the keyboard as a pad while the window has focus:
 
@@ -233,6 +248,9 @@ default); `VICTORY_HAPTICS_LOG=1` logs their levels.
 With `VICTORY_DUALSHOCK=1` (off by default), a DualShock 4 on USB or Bluetooth
 shows the PS5 build's light bar colours. It has no adaptive triggers or
 actuator haptics; those need a DualSense.
+
+`VICTORY_RUMBLE_GAIN` scales either pad's motors (2 by default);
+`VICTORY_DUALSENSE_RUMBLE=0` leaves them alone.
 
 ## Wine
 

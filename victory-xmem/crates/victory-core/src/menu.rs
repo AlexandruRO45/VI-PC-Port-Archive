@@ -1,7 +1,7 @@
 //! The settings of the in-game menu (`F1`; `VICTORY_MENU=0` turns it off): the
-//! ones the README lists for `run.conf`. The menu edits a file of `NAME=value` lines
-//! (`VICTORY_MENU_FILE`, `local/menu.conf` under `run.sh`) that `run.sh`
-//! sources after `run.conf`; every setting takes effect at the next start.
+//! ones the README lists for `run.conf`. The menu shows and edits `run.conf`
+//! itself (`VICTORY_MENU_FILE`), keeping every other line as it is; a commented
+//! or missing line is not set. Every setting takes effect at the next start.
 
 use std::path::Path;
 
@@ -80,26 +80,27 @@ impl Action {
     }
 }
 
-/// The file whose presence at exit asks `run.sh` to start the game again,
-/// next to the menu's own file.
-pub fn restart_flag(menu_file: &Path) -> std::path::PathBuf {
-    menu_file.with_file_name("restart")
+/// The file whose presence at exit asks `run.sh` to start the game again, in
+/// the menu's state folder (`VICTORY_MENU_STATE`).
+pub fn restart_flag(state: &Path) -> std::path::PathBuf {
+    state.join("restart")
 }
 
-/// The file the game lists the settings it turned off in, next to the
-/// menu's own file: `NAME=reason` lines, rewritten at every start.
-pub fn attention_file(menu_file: &Path) -> std::path::PathBuf {
-    menu_file.with_file_name("attention")
+/// The file the game lists the settings it turned off in: `NAME=reason`
+/// lines, rewritten at every start.
+pub fn attention_file(state: &Path) -> std::path::PathBuf {
+    state.join("attention")
 }
 
-fn menu_file() -> Option<std::path::PathBuf> {
-    std::env::var_os("VICTORY_MENU_FILE").map(Into::into)
+/// Where the restart flag and the attention list go.
+pub fn state_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("VICTORY_MENU_STATE").map(Into::into)
 }
 
 /// Forgets the settings turned off by an earlier start.
 pub fn clear_attention() {
-    if let Some(file) = menu_file() {
-        let _ = std::fs::remove_file(attention_file(&file));
+    if let Some(state) = state_dir() {
+        let _ = std::fs::remove_file(attention_file(&state));
     }
 }
 
@@ -107,10 +108,10 @@ pub fn clear_attention() {
 /// said on the console, and listed for the menu to mark.
 pub fn needs_attention(name: &str, reason: &str) {
     eprintln!("VIctory: {name} is off: {reason}");
-    let Some(file) = menu_file() else { return };
+    let Some(state) = state_dir() else { return };
     let line = format!("{name}={}\n", reason.replace(['\n', '\r'], " "));
-    let path = attention_file(&file);
-    let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
+    let path = attention_file(&state);
+    let _ = std::fs::create_dir_all(&state);
     let mut text = std::fs::read_to_string(&path).unwrap_or_default();
     text.push_str(&line);
     let _ = std::fs::write(path, text);
@@ -146,7 +147,10 @@ pub fn enabled() -> bool {
 /// row.
 pub struct Menu {
     pub settings: Vec<Setting>,
+    /// What the menu shows: the run.conf value, or the preset's.
     values: Vec<Option<String>>,
+    /// What run.conf is to set: the user's own value, never a preset's.
+    explicit: Vec<Option<String>>,
     /// `presets/<preset>.conf` values, by preset name.
     presets: Vec<(String, Vec<(String, String)>)>,
     /// Settings the game turned off at this start, and why.
@@ -155,37 +159,30 @@ pub struct Menu {
 }
 
 impl Menu {
-    /// The values in `conf` (`NAME=value` lines), else those the process was
-    /// started with; none: the setting's default applies.
-    pub fn new(settings: Vec<Setting>, conf: &str, env: impl Fn(&str) -> Option<String>) -> Menu {
-        let parsed = parse(&settings, conf);
-        let values = settings
-            .iter()
-            .map(|s| {
-                parsed
-                    .iter()
-                    .find(|(n, _)| *n == s.name)
-                    .map(|(_, v)| v.clone())
-                    .or_else(|| env(&s.name).filter(|v| !v.is_empty()))
-            })
-            .collect();
+    /// The values `conf` (the text of `run.conf`) sets; a setting it does not
+    /// set has none, and its default or preset applies.
+    pub fn new(settings: Vec<Setting>, conf: &str) -> Menu {
+        let explicit: Vec<Option<String>> =
+            settings.iter().map(|s| set_in(conf, &s.name)).collect();
         Menu {
             settings,
-            values,
+            values: explicit.clone(),
+            explicit,
             presets: Vec::new(),
             attention: Vec::new(),
             selected: 0,
         }
     }
 
-    /// `defs`: the text of `run.conf.default`; `file`: the menu's own file.
-    pub fn load(defs: &Path, file: &Path) -> Menu {
+    /// `defs`: `run.conf.default`; `conf`: `run.conf`; `state`: the folder of
+    /// the attention list.
+    pub fn load(defs: &Path, conf: &Path, state: &Path) -> Menu {
         let defs_text = std::fs::read_to_string(defs).unwrap_or_default();
-        let conf = std::fs::read_to_string(file).unwrap_or_default();
-        let mut menu = Menu::new(parse_defs(&defs_text), &conf, |n| std::env::var(n).ok());
+        let conf_text = std::fs::read_to_string(conf).unwrap_or_default();
+        let mut menu = Menu::new(parse_defs(&defs_text), &conf_text);
         menu.presets = load_presets(defs, &menu.settings);
         menu.fill_from_preset();
-        menu.attention = read_attention(&attention_file(file));
+        menu.attention = read_attention(&attention_file(state));
         menu
     }
 
@@ -215,6 +212,7 @@ impl Menu {
     fn apply_preset_change(&mut self) {
         let Some(row) = self.preset_row() else { return };
         self.clear_preset_values();
+        self.explicit[row] = self.values[row].clone();
         let Some(name) = self.values[row].clone() else {
             return;
         };
@@ -248,6 +246,7 @@ impl Menu {
         for (row, setting) in self.settings.iter().enumerate() {
             if setting.name != "VICTORY_PRESET" && names.contains(&setting.name) {
                 self.values[row] = None;
+                self.explicit[row] = None;
             }
         }
     }
@@ -302,8 +301,11 @@ impl Menu {
         let n = choices.len() as i32 + 1;
         let next = (at as i32 + step).rem_euclid(n) as usize;
         self.values[self.selected] = (next > 0).then(|| choices[next - 1].clone());
+        self.explicit[self.selected] = self.values[self.selected].clone();
         if name == "VICTORY_PRESET" {
             self.apply_preset_change();
+        } else if self.values[self.selected].is_none() {
+            self.fill_from_preset();
         }
     }
 
@@ -315,8 +317,13 @@ impl Menu {
         if let Some(v) = self.values.get_mut(self.selected) {
             *v = None;
         }
+        if let Some(v) = self.explicit.get_mut(self.selected) {
+            *v = None;
+        }
         if preset {
             self.clear_preset_values();
+        } else {
+            self.fill_from_preset();
         }
     }
 
@@ -332,21 +339,93 @@ impl Menu {
         }
     }
 
-    /// The file's text: a line for each setting that has a value.
-    pub fn conf(&self) -> String {
-        self.settings
-            .iter()
-            .zip(&self.values)
-            .filter_map(|(s, v)| v.as_ref().map(|v| format!("{}={v}\n", s.name)))
-            .collect()
+    /// `conf` with the lines of the settings whose value differs from what it
+    /// sets changed; every other line is kept as it is.
+    pub fn apply(&self, conf: &str) -> String {
+        let mut lines: Vec<String> = conf.lines().map(str::to_owned).collect();
+        for (setting, value) in self.settings.iter().zip(&self.explicit) {
+            if set_in(conf, &setting.name) != *value {
+                edit(&mut lines, &setting.name, value.as_deref());
+            }
+        }
+        lines.iter().map(|l| format!("{l}\n")).collect()
     }
 
+    /// Writes the changes to `run.conf`, by way of a file next to it.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        let old = match std::fs::read_to_string(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            read => read?,
+        };
+        let new = self.apply(&old);
+        if new == old {
+            return Ok(());
+        }
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(path, self.conf())
+        let aside = path.with_extension("conf.new");
+        std::fs::write(&aside, new)?;
+        std::fs::rename(aside, path)
     }
+}
+
+/// The name and value text of a line that sets a variable.
+fn assignment(line: &str) -> Option<(&str, &str)> {
+    let line = line.trim();
+    if line.starts_with('#') {
+        return None;
+    }
+    line.strip_prefix("export ").unwrap_or(line).split_once('=')
+}
+
+/// What `conf` sets `name` to (its last line for it): none if no line does,
+/// or the value is not a plain word the menu can show.
+fn set_in(conf: &str, name: &str) -> Option<String> {
+    let (_, value) = conf
+        .lines()
+        .rev()
+        .filter_map(assignment)
+        .find(|(n, _)| *n == name)?;
+    let value = value.split(" #").next().unwrap_or_default().trim();
+    let value = ['"', '\'']
+        .iter()
+        .find_map(|&q| value.strip_prefix(q)?.strip_suffix(q))
+        .unwrap_or(value);
+    let plain = value
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    (!value.is_empty() && plain).then(|| value.to_owned())
+}
+
+/// Sets `name` in `lines` (its last line that sets it, else its commented
+/// `#NAME=` line, else a new one), or comments out every line that does.
+fn edit(lines: &mut Vec<String>, name: &str, value: Option<&str>) {
+    let sets = |l: &String| assignment(l).is_some_and(|(n, _)| n == name);
+    let Some(value) = value else {
+        for line in lines.iter_mut().filter(|l| sets(l)) {
+            line.insert(0, '#');
+        }
+        return;
+    };
+    let new = format!("{name}={value}");
+    let commented = format!("#{name}=");
+    let at = lines
+        .iter()
+        .rposition(sets)
+        .or_else(|| lines.iter().position(|l| l.starts_with(&commented)));
+    match at {
+        Some(at) => lines[at] = new,
+        None => lines.push(new),
+    }
+}
+
+/// The plain `NAME=value` settings `conf` sets, in the order of `settings`.
+fn parse(settings: &[Setting], conf: &str) -> Vec<(String, String)> {
+    settings
+        .iter()
+        .filter_map(|s| set_in(conf, &s.name).map(|v| (s.name.clone(), v)))
+        .collect()
 }
 
 /// Reads `presets/<preset>.conf` next to `run.conf.default` for each choice of
@@ -367,33 +446,14 @@ fn load_presets(defs: &Path, settings: &[Setting]) -> Vec<(String, Vec<(String, 
         .collect()
 }
 
-/// `NAME=value` lines of the known settings (anything else is ignored, so a
-/// hand-edited file can't make `run.sh` run what the menu doesn't list).
-fn parse(settings: &[Setting], conf: &str) -> Vec<(String, String)> {
-    conf.lines()
-        .filter_map(|l| l.trim().split_once('='))
-        .filter(|(n, v)| {
-            settings.iter().any(|s| s.name == *n)
-                && !v.is_empty()
-                && v.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
-        })
-        .map(|(n, v)| (n.to_owned(), v.to_owned()))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const DEFS: &str = "# header\n\n# Warm up.\n# More.\nVICTORY_WARM=\n\n# Size.\n# choices: a|b\nVICTORY_OUTPUT=a\nbad name=1\nMUTE=\n";
 
-    fn none(_: &str) -> Option<String> {
-        None
-    }
-
     fn menu(conf: &str) -> Menu {
-        Menu::new(parse_defs(DEFS), conf, none)
+        Menu::new(parse_defs(DEFS), conf)
     }
 
     #[test]
@@ -440,14 +500,14 @@ mod tests {
         for (row, setting) in settings.iter().enumerate() {
             for choice in &setting.choices {
                 let conf = format!("{}={choice}\n", setting.name);
-                let menu = Menu::new(settings.clone(), &conf, none);
+                let menu = Menu::new(settings.clone(), &conf);
                 assert_eq!(
                     menu.value(row),
                     Some(choice.as_str()),
-                    "{}={choice} should round-trip through parse()",
+                    "{}={choice} should round-trip through set_in()",
                     setting.name
                 );
-                assert_eq!(menu.conf(), conf);
+                assert_eq!(menu.apply(&conf), conf);
             }
         }
     }
@@ -504,7 +564,6 @@ mod tests {
         let mut menu = Menu::new(
             parse_defs(include_str!("../../../run.conf.default")),
             "VICTORY_PRESET=potato\n",
-            none,
         );
         menu.presets = presets;
         menu.fill_from_preset();
@@ -519,7 +578,7 @@ mod tests {
     #[test]
     fn a_preset_fills_and_clears_the_rows_it_owns() {
         const PRESETS: &str = "# Preset.\n# choices: potato|low\nVICTORY_PRESET=\n\n# LOD.\nVICTORY_LOD_SCALE=1.0\n\n# Cull.\nVICTORY_SMALL_CULL=1.0\n";
-        let mut m = Menu::new(parse_defs(PRESETS), "", none);
+        let mut m = Menu::new(parse_defs(PRESETS), "");
         m.presets = vec![
             (
                 "potato".into(),
@@ -565,31 +624,88 @@ mod tests {
     }
 
     #[test]
-    fn the_file_round_trips_and_wins_over_the_environment() {
-        let env = |n: &str| (n == "MUTE").then(|| "1".to_owned());
-        let m = Menu::new(parse_defs(DEFS), "VICTORY_OUTPUT=b\nMUTE=0\n", env);
+    fn the_values_are_those_run_conf_sets() {
+        let m = menu("GAME=/x\n#MUTE=1\nVICTORY_OUTPUT=a\nexport VICTORY_OUTPUT=\"b\" # big\n");
         assert_eq!(m.value(1), Some("b"));
-        assert_eq!(m.value(2), Some("0"));
-        assert_eq!(m.conf(), "VICTORY_OUTPUT=b\nMUTE=0\n");
-        let m = Menu::new(parse_defs(DEFS), "", env);
-        assert_eq!(m.value(2), Some("1"));
+        assert_eq!(m.value(2), None);
+        assert_eq!(m.value(0), None);
     }
 
     #[test]
-    fn unknown_names_and_odd_values_are_dropped() {
-        let m = menu("EVIL=1\nMUTE=$(rm -rf ~)\nVICTORY_WARM=0\n");
-        assert_eq!(m.conf(), "VICTORY_WARM=0\n");
+    fn saving_changes_only_the_lines_of_changed_settings() {
+        let conf = "GAME=/a b\n# Warm.\n#VICTORY_WARM=\nVICTORY_OUTPUT=a\nOTHER=$HOME\n";
+        let mut m = menu(conf);
+        assert_eq!(m.apply(conf), conf);
+        m.change(1);
+        m.down();
+        m.reset();
+        m.down();
+        m.change(-1);
+        assert_eq!(
+            m.apply(conf),
+            "GAME=/a b\n# Warm.\nVICTORY_WARM=0\n#VICTORY_OUTPUT=a\nOTHER=$HOME\nMUTE=1\n"
+        );
+    }
+
+    #[test]
+    fn a_value_the_menu_cannot_show_is_left_alone() {
+        let conf = "MUTE=$(date)\nEVIL=1\n";
+        assert_eq!(menu(conf).value(2), None);
+        assert_eq!(menu(conf).apply(conf), conf);
+    }
+
+    #[test]
+    fn choosing_a_preset_writes_only_the_preset_line() {
+        const PRESETS: &str =
+            "# Preset.\n# choices: potato|low\nVICTORY_PRESET=\n\n# LOD.\nVICTORY_LOD_SCALE=1.0\n";
+        let dir = tempfile::tempdir().unwrap();
+        let defs = dir.path().join("run.conf.default");
+        std::fs::write(&defs, PRESETS).unwrap();
+        std::fs::create_dir(dir.path().join("presets")).unwrap();
+        std::fs::write(
+            dir.path().join("presets/potato.conf"),
+            "VICTORY_LOD_SCALE=0.05\n",
+        )
+        .unwrap();
+        let conf = "VICTORY_LOD_SCALE=0.8\n";
+        let conf_path = dir.path().join("run.conf");
+        std::fs::write(&conf_path, conf).unwrap();
+        let mut m = Menu::load(&defs, &conf_path, dir.path());
+        m.selected = m
+            .settings
+            .iter()
+            .position(|s| s.name == "VICTORY_PRESET")
+            .unwrap();
+        m.change(1);
+        let edited = m.apply(conf);
+        assert!(edited.contains("VICTORY_PRESET=potato"));
+        assert!(edited.contains("#VICTORY_LOD_SCALE=0.8"));
+        assert!(!edited.contains("VICTORY_LOD_SCALE=0.05"));
+    }
+
+    #[test]
+    fn save_keeps_the_rest_of_run_conf() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("run.conf");
+        std::fs::write(&path, "GAME=/x\n#VICTORY_OUTPUT=a\n").unwrap();
+        let mut m = menu("GAME=/x\n#VICTORY_OUTPUT=a\n");
+        m.selected = 1;
+        m.change(2);
+        m.save(&path).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "GAME=/x\nVICTORY_OUTPUT=b\n"
+        );
     }
 
     #[test]
     fn rows_the_game_turned_off_are_marked() {
         let dir = std::env::temp_dir().join(format!("victory-menu-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("menu.conf");
-        std::fs::write(attention_file(&file), "MUTE=needs a sound card\nOTHER=x\n").unwrap();
+        std::fs::write(attention_file(&dir), "MUTE=needs a sound card\nOTHER=x\n").unwrap();
         let defs = dir.join("defs");
         std::fs::write(&defs, DEFS).unwrap();
-        let m = Menu::load(&defs, &file);
+        let m = Menu::load(&defs, &dir.join("run.conf"), &dir);
         assert_eq!(m.attention_for(2), Some("needs a sound card"));
         assert_eq!(m.attention_for(0), None);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -604,7 +720,7 @@ mod tests {
         assert_eq!(m.action(), Some(Action::Restart));
         m.change(1);
         m.reset();
-        assert_eq!(m.conf(), "");
+        assert_eq!(m.apply(""), "");
         m.up();
         assert_eq!(m.selected, 2);
         m.down();
@@ -612,9 +728,6 @@ mod tests {
         m.down();
         assert_eq!(m.selected, 0);
         assert_eq!(m.action(), None);
-        assert_eq!(
-            restart_flag(Path::new("local/menu.conf")),
-            Path::new("local/restart")
-        );
+        assert_eq!(restart_flag(Path::new("local")), Path::new("local/restart"));
     }
 }

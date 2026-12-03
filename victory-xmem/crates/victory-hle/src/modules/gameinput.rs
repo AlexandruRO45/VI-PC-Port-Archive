@@ -1888,6 +1888,11 @@ mod host {
                     }
                 }
             }
+            // A benchmark's Enter is also the first pad's A: with a pad
+            // connected the start screen listens to it.
+            if slot == 0 && victory_core::bench::presses_enter() {
+                pad.buttons |= A;
+            }
             Some(pad)
         }
 
@@ -1905,6 +1910,10 @@ mod host {
                     .filter(|&vk| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0)
                     .collect();
                 down.extend(held);
+            }
+            // A benchmark run gets past the start screens by itself.
+            if victory_core::bench::presses_enter() && !down.contains(&0x0D) {
+                down.push(0x0D);
             }
             down.into_iter()
                 .map(|vk| KeyState {

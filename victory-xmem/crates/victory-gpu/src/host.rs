@@ -7857,6 +7857,9 @@ impl Host {
             let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
             #[cfg(not(feature = "diagnostics"))]
             let read_now = false;
+            // A benchmark's last frame is read back too.
+            let last = crate::bench::due();
+            let read_now = read_now || last;
             let slot = if !read_now {
                 let finished = FINISHED.load(Ordering::Acquire);
                 p.ahead
@@ -8141,6 +8144,22 @@ impl Host {
             if let Some(u) = &ui {
                 u.finish(copy);
             }
+            let shot = if last {
+                list.ResourceBarrier(&[transition(
+                    &back,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                )]);
+                let shot = crate::bench::read_back(&self.device, list, &back);
+                list.ResourceBarrier(&[transition(
+                    &back,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                )]);
+                shot
+            } else {
+                None
+            };
             #[cfg(not(feature = "diagnostics"))]
             let _ = frame;
             if composed {
@@ -8191,6 +8210,9 @@ impl Host {
             if let Some((buffer, footprint)) = capture {
                 crate::capture::save_read_back(frame, &buffer, &footprint);
             }
+            if last {
+                crate::bench::finish(shot);
+            }
             #[cfg(feature = "diagnostics")]
             crate::replay::record::present(texture, state);
             if p.framegen.is_some() && crate::framegen::proxy_failed() {
@@ -8204,7 +8226,7 @@ impl Host {
             let status = p.swap_chain.Present(u32::from(generated), DXGI_PRESENT(0));
             let kind = if generated { "proxy" } else { "real" };
             let presented =
-                Self::after_present(p, frame, started, status, generated, kind, &mut showing);
+                self.after_present(p, frame, started, status, generated, kind, &mut showing);
             showing.end();
             if !presented {
                 return None;
@@ -8512,7 +8534,7 @@ impl Host {
         // SAFETY: our swap chain; its current buffer holds R.
         let status = unsafe { p.swap_chain.Present(DIRECT_SYNC_INTERVAL, DXGI_PRESENT(0)) };
         crate::framegen::direct_presented(false, started.elapsed().as_micros() as u64);
-        Self::after_present(p, frame, Some(started), status, generated, "real", showing)
+        self.after_present(p, frame, Some(started), status, generated, "real", showing)
     }
 
     // On the host queue right before its Present, so DXGI's current back buffer is the one written.
@@ -8565,6 +8587,7 @@ impl Host {
 
     /// After every real present, plain or direct; `generated`: frame generation was armed for it.
     fn after_present(
+        &self,
         p: &mut Presenter,
         frame: u64,
         started: Option<std::time::Instant>,
@@ -8613,6 +8636,10 @@ impl Host {
         showing.next("the frame meter");
         if status == windows::Win32::Foundation::S_OK {
             p.panel.frame(p.meter.line_due());
+            crate::bench::presented(|| {
+                let vram = self.video_memory().map_or(0, |m| m[1]);
+                (vram, panel::process_memory().0)
+            });
         }
         p.meter.record_present(p.hwnd, status)
     }

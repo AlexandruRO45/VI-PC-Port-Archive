@@ -1,4 +1,10 @@
 #!/bin/bash
+# The environment as given, for restarts: nothing set below is carried over.
+mapfile -d '' given < <(env -0)
+restart_env=()
+for kv in "${given[@]}"; do
+  case "$kv" in VICTORY_BENCH=*|VICTORY_BENCH_MINUTES=*) ;; *) restart_env+=("$kv");; esac
+done
 source "$(dirname "$(readlink -f "$0")")/env.sh"
 mode=$1; shift
 case "$mode" in
@@ -43,15 +49,31 @@ for dev in /sys/bus/pci/devices/*; do
   fi
 done
 for k in $(env | grep -o '^VICTORY_[A-Z0-9_]*'); do unset "$k"; done
+# The menu used to keep its settings in local/menu.conf, over run.conf: put
+# them in run.conf, once.
+if [ -f "$root/local/menu.conf" ]; then
+  touch "$root/run.conf"
+  cp "$root/run.conf" "$root/local/run.conf.before-menu"
+  [ -z "$(tail -c1 "$root/run.conf")" ] || echo >> "$root/run.conf"
+  while IFS='=' read -r name value; do
+    [[ $name =~ ^[A-Za-z0-9_]+$ && $value =~ ^[A-Za-z0-9._-]+$ ]] || continue
+    grep -q "^$name=" "$root/run.conf.default" || continue
+    if grep -q "^$name=" "$root/run.conf"; then
+      sed -i "s|^$name=.*|$name=$value|" "$root/run.conf"
+    elif grep -q "^#$name=" "$root/run.conf"; then
+      sed -i "0,/^#$name=.*/s//$name=$value/" "$root/run.conf"
+    else
+      echo "$name=$value" >> "$root/run.conf"
+    fi
+  done < "$root/local/menu.conf"
+  mv "$root/local/menu.conf" "$root/local/menu.conf.moved"
+  echo "Moved the menu's settings from local/menu.conf into run.conf."
+fi
 export VICTORY_BVH_BUILDER=1 VICTORY_BVH_IN_PLACE=1
-# A preset is a base below run.conf, the menu's settings and the command line.
+# A preset is a base below run.conf and the command line.
 preset=
 if [ -f "$root/run.conf" ]; then
   preset=$(sed -n 's/^VICTORY_PRESET=//p' "$root/run.conf" | tail -n 1)
-fi
-if [ -f "$root/local/menu.conf" ]; then
-  value=$(sed -n 's/^VICTORY_PRESET=//p' "$root/local/menu.conf" | tail -n 1)
-  if [ -n "$value" ]; then preset=$value; fi
 fi
 for kv in "$@"; do case "$kv" in VICTORY_PRESET=*) preset=${kv#VICTORY_PRESET=};; esac; done
 case "$preset" in
@@ -91,14 +113,24 @@ if [ -f "$root/run.conf" ]; then
   source "$root/run.conf"
   set +a
 fi
-export VICTORY_MENU_FILE=$(win "$root/local/menu.conf") VICTORY_MENU_DEFS=$(win "$root/run.conf.default")
-if [ -f "$root/local/menu.conf" ]; then
-  # The in-game menu's settings (VICTORY_MENU=1, F1): plain NAME=value lines only.
-  while IFS= read -r line; do
-    [[ $line =~ ^[A-Za-z0-9_]+=[A-Za-z0-9._-]+$ ]] && export "$line"
-  done < "$root/local/menu.conf"
-fi
+export VICTORY_MENU_FILE=$(win "$root/run.conf") VICTORY_MENU_STATE=$(win "$root/local") VICTORY_MENU_DEFS=$(win "$root/run.conf.default")
 for kv in "$@"; do case "$kv" in *=*) export "$kv";; esac; done
+# A benchmark run (VICTORY_BENCH=rt|nort): PortWatch's settings over the
+# user's for this run only.
+bench=
+if [ "$mode" = play ] && [[ ${VICTORY_BENCH:-} =~ ^(rt|nort)$ ]]; then
+  bench=$VICTORY_BENCH
+  unset VICTORY_FIDELITYFX_FRAMEGEN VICTORY_FSR_HOST VICTORY_UI_PLANE VICTORY_RENDER_SCALE VICTORY_PILLARBOX \
+    VICTORY_LOD_SCALE VICTORY_SMALL_CULL VICTORY_VEHICLE_LOD_BIAS VICTORY_QUAD_GUARD VICTORY_BVH_HARDWARE \
+    VICTORY_PLACED_COPIED VICTORY_KEEP_GPU_WRITTEN VICTORY_WARM LSFGVK_PROFILE LSFG_PROCESS
+  export CONSOLE=series-x VICTORY_FSR_4K=quality VICTORY_OUTPUT=3840x2160 VICTORY_SKIP_BINK=1 VICTORY_PANEL=full
+  export VICTORY_BVH_BUILDER=$([ "$bench" = rt ] && echo 1 || echo 0)
+  export VICTORY_BENCH_MINUTES=${VICTORY_BENCH_MINUTES:-5}
+  benchdir=$root/local/benchmark/$(date +%Y%m%d-%H%M%S)-$bench
+  mkdir -p "$benchdir"
+  export VICTORY_BENCH_DIR=$(win "$benchdir")
+  echo "Benchmark (ray tracing $([ "$bench" = rt ] && echo on || echo off)): the game closes itself after $VICTORY_BENCH_MINUTES min of frames. Results: $benchdir"
+fi
 if [ "${MUTE:-0}" = 1 ]; then source "$root/tools/mute.sh"; mute; fi
 # lsfg-vk (Lossless Scaling frame generation, a Vulkan layer) only when asked for, by naming the profile
 # (lsfg-vk 2.x: LSFGVK_PROFILE=<profile name>) or the entry (lsfg-vk 1.0: LSFG_PROCESS=<exe name>) in the
@@ -149,18 +181,38 @@ case "$mode" in
   play) args=(run "$(win "$GAME/game_scarlett_master.exe")" --execute --console "${CONSOLE:-series-x}");;
 esac
 rm -f "$root/local/restart"
+# While the game runs the PC neither sleeps nor counts as idle.
+inhibit=()
+if command -v systemd-inhibit >/dev/null && systemd-inhibit --what=sleep:idle true 2>/dev/null; then
+  inhibit=(systemd-inhibit --what=sleep:idle --who=VIctory "--why=game running ($mode)")
+fi
 if [ -n "${PROTON_DIR:-}" ]; then
-  systemd-run --user --scope --collect -q --unit "um-$mode-$$" -p "MemoryMax=${cap}M" -p MemorySwapMax=2G -- \
+  "${inhibit[@]}" systemd-run --user --scope --collect -q --unit "um-$mode-$$" -p "MemoryMax=${cap}M" -p MemorySwapMax=2G -- \
     "$root/tools/play-wine.sh" "$exe" "${args[@]}"
 else
-  systemd-run --user --scope --collect -q --unit "um-$mode-$$" -p "MemoryMax=${cap}M" -p MemorySwapMax=2G -- \
+  "${inhibit[@]}" systemd-run --user --scope --collect -q --unit "um-$mode-$$" -p "MemoryMax=${cap}M" -p MemorySwapMax=2G -- \
     unshare -rnm --propagation private "$root/tools/play-wine.sh" "$exe" "${args[@]}"
 fi
 code=$?
+next=
 if [ -f "$root/local/restart" ]; then
   # The in-game menu asked for a restart with the settings it saved.
+  next=$(cat "$root/local/restart")
   rm -f "$root/local/restart"
-  echo "Restarting with the menu's settings..."
+  again=1
+else
+  again=
+fi
+if [ -n "$bench" ] && [ -z "$again" ]; then
+  "$root/tools/bench-results.sh" "$benchdir" "$bench" "$code" "$root"
+  # Back to the user's own settings, unless the run was closed by hand.
+  if [ -f "$benchdir/bench_stats.txt" ] || (( code != 0 )); then again=1; fi
+fi
+if [ -n "$again" ]; then
+  restart_args=()
+  for kv in "$@"; do case "$kv" in VICTORY_BENCH=*|VICTORY_BENCH_MINUTES=*) ;; *) restart_args+=("$kv");; esac; done
+  [[ $next =~ ^(rt|nort):([0-9]+)$ ]] && restart_args+=("VICTORY_BENCH=${BASH_REMATCH[1]}" "VICTORY_BENCH_MINUTES=${BASH_REMATCH[2]}")
+  echo "Restarting the game..."
   # Let the old session give its memory back first: the RAM cap of the next
   # one is taken from what is available now. Wait for its unit to end, then
   # until available memory has stopped growing (at most 60 s).
@@ -177,6 +229,6 @@ if [ -f "$root/local/restart" ]; then
     sleep 1
   done
   sleep 3
-  exec "$0" "$mode" "$@"
+  exec env -i "${restart_env[@]}" "$root/run.sh" "$mode" "${restart_args[@]}"
 fi
 exit $code

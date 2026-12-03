@@ -5,8 +5,8 @@
 # "# choices: a|b|c" lists the values the menu cycles through (default 0|1);
 # the value after "=" is what applies when nothing sets it, shown by the menu
 # (it is not applied from here; empty: unset).
-# Your own values go in run.conf (or on the command line); the menu's go in
-# local/menu.conf.
+# Your values go in run.conf, which the menu shows and edits (or on the command
+# line, for one run).
 
 # Performance panel (F3 hides it, Shift+F3 steps through the modes; changes
 # here apply at once). full: everything; compact: graph and a summary line;
@@ -29,6 +29,12 @@ VICTORY_DUALSENSE=
 
 # A DualShock 4 on USB or Bluetooth: light bar colours only.
 VICTORY_DUALSHOCK=
+
+# Sony pad rumble strength, 0.5 to 8.
+VICTORY_RUMBLE_GAIN=2
+
+# 0: leave a Sony pad's rumble motors alone.
+VICTORY_DUALSENSE_RUMBLE=
 
 # DualSense haptics gain in dB.
 # choices: 0|4|8|12|14
