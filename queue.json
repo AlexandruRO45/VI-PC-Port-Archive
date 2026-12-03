@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T12:29:32Z",
+  "generated_at": "2026-12-03T12:32:57Z",
   "counts": {
     "total_open_scanned": 901,
-    "gate_passing_candidates": 433,
-    "needing_tests": 161,
+    "gate_passing_candidates": 434,
+    "needing_tests": 162,
     "ready_to_merge": 14,
-    "llm_cached": 161,
-    "llm_calls_this_run": 0
+    "llm_cached": 162,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2730,6 +2730,40 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1661,
+      "title": "D3D12.X: route stream graphics PSOs through create_graphics_pso_tracked",
+      "url": "https://github.com/xcl-dev/xcl/pull/1661",
+      "author": "fixgep",
+      "base": "main",
+      "head_sha": "0d670ae7c14ad1595848f669a70c1c43a2bbe131",
+      "updated_at": "2026-12-03T12:31:27Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that graphics PSOs created via CreatePipelineState stream descs get DYNAMIC_DEPTH_BIAS on supported adapters, and that CreateDerivedPipelineState and RSSetDepthBias succeed on them. Confirm the GraphicsStream path",
+      "red_flags": [
+        "Diff is truncated; the new test body and the testtitle gpu.rs/main.rs title check cannot be fully reviewed",
+        "Closure in pipeline_state shadows the outer `d` binding, which hurts readability",
+        "Hand-built synthetic XDAT/XBCH/FSSM container in the test may be brittle against container format changes"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1415,
       "title": "VFS: synchronize merged directory handle access",
       "url": "https://github.com/xcl-dev/xcl/pull/1415",
@@ -2911,6 +2945,38 @@
       "red_flags": [
         "Gpu now uses ..Default::default(), but the diff does not show a Default derive on the struct; confirm it exists",
         "Fix text suggests setting d3d12_adapter to \"auto\"; confirm that value is valid in the config parser"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3759,
+      "title": "D3D12.X: write a mapped texture's download where each page is kept",
+      "url": "https://github.com/xcl-dev/xcl/pull/3759",
+      "author": "BBareth",
+      "base": "main",
+      "head_sha": "0d31bf1dfa2e68e4270bb20a4353cb0538b29f84",
+      "updated_at": "2026-12-03T12:28:21Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify a GPU-written texture over CopyPageMappingsBatchX-mapped pages reads back correctly at the title's physical pages, including after a MapTitlePhysicalPages move and a remap before the signal. Confirm the kernelx te",
+      "red_flags": [
+        "Merge ordering dependency: must land after #3781 or the new GPU test can crash the test binary",
+        "Writes title memory via WriteProcessMemory and commits lazy pages during publish; check for faults and locking under TEXTURES",
+        "Diff is truncated and the description has an incomplete sentence about recording mapping calls; the full change is not reviewable here"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4785,38 +4851,6 @@
         "Non-test builds call from_raw_borrowed on non-null pointers with no validation, so an invalid or stale pointer may fault instead of being sk",
         "list_type() transmutes the vtable slot 8 entry from orig_fn without checking that it is the expected GetType signature.",
         "The diff is truncated inside set_graphics_root_signature, so the same-pointer fast path and its refcount behaviour cannot be fully reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1661,
-      "title": "D3D12.X: route stream graphics PSOs through create_graphics_pso_tracked",
-      "url": "https://github.com/xcl-dev/xcl/pull/1661",
-      "author": "fixgep",
-      "base": "main",
-      "head_sha": "0d670ae7c14ad1595848f669a70c1c43a2bbe131",
-      "updated_at": "2026-12-03T11:59:36Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that graphics PSOs created via CreatePipelineState stream descs get DYNAMIC_DEPTH_BIAS on supported adapters, and that CreateDerivedPipelineState and RSSetDepthBias succeed on them. Confirm the GraphicsStream path",
-      "red_flags": [
-        "Diff is truncated; the new test body and the testtitle gpu.rs/main.rs title check cannot be fully reviewed",
-        "Closure in pipeline_state shadows the outer `d` binding, which hurts readability",
-        "Hand-built synthetic XDAT/XBCH/FSSM container in the test may be brittle against container format changes"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
