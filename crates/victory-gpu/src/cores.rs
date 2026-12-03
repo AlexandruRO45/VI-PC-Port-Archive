@@ -513,6 +513,9 @@ fn title_place(t: &TitleThread, n: usize, all: usize, free: bool) -> bool {
 /// The title names the processors `thread` runs on. Gives what it named
 /// before (or the system's set, the first time); `None`: the system refused
 /// (its last error stands).
+// (The pointer is an OS thread handle the title holds, not memory we read:
+// the system answers for a wrong one.)
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn title_names_processors(
     thread: *mut std::ffi::c_void,
     named: windows_sys::Win32::System::SystemInformation::GROUP_AFFINITY,
@@ -563,6 +566,8 @@ pub fn title_names_processors(
 }
 
 /// The processors the title named for `thread`, if it did.
+// (As above: a handle, not memory.)
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn title_named_processors(
     thread: *mut std::ffi::c_void,
 ) -> Option<windows_sys::Win32::System::SystemInformation::GROUP_AFFINITY> {

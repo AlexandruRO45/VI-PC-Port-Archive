@@ -1300,10 +1300,9 @@ fn draw_bottom_bar(c: &Canvas, s: &State) {
                 p.title.to_ascii_uppercase()
             };
             c.text(&heading, [x + 16, row1_y, w - 116, 20], 12, 700, INK, LINE);
-            let pct_text = if p.total > 0 {
-                format!("{}%", (p.done.min(p.total) * 100) / p.total)
-            } else {
-                "WORKING".to_owned()
+            let pct_text = match (p.done.min(p.total) * 100).checked_div(p.total) {
+                Some(pct) => format!("{pct}%"),
+                None => "WORKING".to_owned(),
             };
             let pct_col = if p.total > 0 && p.done >= p.total { TEAL } else { ROSE_BRIGHT };
             c.text(&pct_text, [x + w - 96, row1_y, 96, 20], 12, 700, pct_col, LINE | DT_RIGHT);

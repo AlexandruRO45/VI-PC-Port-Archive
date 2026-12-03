@@ -126,7 +126,7 @@ fn kept() -> std::sync::MutexGuard<'static, Kept> {
 fn take_kept(size: usize) -> Option<*mut u8> {
     let mut kept = kept();
     let place = kept.blocks.iter().position(|&(at, s)| at != 0 && s == size)?;
-    let (at, _) = std::mem::replace(&mut kept.blocks[place], (0, 0));
+    let (at, _) = std::mem::take(&mut kept.blocks[place]);
     kept.bytes -= size;
     Some(at as *mut u8)
 }
