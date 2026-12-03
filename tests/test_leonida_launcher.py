@@ -686,6 +686,9 @@ class SettingsRulesTests(unittest.TestCase):
         self.assertEqual(launcher.card_memory((16 * GB).to_bytes(8, "little")), 16 * GB)
         self.assertEqual(launcher.card_memory("16"), 0)
         self.assertEqual(launcher.card_memory(True), 0)
+        # Exactly eight bytes, as play-nvidia.ps1 reads it: a shorter or longer array is no size.
+        self.assertEqual(launcher.card_memory((8 * GB).to_bytes(8, "little")[:5]), 0)
+        self.assertEqual(launcher.card_memory((8 * GB).to_bytes(9, "little")), 0)
         self.assertEqual(launcher.card_facts(card_class(("NVIDIA GeForce RTX 3090", None)))["memory"], 0)
         # The largest of the class counts every subkey, as the script's does.
         entries = card_class(("NVIDIA GeForce RTX 4060", 8)) + [{"DriverDesc": "Parsec Virtual Display Adapter",
