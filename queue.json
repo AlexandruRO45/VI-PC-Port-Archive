@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T00:51:50Z",
+  "generated_at": "2026-12-03T00:54:08Z",
   "counts": {
     "total_open_scanned": 892,
     "gate_passing_candidates": 453,
@@ -1424,6 +1424,40 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3645,
+      "title": "Recompiler: compact DXIL bitcode tables, types, and interned constants",
+      "url": "https://github.com/xcl-dev/xcl/pull/3645",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "66afe7a64a994b7ab215166403bd60cf70dae9f3",
+      "updated_at": "2026-12-02T23:37:07Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that DXIL output still passes DXC validation and that shaders created via D3D12 load and run on both vendors. Check the char6 round-trip and fixed-width overflow error paths in the bitstream tests.",
+      "red_flags": [
+        "Diff is truncated mid-test in core_tests.rs, so the full test changes cannot be reviewed.",
+        "BitWriter::finish() now panics on recorded errors in release builds, where previously only debug_assert fired.",
+        "Added instructions to compute_omits_rodata_without_s_getpc may change what the test isolates; confirm the rodata assertion still targets s_g"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3633,
       "title": "Shaders: keep pipeline libraries across changes and every runtime build",
       "url": "https://github.com/xcl-dev/xcl/pull/3633",
@@ -2802,7 +2836,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "7d99466f5ec5feaa94843440e111c096e9c170fd",
-      "updated_at": "2026-12-02T21:05:23Z",
+      "updated_at": "2026-12-03T00:50:34Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3183,38 +3217,6 @@
       "red_flags": [
         "The new test calls replace_entry directly and does not exercise dispatch_chain::build, so the real insertion path is untested.",
         "ReenterOnDrop uses assert! inside Drop; a failed assert during unwinding can abort, and try_lock returns Err on a poisoned mutex, which woul"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3645,
-      "title": "Recompiler: compact DXIL bitcode tables, types, and interned constants",
-      "url": "https://github.com/xcl-dev/xcl/pull/3645",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "66afe7a64a994b7ab215166403bd60cf70dae9f3",
-      "updated_at": "2026-12-02T23:37:07Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that DXIL output still passes DXC validation and that shaders created via D3D12 load and run on both vendors. Check the char6 round-trip and fixed-width overflow error paths in the bitstream tests.",
-      "red_flags": [
-        "Diff is truncated mid-test in core_tests.rs, so the full test changes cannot be reviewed.",
-        "BitWriter::finish() now panics on recorded errors in release builds, where previously only debug_assert fired.",
-        "Added instructions to compute_omits_rodata_without_s_getpc may change what the test isolates; confirm the rodata assertion still targets s_g"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
