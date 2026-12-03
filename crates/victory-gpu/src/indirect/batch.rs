@@ -501,6 +501,32 @@ impl Table {
 /// before it instead of a call of its own. In capture-2 (barriers not
 /// precise) 156 of the 218 passes came right after a barrier call of the
 /// title's.
+/// Whether a batched clamp leaves out its wait for every earlier shader
+/// write where the title's barrier right before it already ordered them
+/// (`VICTORY_CLAMP_COVERED_WAITS=1`; off by default; A/B-able with
+/// `VICTORY_AB`): [`crate::host::rec::Rec::writes_covered`].
+///
+/// The clamp reads the title's argument records, which its compute passes
+/// write, so it starts with a global UAV barrier. 82 of the 187 clamps of a
+/// frame (capture of 2026-12-02, RX 7900 XTX) came right after the title's
+/// own global barrier from all shading's unordered writes to shader reads,
+/// with nothing but barriers between: the card waited for nothing a second
+/// time. Replayed without those 82 (`victory replay --drop-clamp-waits`),
+/// the frame took 33.49 and 32.88 ms against 34.67 and 34.96, the picture
+/// the same to the bit.
+pub(crate) fn covered_waits() -> bool {
+    #[cfg(feature = "diagnostics")]
+    if let Some(on) = crate::ab::pick("VICTORY_CLAMP_COVERED_WAITS") {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_CLAMP_COVERED_WAITS").is_some_and(|v| v == "1"))
+}
+
+/// Batched clamps since the last frame line: with their wait, and without
+/// it as covered ([`covered_waits`]).
+pub(crate) static COVERED: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
 pub(crate) fn join_barriers() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_JOIN_CLAMP_BARRIERS").is_some_and(|v| v == "1"))
@@ -577,13 +603,20 @@ pub(super) fn record_rec(
         D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
     );
     let first = [uav_barrier(), transition(dst, before, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)];
+    // The wait for every earlier shader write goes where the title's own
+    // barrier right before already ordered them ([`covered_waits`]).
+    let covered = covered_waits() && rec.writes_covered();
+    COVERED[usize::from(covered)].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let first = &first[usize::from(covered)..];
     // SAFETY: an open list; our root signature and pipeline; live buffers:
     // the sources and the table are read in the common state (promoted).
     unsafe {
-        if join_first {
-            rec.barriers(&first);
+        if join_first || covered {
+            // (Held or not, as the list's own barriers: a direct call would
+            // go through `Deref` and say nothing of the cover.)
+            rec.barriers(first);
         } else {
-            rec.ResourceBarrier(&first);
+            rec.ResourceBarrier(first);
         }
         let s = rec.quiet();
         s.SetComputeRootSignature(&c.root);

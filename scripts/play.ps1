@@ -164,6 +164,8 @@ param(
     [switch]$PcQuality,
     [switch]$NoPcQuality,
     [switch]$Log,
+    [switch]$AmdRuntimeFollowups,
+    [ValidateSet("auto", "playstation", "xbox")][string]$Prompts,
     [switch]$StreamLog,
     [switch]$Warm,
     [switch]$WarmAll,
@@ -338,6 +340,26 @@ if ($StreamLog) {
     $settings.VICTORY_DSTORAGE_LOG = Join-Path $dir ('stream-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
     Write-Host "Streaming log: $($settings.VICTORY_DSTORAGE_LOG)"
 }
+if ($AmdRuntimeFollowups) {
+    $settings.VICTORY_STAGING_REST_MS = '250'
+    $settings.VICTORY_BAKE_PASS_MS = '12'
+    $settings.VICTORY_SMALL_COPY_SCRATCH = '1'
+    $settings.VICTORY_SEND_SPARE_TRIM = '1'
+    $settings.VICTORY_SHADER_TRIM = '1'
+    $settings.VICTORY_SEND_SLAB_MB = '64'
+    $settings.VICTORY_TAKE_BLOCKS = '1'
+    $settings.VICTORY_CLAMP_COVERED_WAITS = '1'
+    $settings.VICTORY_SCRATCH_VRAM = '1'
+    $settings.VICTORY_THIN_RETURN_BACK = '1'
+    $settings.VICTORY_VIDEO_PLANES = '1'
+    $settings.VICTORY_TEX_HASH_BLIND = '1'
+    $settings.VICTORY_UP_QUEUE = '0'
+    $settings.VICTORY_FRAME_INTERVAL_MS = '16.667'
+    $settings.VICTORY_FILE_PHYSICAL = '0'
+    $settings.VICTORY_PORT_CONSTANTS = '0'
+    $settings.VICTORY_PROMPTS = 'auto'
+}
+if ($Prompts) { $settings.VICTORY_PROMPTS = $Prompts }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 
 # (PowerShell names are not case-sensitive: $Victory, the parameter, is

@@ -621,6 +621,77 @@ pub fn merge_clamp_barriers(cmds: Vec<Cmd>, clamps: &[Clamp]) -> (Vec<Cmd>, u32)
     (out, saved)
 }
 
+/// Whether `c`, a barrier call, already orders every shader's writes before
+/// later shaders' reads of them: a legacy global UAV barrier, or an
+/// enhanced global barrier whose sync before covers all shading, whose
+/// access before has unordered access, whose sync after covers compute and
+/// whose access after has shader resource reads (the clamp reads its
+/// sources as root shader resource views).
+pub fn covers_shader_writes(c: &Cmd) -> bool {
+    // D3D12_BARRIER_SYNC and D3D12_BARRIER_ACCESS bits.
+    const SYNC_ALL: u32 = 0x1;
+    const SYNC_COMPUTE: u32 = 0x80;
+    const SYNC_ALL_SHADING: u32 = 0x1000;
+    const SYNC_NON_PIXEL: u32 = 0x2000;
+    const ACCESS_UAV: u32 = 0x10;
+    const ACCESS_SRV: u32 = 0x80;
+    match c {
+        Cmd::Barriers { all } => all.iter().any(|b| matches!(b, Barrier::Uav { res: 0, .. })),
+        Cmd::Enhanced { globals, .. } => globals.iter().any(|&[before, after, access_before, access_after]| {
+            before & (SYNC_ALL | SYNC_ALL_SHADING) != 0
+                && access_before & ACCESS_UAV != 0
+                && after & (SYNC_ALL | SYNC_ALL_SHADING | SYNC_NON_PIXEL | SYNC_COMPUTE) != 0
+                && access_after & ACCESS_SRV != 0
+        }),
+        _ => false,
+    }
+}
+
+/// Whether, going back from the end of `cmds`, a barrier call that
+/// [`covers_shader_writes`] comes before any command that works: then the
+/// card has nothing of the list's earlier shaders unordered at that point.
+/// Calls that set state and other barriers (transitions) are passed over; a
+/// query, the list's start or anything that works says no.
+pub fn shader_writes_covered(cmds: &[Cmd]) -> bool {
+    for c in cmds.iter().rev() {
+        if covers_shader_writes(c) {
+            return true;
+        }
+        if c.works() || matches!(c, Cmd::BeginQuery { .. } | Cmd::EndQuery { .. }) {
+            return false;
+        }
+    }
+    false
+}
+
+/// The list with the global UAV barrier left out of each clamp's first
+/// barrier call where the title's own barrier right before already ordered
+/// every shader write ([`shader_writes_covered`]): the clamp then waits for
+/// nothing a second time. The transition of its scratch buffer stays. How
+/// many were left out.
+pub fn drop_covered_clamp_waits(cmds: Vec<Cmd>, clamps: &[Clamp]) -> (Vec<Cmd>, u32) {
+    let scratches: HashSet<u32> = clamps.iter().map(|c| c.scratch).collect();
+    let mut out: Vec<Cmd> = Vec::with_capacity(cmds.len());
+    let mut dropped = 0;
+    for c in cmds {
+        match c {
+            Cmd::Barriers { mut all }
+                if all.iter().any(|b| matches!(b, Barrier::Transition { res, after: UNORDERED_ACCESS, .. } if scratches.contains(res)))
+                    && all.iter().any(|b| matches!(b, Barrier::Uav { res: 0, .. }))
+                    && shader_writes_covered(&out) =>
+            {
+                all.retain(|b| !matches!(b, Barrier::Uav { res: 0, .. }));
+                dropped += 1;
+                if !all.is_empty() {
+                    out.push(Cmd::Barriers { all });
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    (out, dropped)
+}
+
 /// The pipeline and root signature lists edited by [`scan_clamps`] name for
 /// the batched clamp of one group (`VICTORY_CLAMP_SCAN`).
 pub const SCAN_CLAMP: u32 = u32::MAX - 5;
@@ -1892,5 +1963,56 @@ mod tests {
         // A clamp of one execution (no scratch buffer of a batch) stays.
         let one = vec![Cmd::RootSignature { graphics: false, root: 8 }, pso(9), go()];
         assert_eq!(scan_clamps(one.clone(), &psos), (one, 0));
+    }
+
+    fn enhanced(global: [u32; 4]) -> Cmd {
+        Cmd::Enhanced { globals: vec![global], buffers: Vec::new(), textures: Vec::new() }
+    }
+
+    /// The title's own barriers that order every shader write, and those
+    /// that do not.
+    #[test]
+    fn what_covers_shader_writes() {
+        // All shading -> all shading, unordered access -> shader resources.
+        assert!(covers_shader_writes(&enhanced([0x1000, 0x1000, 0x10, 0x90])));
+        // ... -> indirect, copy, compute and all shading; reads among them.
+        assert!(covers_shader_writes(&enhanced([0x1000, 0x1a80, 0x10, 0xa90])));
+        // Only compute before: draws' writes may still be running.
+        assert!(!covers_shader_writes(&enhanced([0x80, 0x1000, 0x10, 0x90])));
+        // Nothing written before.
+        assert!(!covers_shader_writes(&enhanced([0x1000, 0x1000, 0x80, 0x80])));
+        // Unordered access after, but no shader resource reads.
+        assert!(!covers_shader_writes(&enhanced([0x1000, 0x1000, 0x90, 0x10])));
+        assert!(covers_shader_writes(&barriers(&[uav(0)])));
+        assert!(!covers_shader_writes(&barriers(&[uav(3)])));
+        assert!(!covers_shader_writes(&go()));
+    }
+
+    /// A clamp's global wait goes where the title's barrier came right
+    /// before it, with only state and transitions between; it stays after
+    /// work, at the list's start and where no barrier covers.
+    #[test]
+    fn covered_clamp_waits_are_dropped() {
+        let psos = HashSet::from([9]);
+        let covering = enhanced([0x1000, 0x1000, 0x10, 0x90]);
+        let mut list = vec![pso(2), go(), covering.clone(), barriers(&[moved(5, 0, UNORDERED_ACCESS)])];
+        list.extend(batch_pass(&[70]));
+        list.extend([run(0), pso(2), go()]);
+        list.extend(batch_pass(&[70]));
+        let mut next = 0;
+        let found = find_clamps(&list, &psos, &mut next, &|_| 1024);
+        let (out, dropped) = drop_covered_clamp_waits(list.clone(), &found);
+        assert_eq!(dropped, 1);
+        assert_eq!(out.len(), list.len());
+        // The first clamp keeps only its transition; the second, after a
+        // dispatch, keeps its wait.
+        assert_eq!(out[4], barriers(&[moved(7, INDIRECT_ARGUMENT, UNORDERED_ACCESS)]));
+        let waits = out.iter().filter(|c| **c == barriers(&[uav(0), moved(7, INDIRECT_ARGUMENT, UNORDERED_ACCESS)])).count();
+        assert_eq!(waits, 1);
+        // At the list's start nothing is known: the wait stays.
+        let start = batch_pass(&[70]);
+        let mut next = 0;
+        let found = find_clamps(&start, &psos, &mut next, &|_| 1024);
+        assert_eq!(drop_covered_clamp_waits(start.clone(), &found), (start, 0));
     }
 }

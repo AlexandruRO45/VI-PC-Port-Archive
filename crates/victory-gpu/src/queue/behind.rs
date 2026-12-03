@@ -720,6 +720,12 @@ impl Work for Job {
         };
         let lists: Vec<This> = recordings.iter().map(|r| r.back()).collect();
         let jobs = jobs_of(queue as This, &lists, Some(prep));
+        static EARLY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *EARLY.get_or_init(|| crate::switch::on("VICTORY_THIN_RETURN_BACK")) {
+            for recording in recordings.iter() {
+                recording.return_back();
+            }
+        }
         // It stood for one submission not begun.
         let runs = jobs.iter().filter(|j| j.runs()).count() as u64;
         QUEUED.fetch_add(runs, Relaxed);

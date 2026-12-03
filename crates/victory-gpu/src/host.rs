@@ -705,6 +705,7 @@ fn sweep() {
     crate::pool::room(memory);
     crate::vram::tick(memory);
     crate::pipeline::trim_library();
+    crate::pipeline::trim_shader_bytecode();
     // On `victory-later` (`VICTORY_SWEEP_ASIDE`, on; `0`: here): over the
     // policy's line every sweep went through every idle texture and its
     // pool block, a tenth of the submitting thread's time in a profile
@@ -2596,7 +2597,7 @@ fn take_chunk(host: &Host, size: u64) -> Option<Chunk> {
         ALIVE[5].fetch_add(1, Ordering::Relaxed);
         return Some(chunk);
     }
-    let (buffer, data) = host.upload_buffer(size)?;
+    let (buffer, data) = scratch::buffer(host, size)?;
     name(&buffer, || "list scratch".into());
     ALIVE[1].fetch_add(1, Ordering::Relaxed);
     ALIVE[2].fetch_add(size, Ordering::Relaxed);
@@ -3037,7 +3038,7 @@ struct CardPlan {
     /// With [`upcheck`]: the look at what it sent up.
     looks: Option<upcheck::Looks>,
     /// With [`send`]: the memory its sends come from.
-    sends: Option<send::Memory>,
+    sends: Option<Vec<send::Memory>>,
     /// With [`upq`]: the copy list and buffer what went up came through.
     up: Option<upq::Slot>,
     /// With [`send_stage`]: sync work deferred onto `victory-send` so
@@ -4934,6 +4935,7 @@ mod place;
 pub(crate) mod prep;
 pub(crate) mod preludes;
 pub(crate) mod rec;
+mod scratch;
 mod send;
 mod send_stage;
 mod upq;
@@ -5661,8 +5663,9 @@ impl Host {
                         // With `upq`: the submission's own memory (the PC's)
                         // comes whole into a buffer of ours in the card's on
                         // the copy queue; the sends come from there.
-                        if looks.is_none() && upq::on() {
-                            let (memory, used) = own.source();
+                        if looks.is_none() && upq::on()
+                            && let Some((memory, used)) = own.source()
+                        {
                             if let Some((slot, wait)) = upq::send_with_wait(self, drawing_for_upq, &[(memory, 0, memory, used)], |_, _, _| {}) {
                                 up = Some(slot);
                                 up_wait = wait;
@@ -5941,8 +5944,10 @@ impl Host {
         if let Some(looks) = plan.looks {
             looks.read();
         }
-        if let Some(memory) = plan.sends {
-            send::give_back(memory);
+        if let Some(sends) = plan.sends {
+            for memory in sends {
+                send::give_back(memory);
+            }
         }
         if let Some(slot) = plan.up {
             upq::give_back(slot);
@@ -9135,7 +9140,7 @@ impl HostList {
         let mut s = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
         let len = len.max(1).next_multiple_of(256);
         if len > SCRATCH_CHUNK {
-            let (buffer, data) = host.upload_buffer(len)?;
+            let (buffer, data) = scratch::buffer(host, len)?;
             name(&buffer, || format!("list scratch {len:#x}"));
             self.deferred().hold_upload(buffer.clone(), len);
             return Some((buffer, 0, data));

@@ -573,6 +573,21 @@ impl Recording {
         held(&self.inner).back as This
     }
 
+    /// Gives back the backing shell after queue detachment. Submission
+    /// preparation has finished reading the shell before detachment begins.
+    pub(crate) fn return_back(&self) {
+        let back = {
+            let mut inner = held(&self.inner);
+            if !inner.closed {
+                return;
+            }
+            std::mem::take(&mut inner.back)
+        };
+        if back != 0 {
+            recycle_back(back);
+        }
+    }
+
     /// Translates what there is. Unsubmitted recordings yield between chunks
     /// when submitted `URGENT` recordings are waiting for a worker.
     fn run(self: &Arc<Self>) {
@@ -641,6 +656,33 @@ impl Recording {
     }
 }
 
+fn recycle_back(back: usize) {
+    let overflow = {
+        let mut backs = held(&BACKS);
+        if backs.len() < 256 {
+            backs.push(back);
+            None
+        } else {
+            Some(back)
+        }
+    };
+    if let Some(back) = overflow {
+        // SAFETY: this recording owns the shell uniquely. It was
+        // allocated by back_list and has no title COM references.
+        let mut list = unsafe { Box::from_raw(back as *mut List) };
+        #[cfg(windows)]
+        {
+            if let Some(host) = list.host.take() {
+                super::return_idle_host(host);
+            }
+            for part in std::mem::take(&mut list.earlier) {
+                super::return_idle_host(part.host);
+            }
+        }
+        drop(list);
+    }
+}
+
 impl Drop for Recording {
     fn drop(&mut self) {
         let inner = self.inner.get_mut().unwrap_or_else(|e| e.into_inner());
@@ -651,20 +693,7 @@ impl Drop for Recording {
                 STATS[3].fetch_add(1, Relaxed);
                 super::close(inner.back as This);
             }
-            const BACKS_MOST: usize = 256;
-            let keep = {
-                let mut backs = held(&BACKS);
-                if backs.len() < BACKS_MOST {
-                    backs.push(inner.back);
-                    true
-                } else {
-                    false
-                }
-            };
-            if !keep {
-                // SAFETY: `back_list` created this with `Box::into_raw(boxed_lazy(..))`.
-                unsafe { drop(Box::from_raw(inner.back as *mut List)) };
-            }
+            recycle_back(inner.back);
         }
     }
 }

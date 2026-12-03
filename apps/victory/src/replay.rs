@@ -92,6 +92,10 @@ pub(crate) struct Replay {
     /// (VICTORY_JOIN_CLAMP_BARRIERS).
     #[arg(long)]
     merge_clamp_barriers: bool,
+    /// Leave out a clamp's global UAV barrier where the title's barrier right
+    /// before it already ordered every shader write (VICTORY_CLAMP_COVERED_WAITS).
+    #[arg(long)]
+    drop_clamp_waits: bool,
     /// The reflections' stand-in (VICTORY_REFLECT_STANDIN) after each
     /// CS_TemporalResolve2_Opaque: <share>[,<most>[,<least>[,<outdoors>[,<skylit>]]]]
     /// (most 2, least 0; outdoors 1: views with sky or the title's own light out
@@ -431,6 +435,7 @@ pub(crate) fn run(r: Replay) -> Result<()> {
         join_clamps: r.join_clamps,
         clamp_scan: r.clamp_scan,
         merge_clamp_barriers: r.merge_clamp_barriers,
+        drop_clamp_waits: r.drop_clamp_waits,
         reflect: r.reflect.as_deref().map(reflect_set).transpose()?,
         ambient_depth: r.ambient_depth,
         ambient: r.ambient.as_deref().map(ambient_set).transpose()?,

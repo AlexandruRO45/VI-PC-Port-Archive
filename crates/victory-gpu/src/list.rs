@@ -341,6 +341,21 @@ fn fresh_list() -> Option<crate::host::HostList> {
     }
 }
 
+/// Reuses a host list whose commands have finished or were never submitted.
+#[cfg(windows)]
+fn return_idle_host(host: crate::host::HostList) {
+    if !pools() || IDLE.lock().unwrap_or_else(|e| e.into_inner()).0.len() >= IDLE_MOST.0 {
+        return;
+    }
+    host.reset_for_pool();
+    let bytes = host.scratch_kept();
+    let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+    if idle.0.len() < IDLE_MOST.0 && idle.1 + bytes <= IDLE_MOST.1 {
+        idle.0.push(Idle(host, bytes));
+        idle.1 += bytes;
+    }
+}
+
 /// The host sides of lists whose submission has run (submissions are
 /// waited for; `ran` names the ones it ran, by their place in `lists`):
 /// what they held is let go, as before, and the host lists are reset and
@@ -370,17 +385,8 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
             drop(_state);
             drop(_uploads);
         }
-        if !ran.contains(&i) || IDLE.lock().unwrap_or_else(|e| e.into_inner()).0.len() >= IDLE_MOST.0 {
-            continue;
-        }
-        // As the title's reset does: what the list kept for its commands
-        // goes (or retires), its allocator stays.
-        host.reset_for_pool();
-        let bytes = host.scratch_kept();
-        let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
-        if idle.0.len() < IDLE_MOST.0 && idle.1 + bytes <= IDLE_MOST.1 {
-            idle.0.push(Idle(host, bytes));
-            idle.1 += bytes;
+        if ran.contains(&i) {
+            return_idle_host(host);
         }
     }
 }

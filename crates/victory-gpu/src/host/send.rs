@@ -120,8 +120,26 @@ unsafe impl Send for Memory {}
 /// What submissions that have run gave back.
 static SPARE: Mutex<Vec<Memory>> = Mutex::new(Vec::new());
 
+fn spare_tuning() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_SEND_SPARE_TRIM"))
+}
+
+fn slab_size(size: u64) -> u64 {
+    const MIB: u64 = 1 << 20;
+    if size <= 16 * MIB {
+        size.max(MIB).next_power_of_two()
+    } else {
+        size.div_ceil(8 * MIB) * (8 * MIB)
+    }
+}
+
 /// At most this much is kept (of the card's memory, with [`on_card`]).
 fn kept() -> u64 {
+    if spare_tuning() {
+        if crate::residency::critical_commit() { return 16 << 20; }
+        if crate::residency::pressured() { return 64 << 20; }
+    }
     if on_card() { 256 << 20 } else { 768 << 20 }
 }
 
@@ -147,7 +165,7 @@ fn memory(host: &Host, size: u64) -> Option<Memory> {
     }
     // By doubles, so that the next of about this size finds it: what
     // submissions send differs from frame to frame.
-    let size = size.max(8 << 20).next_power_of_two();
+    let size = if spare_tuning() { slab_size(size) } else { size.max(8 << 20).next_power_of_two() };
     let mapped = if on_card() { host.mapped_card_buffer(size, false) } else { None };
     let (buffer, data) = match mapped {
         Some(made) => made,
@@ -180,7 +198,7 @@ pub(super) fn trim() {
     let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
     let now = super::now_ms();
     let things: Vec<(u64, u64)> = spare.iter().map(|m| (m.size, now.saturating_sub(m.used))).collect();
-    let mut go = crate::vram::idle_beyond(&things, 64 << 20);
+    let mut go = crate::vram::idle_beyond(&things, kept().min(64 << 20));
     go.sort_unstable_by_key(|&i| std::cmp::Reverse(i));
     for i in go {
         // (Not in use: its submission ran.)
@@ -193,66 +211,115 @@ pub(super) fn trim() {
 /// microseconds of taking them out of the CPU sides.
 pub(super) static STATS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
-/// One copy's sends: ranges copied (offset in the copy, in the memory,
-/// bytes), and its pairs (where in the memory, how many).
+/// An aligned range of one submission-owned staging buffer.
+#[derive(Clone, Copy)]
+struct At {
+    slab: usize,
+    offset: u64,
+}
+
+fn reserve(slabs: &mut Vec<u64>, size: u64, limit: u64) -> At {
+    let aligned = size.next_multiple_of(16);
+    if slabs.last().is_none_or(|used| used + aligned > limit) {
+        slabs.push(0);
+    }
+    let slab = slabs.len() - 1;
+    let offset = slabs[slab];
+    slabs[slab] += aligned;
+    At { slab, offset }
+}
+
+/// One shadow's bulk copies and batches of offset/value words.
+#[derive(Default)]
 struct Copy {
-    runs: Vec<(usize, u64, usize)>,
-    pairs: (u64, u32),
+    runs: Vec<(usize, At, usize)>,
+    pairs: Vec<(At, u32)>,
 }
 
-/// Where a submission's bytes are taken to.
+/// The staging buffers and their commands, held to the submission's fence.
 pub(super) struct Own {
-    memory: Memory,
+    memory: Vec<Memory>,
     copies: Vec<Copy>,
-    /// Bytes of memory used.
-    used: u64,
+    used: Vec<u64>,
 }
 
-/// Runs whose pairs are one piece of work.
 const RUNS_AT_A_TIME: usize = 4096;
+
+fn slab_limit() -> u64 {
+    static LIMIT: OnceLock<u64> = OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        let mb = std::env::var("VICTORY_SEND_SLAB_MB").ok().and_then(|v| v.parse::<u64>().ok());
+        mb.unwrap_or(1024).clamp(16, 1024) << 20
+    })
+}
 
 /// Takes what `dirty` sends up out of the CPU sides.
 pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, usize)>)]) -> Option<Own> {
     let began = std::time::Instant::now();
     pass(host)?;
-    // Runs of whole words of the copy: only those are pairs. (A byte beside
-    // them in a word may be the card's.)
-    let short = |&(a, b): &(usize, usize)| short(a, b - a);
-    let mut at = 0u64;
+    let limit = slab_limit();
+    let mut used = Vec::new();
     let mut copies = Vec::with_capacity(dirty.len());
-    for (_, ranges) in dirty {
-        let mut runs = Vec::new();
-        for &(a, b) in ranges.iter().filter(|r| !short(r)) {
-            runs.push((a, at, b - a));
-            at += ((b - a) as u64).next_multiple_of(16);
-        }
-        let words: usize = ranges.iter().filter(|r| short(r)).map(|r| (r.1 - r.0) / 4).sum();
-        copies.push(Copy { runs, pairs: (at, words as u32) });
-        at += (words as u64 * 8).next_multiple_of(16);
-    }
-    if at == 0 {
-        return None;
-    }
-    let memory = memory(host, at)?;
-    let mut moves: Vec<(usize, usize, usize)> = Vec::new();
-    let mut work: Vec<(usize, &[(usize, usize)], usize)> = Vec::new();
-    for ((shadow, ranges), copy) in dirty.iter().zip(&copies) {
-        let from = shadow.card_data() as usize;
-        moves.extend(copy.runs.iter().map(|&(a, to, n)| (from + a, memory.data + to as usize, n)));
-        // (80,000 runs of some words a frame: in pieces of work.)
-        let mut to = memory.data + copy.pairs.0 as usize;
-        for ranges in ranges.chunks(RUNS_AT_A_TIME) {
-            let words: usize = ranges.iter().filter(|r| short(r)).map(|r| (r.1 - r.0) / 4).sum();
-            if words > 0 {
-                work.push((from, ranges, to));
-                to += words * 8;
+    let mut pair_plan = Vec::new();
+    let mut word_count = 0u64;
+    let as_words = |&(a, b): &(usize, usize)| short(a, b - a);
+    for (shadow, ranges) in dirty {
+        let mut copy = Copy::default();
+        for &(from, end) in ranges.iter().filter(|r| !as_words(r)) {
+            let mut at = from;
+            while at < end {
+                let bytes = (end - at).min(limit as usize);
+                copy.runs.push((at, reserve(&mut used, bytes as u64, limit), bytes));
+                at += bytes;
             }
         }
+        let from = shadow.card_data() as usize;
+        for chunk in ranges.chunks(RUNS_AT_A_TIME) {
+            let words: usize = chunk.iter().filter(|r| as_words(r)).map(|r| (r.1 - r.0) / 4).sum();
+            if words == 0 {
+                continue;
+            }
+            let at = reserve(&mut used, words as u64 * 8, limit);
+            match copy.pairs.last_mut() {
+                Some((last, count)) if last.slab == at.slab
+                    && last.offset + u64::from(*count) * 8 == at.offset =>
+                {
+                    *count += words as u32;
+                }
+                _ => copy.pairs.push((at, words as u32)),
+            }
+            word_count += words as u64;
+            pair_plan.push((from, chunk, at));
+        }
+        copies.push(copy);
     }
+    if used.is_empty() {
+        return None;
+    }
+    // Allocate before taking any bytes. If a buffer cannot be obtained,
+    // the caller retains its existing shared-buffer submission path.
+    let mut buffers = Vec::with_capacity(used.len());
+    for &bytes in &used {
+        if let Some(buffer) = memory(host, bytes) {
+            buffers.push(buffer);
+        } else {
+            for buffer in buffers {
+                give_back(buffer);
+            }
+            return None;
+        }
+    }
+    let address = |at: At| buffers[at.slab].data + at.offset as usize;
+    let mut moves = Vec::new();
+    for ((shadow, _), copy) in dirty.iter().zip(&copies) {
+        let from = shadow.card_data() as usize;
+        moves.extend(copy.runs.iter().map(|&(a, to, n)| (from + a, address(to), n)));
+    }
+    let work: Vec<_> = pair_plan.into_iter().map(|(from, ranges, at)| (from, ranges, address(at))).collect();
     let one = |i: usize| {
         let (from, ranges, to) = work[i];
         let mut to = to as *mut [u32; 2];
-        for &(a, b) in ranges.iter().filter(|r| short(r)) {
+        for &(a, b) in ranges.iter().filter(|r| as_words(r)) {
             for offset in (a..b).step_by(4) {
                 // SAFETY: inside the copy's mapping (its CPU side, which
                 // the thread that asked, and waits, alone writes in these
@@ -269,10 +336,10 @@ pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, us
     crate::land::each_under(work.len(), &one);
     STATS[0].fetch_add(moves.iter().map(|m| m.2 as u64).sum(), Ordering::Relaxed);
     STATS[1].fetch_add(moves.len() as u64, Ordering::Relaxed);
-    STATS[2].fetch_add(copies.iter().map(|c| u64::from(c.pairs.1)).sum(), Ordering::Relaxed);
+    STATS[2].fetch_add(word_count, Ordering::Relaxed);
     crate::shadow::copy_all(moves);
     STATS[3].fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
-    Some(Own { memory, copies, used: at })
+    Some(Own { memory: buffers, copies, used })
 }
 
 impl Own {
@@ -291,7 +358,7 @@ impl Own {
         from: Option<&ID3D12Resource>,
     ) {
         // (With `crate::host::upq`: a copy of the memory in the card's.)
-        let source = from.unwrap_or(&self.memory.buffer);
+        let source = |slab: usize| from.unwrap_or(&self.memory[slab].buffer);
         let read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         let write = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         let dest = D3D12_RESOURCE_STATE_COPY_DEST;
@@ -302,10 +369,10 @@ impl Own {
             let card_off = shadow.card_offset();
             for &(a, from, n) in &copy.runs {
                 // SAFETY: the caller's; live buffers, ranges inside them.
-                unsafe { list.CopyBufferRegion(&shadow.buffer, card_off + a as u64, source, from, n as u64) };
+                unsafe { list.CopyBufferRegion(&shadow.buffer, card_off + a as u64, source(from.slab), from.offset, n as u64) };
             }
             let has_dest = looked(shadow) || !copy.runs.is_empty();
-            let has_pairs = copy.pairs.1 > 0;
+            let has_pairs = !copy.pairs.is_empty();
             let hashed = shadow.card_sides().is_some_and(|(_, before, _)| before.is_some())
                 && (!copy.runs.is_empty() || has_pairs);
             let raw = shadow.buffer.as_raw();
@@ -338,22 +405,23 @@ impl Own {
                 list.ResourceBarrier(&first);
             }
             if let Some(pass) = pass(host)
-                && self.copies.iter().any(|c| c.pairs.1 > 0)
+                && self.copies.iter().any(|c| !c.pairs.is_empty())
             {
                 list.SetComputeRootSignature(&pass.root);
                 list.SetPipelineState(&pass.pso);
-                list.SetComputeRootShaderResourceView(1, source.GetGPUVirtualAddress());
-                for ((shadow, _), copy) in dirty.iter().zip(&self.copies).filter(|(_, c)| c.pairs.1 > 0) {
+                for ((shadow, _), copy) in dirty.iter().zip(&self.copies).filter(|(_, c)| !c.pairs.is_empty()) {
                     list.SetComputeRootUnorderedAccessView(2, shadow.buffer.GetGPUVirtualAddress() + shadow.card_offset());
                     const MOST: u32 = 64 * D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION;
-                    let (at, words) = copy.pairs;
-                    let mut done = 0;
-                    while done < words {
-                        let n = (words - done).min(MOST);
-                        let constants = [at as u32 + done * 8, n];
-                        list.SetComputeRoot32BitConstants(0, 2, constants.as_ptr().cast(), 0);
-                        list.Dispatch(n.div_ceil(64), 1, 1);
-                        done += n;
+                    for &(at, words) in &copy.pairs {
+                        list.SetComputeRootShaderResourceView(1, source(at.slab).GetGPUVirtualAddress());
+                        let mut done = 0;
+                        while done < words {
+                            let n = (words - done).min(MOST);
+                            let constants = [at.offset as u32 + done * 8, n];
+                            list.SetComputeRoot32BitConstants(0, 2, constants.as_ptr().cast(), 0);
+                            list.Dispatch(n.div_ceil(64), 1, 1);
+                            done += n;
+                        }
                     }
                 }
             }
@@ -364,12 +432,24 @@ impl Own {
     }
 
     /// The memory and the bytes of it used.
-    pub(super) fn source(&self) -> (&ID3D12Resource, u64) {
-        (&self.memory.buffer, self.used)
+    pub(super) fn source(&self) -> Option<(&ID3D12Resource, u64)> {
+        (self.memory.len() == 1).then(|| (&self.memory[0].buffer, self.used[0]))
     }
 
     /// The memory, to be kept until the submission has run.
-    pub(super) fn memory(self) -> Memory {
+    pub(super) fn memory(self) -> Vec<Memory> {
         self.memory
     }
+}
+
+
+#[cfg(test)]
+#[test]
+fn send_slabs_align_and_roll_over() {
+    let mut slabs = Vec::new();
+    let a = reserve(&mut slabs, 17, 64);
+    let b = reserve(&mut slabs, 31, 64);
+    let c = reserve(&mut slabs, 1, 64);
+    assert_eq!([(a.slab, a.offset), (b.slab, b.offset), (c.slab, c.offset)], [(0, 0), (0, 32), (1, 0)]);
+    assert_eq!(slabs, [64, 16]);
 }

@@ -488,6 +488,7 @@ pub(crate) fn sync_heaps() {
                 }
             }
         }
+        let parts = sync_record_parts(parts, start as usize, step as usize, mirrored_count);
         // The marks' runs are short: more of them a job.
         let pages_a_job = if port { pages_a_job.max(parts.len() / 48) } else { pages_a_job };
         // A few pages a thread at a time: read, compared with what was last
@@ -507,8 +508,7 @@ pub(crate) fn sync_heaps() {
             for &(from, to, check) in parts.chunks(pages_a_job).nth(n).unwrap_or_default() {
                 let checking = check.then(std::time::Instant::now);
                 let slots = changed_slots(from, to, start as usize, step, mirrored_count);
-                // A record that straddles the range's ends is left
-                // to the range that holds its first byte.
+                // The jobs contain disjoint, complete records.
                 let first = ((from - start as usize) as u64).div_ceil(step).max(slots.start);
                 let lead = (start + first * step) as usize;
                 let records: &[u8] = if in_place {
@@ -838,6 +838,48 @@ pub(crate) fn sync_line(frames: f64) {
         split[2] / 1e6 / frames,
         split[3] / 1e6 / frames,
         split[4] / 1e6 / frames
+    );
+}
+
+/// Include every touched record, including the record at a watch-page boundary.
+#[cfg(windows)]
+fn sync_record_parts(
+    mut parts: Vec<(usize, usize, bool)>,
+    start: usize,
+    step: usize,
+    count: u32,
+) -> Vec<(usize, usize, bool)> {
+    let count = count as usize;
+    for (from, to, _) in &mut parts {
+        let first = from.saturating_sub(start) / step;
+        let end = to.saturating_sub(start).div_ceil(step);
+        *from = start + first.min(count) * step;
+        *to = start + end.min(count) * step;
+    }
+    parts.sort_unstable_by_key(|r| r.0);
+    let mut result: Vec<(usize, usize, bool)> = Vec::with_capacity(parts.len());
+    for (from, to, check) in parts {
+        if from >= to {
+            continue;
+        }
+        if let Some(last) = result.last_mut()
+            && last.1 > from
+        {
+            last.1 = last.1.max(to);
+            last.2 |= check;
+        } else {
+            result.push((from, to, check));
+        }
+    }
+    result
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn sync_record_parts_include_straddling_records_once() {
+    assert_eq!(
+        sync_record_parts(vec![(4096, 4120, false), (4088, 4096, true)], 4088, 16, 2),
+        [(4088, 4120, true)]
     );
 }
 

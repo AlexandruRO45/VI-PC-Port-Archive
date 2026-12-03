@@ -2415,6 +2415,8 @@ impl TextureQueue {
     fn partly(&mut self, index: u32, write: u64, due: u64, mapped: u64) {
         if let Some(w) = self.same(index, write) {
             (w.due, w.looks, w.mapped) = (due, 0, mapped.max(1));
+            // A matching partial upload cannot vouch for the previous full image (Foxhound #500).
+            w.checked = Default::default();
         }
     }
 

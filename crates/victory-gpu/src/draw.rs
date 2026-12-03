@@ -197,6 +197,13 @@ fn early_budgets() -> (u64, u64) {
     })
 }
 
+/// Foxhound #525. Cap only the general pass ahead of an exact bake.
+fn bake_pass_ms() -> u64 {
+    static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| std::env::var("VICTORY_BAKE_PASS_MS").ok()
+        .and_then(|v| v.trim().parse().ok()).unwrap_or(u64::MAX))
+}
+
 /// Whether a draw of the title's bake finds the textures it picks by index
 /// as title memory has them at that moment (`VICTORY_BAKE_EXACT=0`: as the
 /// pass leaves them, as before). The pass looks at a slot whose memory was
@@ -3213,6 +3220,13 @@ impl State {
                 "a draw of the title's decoration bake: textures picked by index are uploaded first (VICTORY_BAKE_TEXTURES_MS=0: not)"
             );
         }
+        // Exact picks get the remaining frame budget. Bound a general
+        // scan only when the aside pass can continue serving loose slots.
+        let budget = if aside && bake && !alone {
+            (budget.0.min(bake_pass_ms()), budget.1)
+        } else {
+            budget
+        };
         let began = std::time::Instant::now();
         if aside && !bake {
             // The frame's first draw: the pass beside the lists is asked for

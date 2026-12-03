@@ -144,6 +144,8 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
 #[cfg(windows)]
 pub(crate) struct Translated {
     pub(crate) host: victory_shader::emit::HostShader,
+    dxil: Mutex<Option<Arc<Vec<u8>>>>,
+    dxil_used_ms: std::sync::atomic::AtomicU64,
     /// A compute program's threads in a group.
     pub(crate) threads: Option<[u32; 3]>,
     pub(crate) used: Vec<victory_shader::UsedResource>,
@@ -176,13 +178,17 @@ impl Shader {
                     let _ = std::fs::create_dir_all(&dir);
                     let stem = format!("{}.{}", self.hash, self.stage);
                     let _ = std::fs::write(dir.join(format!("{stem}.cdxil")), &self.container);
-                    if let Ok(t) = &done {
-                        let _ = std::fs::write(dir.join(format!("{stem}.dxil")), &t.host.dxil);
+                    if let Ok(t) = &done
+                        && let Some(bytes) = t.dxil.lock().unwrap_or_else(|e| e.into_inner()).as_deref()
+                    {
+                        let _ = std::fs::write(dir.join(format!("{stem}.dxil")), bytes);
                     }
                 }
                 if let Ok(t) = &done {
                     KEPT[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    KEPT[3].fetch_add(t.host.dxil.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                    if let Some(bytes) = t.dxil.lock().unwrap_or_else(|e| e.into_inner()).as_deref() {
+                        KEPT[3].fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                    }
                 }
                 match &done {
                     Ok(t) => tracing::info!(
@@ -203,6 +209,28 @@ impl Shader {
             })
             .as_ref()
     }
+
+    /// Keeps the code alive through the driver call, reloading idle code
+    /// through the translation cache when it has been released.
+    pub(crate) fn dxil(&self) -> Option<Arc<Vec<u8>>> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let t = self.translated()?;
+        let mut bytes = t.dxil.lock().unwrap_or_else(|e| e.into_inner());
+        if bytes.is_none() {
+            let code = match crate::shader_cache::host_shader(&self.container) {
+                Ok(shader) => shader.dxil,
+                Err(error) => {
+                    tracing::warn!(shader = %self.hash, %error, "could not reload trimmed shader bytecode");
+                    return None;
+                }
+            };
+            KEPT[3].fetch_add(code.len() as u64, Relaxed);
+            *bytes = Some(Arc::new(code));
+        }
+        t.dxil_used_ms.store(crate::host::now_ms(), Relaxed);
+        bytes.clone()
+    }
+
 }
 
 #[cfg(all(windows, feature = "diagnostics"))]
@@ -260,7 +288,8 @@ fn translate(container: &[u8]) -> Result<Translated, String> {
         Some(part) => victory_shader::native_programs(part.data).map_err(|e| e.to_string())?,
         None => Vec::new(),
     };
-    let host = crate::shader_cache::host_shader(container)?;
+    let mut host = crate::shader_cache::host_shader(container)?;
+    let dxil = Arc::new(std::mem::take(&mut host.dxil));
     let stores = programs.is_empty() || programs.iter().any(stores);
     let threads = programs.iter().find_map(|p| match &p.io {
         victory_shader::native::StageIo::Cs(cs) if cs.threads.iter().all(|&n| n > 0) => Some(cs.threads),
@@ -280,6 +309,8 @@ fn translate(container: &[u8]) -> Result<Translated, String> {
     let tables = crate::draw::TablePlan::new(&used, &host.root_indexed_views);
     Ok(Translated {
         host,
+        dxil: Mutex::new(Some(dxil)),
+        dxil_used_ms: std::sync::atomic::AtomicU64::new(crate::host::now_ms()),
         threads,
         used,
         tables,
@@ -848,6 +879,46 @@ pub(crate) fn library_counts() -> ([u64; 4], [[u64; 3]; 4]) {
         [library::MADE.load(Relaxed), library::LOADED.load(Relaxed), library::EARLY.load(Relaxed), library::EARLY_LISTED.load(Relaxed)],
         library::PATHS.each_ref().map(|p| p.each_ref().map(|v| v.load(Relaxed))),
     )
+}
+
+/// Releases idle bytecode while keeping the translation metadata.
+#[cfg(windows)]
+pub(crate) fn trim_shader_bytecode() {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| crate::switch::on("VICTORY_SHADER_TRIM")) {
+        return;
+    }
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = crate::host::now_ms();
+    let last = LAST.load(Relaxed);
+    if now.saturating_sub(last) < 5_000 || LAST.compare_exchange(last, now, Relaxed, Relaxed).is_err() {
+        return;
+    }
+    let idle = if crate::residency::critical_commit() {
+        5_000
+    } else if crate::residency::pressured() {
+        10_000
+    } else {
+        30_000
+    };
+    let candidates: Vec<Arc<Shader>> = {
+        let map = SHADERS.lock().unwrap_or_else(|e| e.into_inner());
+        map.iter().flat_map(|shaders| shaders.values())
+            .filter(|s| s.translated.get().is_some_and(Option::is_some))
+            .cloned()
+            .collect()
+    };
+    for shader in candidates {
+        let Some(t) = shader.translated.get().and_then(Option::as_ref) else { continue };
+        if let Ok(mut bytes) = t.dxil.try_lock()
+            && now.saturating_sub(t.dxil_used_ms.load(Relaxed)) >= idle
+            && bytes.as_ref().is_some_and(|b| Arc::strong_count(b) == 1)
+            && let Some(released) = bytes.take()
+        {
+            KEPT[3].fetch_sub(released.len() as u64, Relaxed);
+        }
+    }
 }
 
 /// The pipeline library's part of the report when the host device is

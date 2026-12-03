@@ -99,6 +99,10 @@ pub struct Options {
     /// Barrier calls of the clamps joined to the call right before them
     /// (`VICTORY_JOIN_CLAMP_BARRIERS`).
     pub merge_clamp_barriers: bool,
+    /// The clamps' global UAV barrier left out where the title's barrier
+    /// right before already ordered every shader write
+    /// ([`edit::drop_covered_clamp_waits`], `VICTORY_CLAMP_COVERED_WAITS`).
+    pub drop_clamp_waits: bool,
     /// The reflections' stand-in (`crate::ambient`, `VICTORY_REFLECT_STANDIN`)
     /// after each `CS_TemporalResolve2_Opaque` of the frame: the estimate's
     /// share, the most, the least and whether views with sky keep the title's
@@ -223,6 +227,7 @@ impl Default for Options {
             join_clamps: false,
             clamp_scan: false,
             merge_clamp_barriers: false,
+            drop_clamp_waits: false,
             reflect: None,
             ambient_depth: None,
             ambient: None,
@@ -257,6 +262,7 @@ impl Options {
             || self.join_clamps
             || self.clamp_scan
             || self.merge_clamp_barriers
+            || self.drop_clamp_waits
             || self.reflect.is_some()
             || self.ambient_depth.is_some()
             || self.ambient.is_some()
@@ -280,6 +286,7 @@ impl Options {
             join_clamps: false,
             clamp_scan: false,
             merge_clamp_barriers: false,
+            drop_clamp_waits: false,
             reflect: None,
             ambient_depth: None,
             ambient: None,
@@ -2556,6 +2563,7 @@ impl Player {
         let mut scratches = Vec::new();
         let (mut skipped, mut hashed, mut uavs, mut merged) = (0, 0, 0, 0);
         let (mut joined_clamps, mut clamp_merged, mut scanned) = (0, 0, 0);
+        let mut clamp_waits_dropped = 0;
         let mut place = 0;
         let mut out = Vec::new();
         for s in &self.frame.submits {
@@ -2592,6 +2600,13 @@ impl Player {
                     let n;
                     (cmds, n) = edit::merge_clamp_barriers(cmds, &found);
                     clamp_merged += n;
+                }
+                if o.drop_clamp_waits {
+                    let mut next = 0;
+                    let found = edit::find_clamps(&cmds, &clamp, &mut next, &|_| 0);
+                    let n;
+                    (cmds, n) = edit::drop_covered_clamp_waits(cmds, &found);
+                    clamp_waits_dropped += n;
                 }
                 if o.clamp_scan {
                     let n;
@@ -2667,6 +2682,11 @@ impl Player {
         }
         if o.join_clamps {
             report.notes.push(format!("--join-clamps left out {joined_clamps} clamp passes that wide batches join to the one before"));
+        }
+        if o.drop_clamp_waits {
+            report.notes.push(format!(
+                "--drop-clamp-waits left out {clamp_waits_dropped} clamps' global waits that the title's barrier right before covered"
+            ));
         }
         if o.merge_clamp_barriers {
             report.notes.push(format!("--merge-clamp-barriers joined {clamp_merged} barrier calls of clamps to the call before"));

@@ -650,14 +650,13 @@ impl HostPipeline {
                 return None;
             }
         };
+        let dxil: Vec<_> = stages.iter().map(|(shader, _)| shader.dxil()).collect::<Option<_>>()?;
+        let bytecode = |bytes: &[u8]| D3D12_SHADER_BYTECODE {
+            pShaderBytecode: bytes.as_ptr().cast(),
+            BytecodeLength: bytes.len(),
+        };
         let code = |i: usize| {
-            stages.get(i).and_then(|(s, _)| s.translated()).map_or(
-                D3D12_SHADER_BYTECODE::default(),
-                |t| D3D12_SHADER_BYTECODE {
-                    pShaderBytecode: t.host.dxil.as_ptr().cast(),
-                    BytecodeLength: t.host.dxil.len(),
-                },
-            )
+            dxil.get(i).map_or_else(D3D12_SHADER_BYTECODE::default, |bytes| bytecode(bytes))
         };
         if compute.is_some() {
             let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
@@ -769,19 +768,13 @@ impl HostPipeline {
 
         // The stages by visibility: the vertex shader is the first, a pixel
         // and a geometry shader may follow.
-        let code_of = |visibility: D3D12_SHADER_VISIBILITY| {
-            stages
-                .iter()
-                .find(|(_, v)| *v == visibility)
-                .and_then(|(s, _)| s.translated())
-                .map_or(D3D12_SHADER_BYTECODE::default(), |t| D3D12_SHADER_BYTECODE {
-                    pShaderBytecode: t.host.dxil.as_ptr().cast(),
-                    BytecodeLength: t.host.dxil.len(),
-                })
+        let stage_of = |visibility: D3D12_SHADER_VISIBILITY| {
+            stages.iter().position(|(_, v)| *v == visibility)
         };
-        let title_gs = geometry
-            .and_then(|gs| gs.translated())
-            .map(|t| &t.host.dxil[..]);
+        let code_of = |visibility| {
+            stage_of(visibility).map_or_else(D3D12_SHADER_BYTECODE::default, code)
+        };
+        let title_gs = stage_of(D3D12_SHADER_VISIBILITY_GEOMETRY).map(|i| dxil[i].as_slice());
         // A pipeline the title makes for rectangles gets a geometry stage
         // that completes each one from the three vertices the vertex
         // shader made. Without it (refused here or by the host) the draws
@@ -790,9 +783,8 @@ impl HostPipeline {
         if g.topology.0 == RECTANGLES && title_gs.is_some() {
             tracing::warn!(?shaders, "rectangles drawn through the title's geometry stage: no rectangle stage of ours");
         } else if g.topology.0 == RECTANGLES {
-            let ps = stages.get(1).and_then(|(s, _)| s.translated());
-            let vs = &stages[0].0.translated()?.host.dxil;
-            match victory_shader::emit::rect_list_gs(vs, ps.map(|t| &t.host.dxil[..])) {
+            let ps = stage_of(D3D12_SHADER_VISIBILITY_PIXEL).map(|i| dxil[i].as_slice());
+            match victory_shader::emit::rect_list_gs(&dxil[0], ps) {
                 Ok(gs) => rect_gs = Some(gs),
                 Err(e) => tracing::warn!(error = %e, ?shaders, "no rectangle geometry stage"),
             }

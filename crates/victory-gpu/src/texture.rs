@@ -69,6 +69,7 @@ pub(crate) struct Staging {
     /// The title texture's shape, for `crate::texstore`.
     shape: crate::texstore::Shape,
     memory: *const u8,
+    video_plane: bool,
     last: Mutex<Last>,
     /// Whether the staging buffer was detiled since a list's prelude last
     /// uploaded it, and whether one has uploaded it at all: a list's prelude
@@ -241,6 +242,7 @@ struct Last {
     /// first checks, and after the hash found a change the guard had not
     /// seen ([`hot_textures`]). 0: not checked under the guard yet.
     hot_until: u64,
+    behind_guard: bool,
 }
 
 /// Frames a guarded texture is hashed at every check from its first check,
@@ -260,6 +262,11 @@ const HOT_FRAMES: u64 = 64;
 /// never caught changing). `VICTORY_TEXTURE_HOT=0`: every eighth frame
 /// only, as before.
 /// The overlay's menu turns it on and off while playing.
+fn blind_hashing() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_TEX_HASH_BLIND"))
+}
+
 fn hot_textures() -> bool {
     crate::live::TEXTURE_HOT.get()
 }
@@ -1981,7 +1988,8 @@ impl Staging {
         let last = &mut *last;
         self.began.store(crate::watch::next_asking(), std::sync::atomic::Ordering::Relaxed);
         crate::soft::read_coming(start, size);
-        let alone = self.once.load(std::sync::atomic::Ordering::Relaxed);
+        let alone = !self.video_plane && self.once.load(std::sync::atomic::Ordering::Relaxed);
+        let track_blind = blind_hashing();
         if alone && last.hash.is_some() {
             return 0;
         }
@@ -1992,7 +2000,7 @@ impl Staging {
             // (`crate::soft::guard_for_upload`).
             crate::soft::guard_for_upload(start, start + size);
         }
-        if !alone && let Some((now, written)) = waited(1, || crate::watch::writes(start, start + size, false)) {
+        if !self.video_plane && !alone && let Some((now, written)) = waited(1, || crate::watch::writes(start, start + size, false)) {
             if last.asked != 0 && written.iter().all(|&(_, w)| w <= last.asked) {
                 return 0;
             }
@@ -2031,7 +2039,7 @@ impl Staging {
         static GUARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         // The guard saw no write: a change the hash finds came another way.
         let mut blind = false;
-        if !alone
+        if !self.video_plane && !alone
             && *GUARD.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_GUARD").is_none_or(|v| v != "0"))
             && let Some((now, written)) = waited(1, || crate::watch::writes(start, start + size, true))
         {
@@ -2048,13 +2056,17 @@ impl Staging {
                 last.hot_until = frame + HOT_FRAMES;
             }
             let hot = hot_textures() && frame < last.hot_until;
-            if unwritten && !turn && !hot {
+            if unwritten && !turn && !hot && !(track_blind && last.behind_guard) {
                 return 0;
             }
             blind = unwritten;
         }
         // A change the guard did not see: hashed at every check for a while.
         let found_blind = |last: &mut Last| {
+            if blind && track_blind && !last.behind_guard {
+                last.behind_guard = true;
+                tracing::debug!(memory = ?self.memory, bytes = size, "texture changed through another view, checking its hash at every refresh");
+            }
             if blind && hot_textures() {
                 last.hot_until = crate::frame::current() + HOT_FRAMES;
                 #[cfg(feature = "diagnostics")]
@@ -2871,6 +2883,13 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
     let host = host()?;
     // SAFETY: a live resource.
     let d = unsafe { texture.GetDesc() };
+    static VIDEO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let video_plane = *VIDEO.get_or_init(|| crate::switch::on("VICTORY_VIDEO_PLANES"))
+        && d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+        && d.Format == windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8_UNORM
+        && d.MipLevels == 1
+        && d.DepthOrArraySize == 1
+        && layout.desc.swizzle == victory_formats::texture::Swizzle::LINEAR;
     let level0 = copy.base;
     let mips = level0 + u32::from(d.MipLevels);
     let first = crate::resource::read_from(&layout, first).max(level0).min(mips - 1);
@@ -2942,10 +2961,11 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
         holds: copy.holds.clone(),
         levels: copy.levels.clone(),
         parts: Mutex::default(),
-        once: std::sync::atomic::AtomicBool::new(once() && !on_demand && PICKING.get().is_some()),
+        once: std::sync::atomic::AtomicBool::new(once() && !video_plane && !on_demand && PICKING.get().is_some()),
         bytes: total,
         shape: desc.shape(),
         memory,
+        video_plane,
         last: Mutex::default(),
         dirty: std::sync::atomic::AtomicBool::new(true),
         uploaded: std::sync::atomic::AtomicBool::new(false),

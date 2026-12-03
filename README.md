@@ -160,6 +160,26 @@ with many tabs, Discord or its hardware acceleration, AMD Chat, screen recorders
 Windows gives the game less video memory while they run. Each copy of the game commits
 about 30 GB of memory, so make sure no earlier copy of `victory.exe` is still running.
 
+### AMD runtime follow-up trial
+
+```powershell
+.\scripts\play.ps1 -AmdRuntimeFollowups -Log -More @{VICTORY_PANEL='1'; VICTORY_STATS_LOG='1'}
+```
+
+This opt-in profile enables 64 MiB staging slabs, idle shader bytecode
+trimming, earlier reuse of staging and thin lists, smaller copy scratch,
+4 KiB dirty-block checks for CPU-owned shadows, bounded general texture bake
+scans, mapped VRAM scratch where supported, redundant clamp-wait removal,
+and alias-aware video texture refresh. It starts with a 60 FPS cap and
+keeps the experimental constant-buffer port, file-backed title memory and
+separate upload queue disabled. `-More` overrides individual settings.
+
+Use `-Prompts auto` to detect a supported Sony HID controller at startup,
+`-Prompts playstation` to force PlayStation symbols through a remapper, or
+`-Prompts xbox` to keep Xbox symbols. The icon movie hook supports the
+verified Series X executable revision and is independent of the AMD profile.
+
+
 ## The launcher
 
 `victory.exe` started without arguments opens a frameless launcher window that mirrors

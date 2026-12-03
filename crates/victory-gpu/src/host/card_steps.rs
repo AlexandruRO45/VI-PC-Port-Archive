@@ -918,7 +918,15 @@ impl Host {
             });
         }
         spent.next("steps on the card: the list");
-        let Some(own) = self.own_list() else {
+        static SMALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let size = if *SMALL.get_or_init(|| crate::switch::on("VICTORY_SMALL_COPY_SCRATCH"))
+            && ops.iter().all(|op| !matches!(op.to, To::Slot(..)))
+        {
+            ops.iter().map(|op| op.at + op.len as u64).max().unwrap_or(0).max(64 << 10).next_power_of_two()
+        } else {
+            BETWEEN
+        };
+        let Some(own) = self.own_list_sized(size) else {
             return Err("no host list or buffer for it");
         };
         // First every refresh, then the writes: the bytes compared with are
@@ -1000,13 +1008,26 @@ impl Host {
     }
 
     /// A list of ours open for recording, and its buffer.
+    #[cfg(test)]
     fn own_list(&self) -> Option<Own> {
-        let pooled = POOL.lock().unwrap_or_else(|e| e.into_inner()).pop();
+        self.own_list_sized(BETWEEN)
+    }
+
+    fn own_list_sized(&self, size: u64) -> Option<Own> {
+        let pooled = {
+            let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+            let fit = pool.iter().enumerate().filter_map(|(i, own)| {
+                // SAFETY: the pooled resource remains live.
+                let width = unsafe { own.between.GetDesc() }.Width;
+                (width >= size).then_some((width, i))
+            }).min();
+            fit.map(|(_, i)| pool.swap_remove(i))
+        };
         if let Some(own) = pooled {
             own.list.reset();
             return Some(own);
         }
-        let between = self.uav_buffer(BETWEEN)?;
+        let between = self.uav_buffer(size)?;
         name(&between, || "copies of title memory on the card".into());
         let list = self.new_list().ok()?;
         Some(Own { list, between })

@@ -424,6 +424,7 @@ struct Pool<B> {
     /// Bytes of each of its blocks ([`block`] for textures; set while it
     /// has none).
     size: u64,
+    rest_ms: u64,
 }
 
 impl<B: Clone> Pool<B> {
@@ -443,6 +444,7 @@ impl<B: Clone> Pool<B> {
             wants_ahead: false,
             fullest: false,
             released: 0,
+            rest_ms: REST,
         }
     }
 
@@ -453,6 +455,7 @@ impl<B: Clone> Pool<B> {
 
     /// A piece of `len` bytes and the memory it lies in, and whether that
     /// part was ever used before; `make` makes a block when none has room.
+    #[cfg(test)]
     fn take(&mut self, len: u64, align: u64, now: u64, make: impl FnMut() -> Option<B>) -> Option<(Piece, B, bool)> {
         self.take_ripe(len, align, now, Ripe::ALL, make)
     }
@@ -465,6 +468,21 @@ impl<B: Clone> Pool<B> {
         align: u64,
         now: u64,
         ripe: Ripe,
+        make: impl FnMut() -> Option<B>,
+    ) -> Option<(Piece, B, bool)> {
+        self.take_allowed(len, align, now, ripe, true, make)
+    }
+
+    /// The residency policy may decline growth while existing pieces are still usable.
+    // Foxhound #499.
+    #[allow(clippy::too_many_arguments)]
+    fn take_allowed(
+        &mut self,
+        len: u64,
+        align: u64,
+        now: u64,
+        ripe: Ripe,
+        allow_growth: bool,
         mut make: impl FnMut() -> Option<B>,
     ) -> Option<(Piece, B, bool)> {
         // With blocks made ahead, what would be an allocation of its own (and
@@ -506,6 +524,9 @@ impl<B: Clone> Pool<B> {
         let (i, start) = match found {
             Some(found) => found,
             None => {
+                if !allow_growth {
+                    return None;
+                }
                 let memory = self.grow(now, &mut make)?;
                 let i = self.add(memory, ripe.started);
                 (i, self.cut(i, len, align)?)
@@ -519,7 +540,7 @@ impl<B: Clone> Pool<B> {
                 }
             }
             let empty = self.empty_blocks();
-            if empty < ripe.ahead {
+            if allow_growth && empty < ripe.ahead {
                 if self.grow_aside {
                     // Made beside, with no lock held ([`ripener`]).
                     self.wants_ahead = true;
@@ -591,7 +612,7 @@ impl<B: Clone> Pool<B> {
     }
 
     fn give(&mut self, piece: Piece, now: u64) {
-        self.resting.push_back((now + REST, piece));
+        self.resting.push_back((now.saturating_add(self.rest_ms), piece));
     }
 
     /// Makes the pieces that rested long enough free, and lets go of empty
@@ -784,13 +805,14 @@ pub(crate) fn staging(host: &crate::host::Host, bytes: u64) -> Option<(StagingPi
     let mut pool = lock(&STAGING);
     pool.fullest = fullest_first();
     pool.most = staging_kept();
-    let (piece, memory, again) = pool.take(bytes, 512, now(), || {
-        // (`VICTORY_RESIDENCY=1`: no new block for a texture picked by index
-        // while commit is short; those a draw samples now still get one.)
-        let speculative = crate::texture::PICKING.get().is_some() && !crate::texture::BAKING.get();
-        if speculative && !crate::residency::allow_staging_growth(false) {
-            return None;
-        }
+    // VIctory-xmem #279. Dropping staging ownership follows upload completion.
+    static REST_MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    pool.rest_ms = *REST_MS.get_or_init(|| {
+        std::env::var("VICTORY_STAGING_REST_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(REST)
+    });
+    let speculative = crate::texture::PICKING.get().is_some() && !crate::texture::BAKING.get();
+    let allow_growth = !speculative || crate::residency::allow_staging_growth(false);
+    let (piece, memory, again) = pool.take_allowed(bytes, 512, now(), Ripe::ALL, allow_growth, || {
         let (buffer, data) = host.upload_buffer(STAGING_BLOCK)?;
         crate::host::name(&buffer, || "staging of textures (a block)".into());
         Some(Upload(buffer, data))
