@@ -707,8 +707,9 @@ def main():
         limit = re.search(rf'(%[\w.]+) = select i1 [^\n]*, i32 {re.escape(minimum[1])}, i32 0', text)
         assert limit, text
         assert_cmpx_ne(text, rf'icmp ult i32 {re.escape(limit[1])}, %[\w.]+')
-        run('readfirstlane-partial-exec', varying_source + [0x7da40081, readfirst, 0xbefe04c1] + program,
-            readfirstlane_error)
+        text = run('readfirstlane-partial-exec',
+                   varying_source + [0x7da40081, readfirst, 0xbefe04c1] + program)
+        assert 'atomicrmw umin' in text and text.count('call void @dx.op.barrier(i32 80, i32 9)') == 3, text
         run('readfirstlane-scalar-source', [0xbe860381, 0x7e240406] + program, readfirstlane_error)
         run('readfirstlane-special-destination', varying_source + [0x7ed40506] + program,
             'invalid scalar lane read destination')
@@ -1317,8 +1318,8 @@ def main():
         assert re.search(r'phi i32 \[ 7, %mesh_empty\d+ \]', text), text
         run('typed-table-lane-skip-undef', table_load(table_idxen, seed=False),
             'graphics register undefined on an incoming path: 266')
-        run('typed-table-xy', table_setup + [0x7e020280, 0xe0042000, 0x80060a01] + exported,
-            'unsupported mesh instruction or EXEC state: buffer_load_format_xy')
+        text = run('typed-table-xy', table_setup + [0x7e020280, 0xe0042000, 0x80060a01] + exported)
+        assert 'bufferLoad.i32' in text and 'createHandleFromHeap' not in text, text
         run('typed-table-no-skip', table_setup + exported[:7] + [0x7e140287, 0x7da40081, *table_idxen, 0xbefe04c1] +
             exported[7:], 'unsupported mesh instruction or EXEC state: buffer_load_format_x')
         # Under full EXEC a table load at a uniform index is uniform, so READFIRSTLANE may read it; the index is

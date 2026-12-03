@@ -1008,15 +1008,16 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
     // the same address in every lane. Read before the load: its destination may be its own index register.
     auto uniform_buffer_address=[&](const Inst &i) {
         if ((i.a&0x1000) || memory_stored) return false;
-        if (i.a&0x2000) {
-            const auto index=alu.read(256+(i.b&255));
-            if (index.empty() || uniform(index)!=index) return false;
-        }
+        // Inspect reaching values before an overlapping destination can replace
+        // them. The load itself validates both the shape and its source reads.
+        const auto uniform_register=[&](unsigned r) {
+            const auto it=alu.graphics_registers.find(r);
+            return it!=alu.graphics_registers.end() && !it->second.empty() && uniform(it->second)==it->second;
+        };
+        if ((i.a&0x2000) && !uniform_register(256+(i.b&255))) return false;
         const unsigned soffset=(i.b>>24)&255;
         if (constant32(i,soffset)) return true;
-        if (soffset>=106) return false;
-        const auto value=alu.read(soffset);
-        return !value.empty() && uniform(value)==value;
+        return soffset<106 && uniform_register(soffset);
     };
     // Until the shader stores to memory, such a load returns the same dwords in every lane. Mark them uniform
     // under the same conditions as the heap typed load, so v_readfirstlane can read them.
@@ -1821,9 +1822,27 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         const auto i=decode(code,pc,true,op.form!=gfx1013::Form::mtbuf);
         if (i.name=="s_and_saveexec_b64" && full_exec && !branch && !exec_skip) {
             auto shape=match_saveexec(i,static_cast<unsigned>(code.size()),false,false,false,true);
-            if (shape.alternate) validate_saveexec(i,std::move(shape),false);
+            if (shape.alternate) {
+                // A first-active-lane broadcast needs a group barrier, which
+                // a per-lane DXIL diamond cannot contain. A straight if-only
+                // arm then narrows EXEC in place under uniform control flow.
+                // Both lowerings require an arm the SAVEEXEC rules accept.
+                bool broadcast=false;
+                for (unsigned at=shape.then_begin;!shape.else_begin && at<shape.alternate;) {
+                    const auto arm_op=decode(code,at,true,true);
+                    broadcast|=arm_op.name=="v_readfirstlane_b32" && arm_op.src[0]>=256 && arm_op.src[0]<512;
+                    at=arm_op.next;
+                }
+                validate_saveexec(i,std::move(shape),false);
+                if (broadcast) saveexec_shapes.erase(pc);
+            }
         }
         const bool vector_exec=full_exec || exec_skip || (branch && branch->masks);
+        // AMD RDNA 2 ISA, MUBUF instructions: opcodes 0..3 write one through four VGPRs.
+        // decode() admits only zero byte offsets, optional IDXEN and no cache/status modifiers.
+        const unsigned format_width=i.name=="buffer_load_format" && i.op<=3 ? i.op+1 : 0;
+        const unsigned format_base=((i.b>>16)&31)*4;
+        const bool table_format_load=format_width && state[format_base].type==Symbol::Type::descriptor;
         std::optional<unsigned> result_bound;
         if (i.name=="s_and_b32") result_bound=(std::min)(bound(i,i.src[0]),bound(i,i.src[1]));
         if (i.name=="s_bfe_u32") {
@@ -1877,15 +1896,13 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         } else if ((iname=="v_mov_b32" || iname=="v_readfirstlane_b32") && full_exec && !i.dpp_control && !i.subword) {
             // A full-EXEC copy of a group-uniform value; a masked VGPR write may keep different values.
             uniform_inputs=uniform_source(i.src[0]);
-        } else if (i.enc==Encoding::Mubuf && iname.rfind("buffer_load_format",0)==0 && full_exec && !memory_stored &&
-                   !((i.a>>12)&1)) {
+        } else if (format_width && full_exec && !memory_stored) {
             // A typed load at a group-uniform index from a group-uniform descriptor.
-            const unsigned resource=((i.b>>16)&31)*4, soffset=i.b>>24;
-            uniform_inputs=(!((i.a>>13)&1) || uniform_source(256+(i.b&255))) && uniform_source(soffset);
-            for (unsigned j=0;j<4 && uniform_inputs;++j) uniform_inputs=uniform_descriptor(resource+j);
+            uniform_inputs=(!(i.a&0x2000) || uniform_source(256+(i.b&255))) && uniform_source(i.b>>24);
+            for (unsigned j=0;j<4 && uniform_inputs;++j) uniform_inputs=uniform_descriptor(format_base+j);
         }
         const unsigned scalar_count=i.enc==Encoding::Smem ? memory_count(i) :
-            i.enc==Encoding::Sopc ? 0 : i.enc==Encoding::Mubuf ? 4 : (wide_scalar ? 2 : 1);
+            i.enc==Encoding::Sopc ? 0 : i.enc==Encoding::Mubuf ? format_width : (wide_scalar ? 2 : 1);
         const unsigned uniform_dst=i.enc==Encoding::Mubuf ? 256+i.dst : i.dst;
         std::array<string,17> before_scalar;
         for (unsigned j=0;uniform_inputs && j<scalar_count && j<16;++j)
@@ -2236,18 +2253,17 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                     alu.write(i.dst+j,j>=1 && j<=3 ? texture_metadata[j-1] : string{});
             }
             state=next;
-        } else if (i.name=="buffer_load_format" && i.op==0 && (full_exec || exec_skip) &&
-                   ((i.a&0x3ffff)==0x2000 || (i.a&0x3ffff)==0) &&
-                   state[((i.b>>16)&31)*4].type==Symbol::Type::descriptor) {
-            // A V# read whole from a bound descriptor table: the shared typed-buffer SRV path checks the
-            // table binding and all four descriptor words, as it does for vertex and pixel shaders.
+        } else if (table_format_load && (full_exec || exec_skip)) {
+            // The shared typed-buffer path checks the destination range and all four V# words.
+            // DXIL specification, BufferLoad: one typed element, with separate result components.
             const bool uniform_address=uniform_buffer_address(i);
             alu.memory(i,state);
-            if (!full_exec) partial_writes.insert(256+i.dst);
-            if (uniform_address) mark_uniform_buffer_load(i,1);
-        } else if (i.name=="buffer_load_format" && i.op==0 && vector_exec &&
-                   ((i.a&0x3ffff)==0x2000 || (i.a&0x3ffff)==0)) {
-            const auto base=((i.b>>16)&31)*4;
+            if (!full_exec)
+                for (unsigned j=0;j<format_width;++j) partial_writes.insert(256+i.dst+j);
+            if (uniform_address) mark_uniform_buffer_load(i,format_width);
+        } else if (format_width==1 && vector_exec) {
+            // The runtime heap contract supplies an R32_UINT view, one component per element.
+            const auto base=format_base;
             const auto sym=state[base];
             const auto token=token_fetches.find(sym.definition);
             if (base+4>106 || sym.type!=Symbol::Type::indexed_descriptor || sym.value!=compute_resource_heap ||
@@ -2992,19 +3008,23 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         } else if (i.name=="v_readfirstlane_b32" && i.dst<106 && i.src[0]==261 && !exchanged_group.empty() && full_exec) {
             alu.write(i.dst,exchanged_group);
         } else if (i.name=="v_readfirstlane_b32" && i.dst<106 && i.src[0]>=256 && i.src[0]<512 &&
-                   !i.dpp_control && !i.subword && vector_exec) {
+                   !i.dpp_control && !i.subword && (full_exec || !lane_active.empty())) {
             const auto source=alu.read(i.src[0]);
             const auto proven=uniform(source);
+            const bool nonempty=full_exec || (exec_skip && exec_skip->guard==lane_active);
+            // Empty EXEC can select lane zero, so an active-lanes-only value is insufficient.
+            const bool complete_source=!partial_writes.count(i.src[0]) && !value_limits.count(source);
             if (full_exec && root_values.count(source)) alu.write(i.dst,source);
-            else if (!proven.empty()) alu.write(i.dst,proven);
+            else if (!proven.empty() && (nonempty || (complete_source && proven==source))) alu.write(i.dst,proven);
             else {
-                // Under full guest EXEC lane 0 is active in every guest wave, so the first
-                // lane's value is the broadcast. A converged program point (no open arm,
-                // lane skip or pending edge) lets every wave reach the shared-memory
-                // barrier in the same order. group_flow can stay false after a wave-varying
-                // SCC or VCC branch whose arms still join here; the join is converged and
-                // each wave's lane 0 is active, so that flag alone does not forbid the read.
-                if (!full_exec || branch || exec_skip || !forward.empty())
+                // Full EXEC is converged once every arm and skip has closed,
+                // even if a wave-varying scalar branch cleared group_flow.
+                // Narrowed EXEC still needs the group-flow proof. A whole-wave
+                // skip can supply it only in a single wave with no per-lane parent.
+                const bool barrier_safe=full_exec ? !exec_skip : group_flow &&
+                    (!exec_skip || (layout.threads<=width && !exec_skip->per_lane &&
+                        std::none_of(skip_parents.begin(),skip_parents.end(),[](const Skip &skip) { return skip.per_lane; })));
+                if (branch || !forward.empty() || !barrier_safe || (!nonempty && !complete_source))
                     refuse(pc,"unsupported mesh instruction or EXEC state: "+iname);
                 const auto tag=to_string(pc);
                 const auto name="meshReadFirstLane"+tag;
@@ -3012,16 +3032,34 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 // A separate slot per instruction prevents a later store racing an earlier load.
                 declare_shared(pc,name,waves);
                 const auto slot=alu.shared_address(name,waves,wave_number);
-                const auto leader=alu.cmp("eq",wave_lane,"0");
+                auto leader=alu.cmp("eq",wave_lane,"0");
+                if (!full_exec) {
+                    const auto min_name="meshFirstActiveLane"+tag;
+                    declare_shared(pc,min_name,waves);
+                    const auto min_slot=alu.shared_address(min_name,waves,wave_number);
+                    ir.body<<"  br i1 "<<leader<<", label %mesh_init_lane"<<tag<<", label %mesh_rank_lanes"<<tag
+                           <<"\nmesh_init_lane"<<tag<<":\n  store i32 "<<width<<", i32 addrspace(3)* "<<min_slot<<", align 4\n"
+                           <<"  br label %mesh_rank_lanes"<<tag<<"\nmesh_rank_lanes"<<tag<<":\n";
+                    alu.barrier();
+                    ir.body<<"  br i1 "<<lane_active<<", label %mesh_offer_lane"<<tag<<", label %mesh_pick_lane"<<tag
+                           <<"\nmesh_offer_lane"<<tag<<":\n";
+                    ir.value("atomicrmw umin i32 addrspace(3)* "+min_slot+", i32 "+wave_lane+" monotonic");
+                    ir.body<<"  br label %mesh_pick_lane"<<tag<<"\nmesh_pick_lane"<<tag<<":\n";
+                    alu.barrier();
+                    const auto first=ir.value("load i32, i32 addrspace(3)* "+min_slot+", align 4");
+                    // The sentinel survives an empty EXEC. RDNA 2 reads lane zero in that case.
+                    const auto index=alu.select(alu.cmp("eq",first,to_string(width)),"0",first);
+                    leader=alu.cmp("eq",wave_lane,index);
+                }
                 ir.body<<"  br i1 "<<leader<<", label %mesh_publish"<<tag<<", label %mesh_broadcast"<<tag
                        <<"\nmesh_publish"<<tag<<":\n  store i32 "<<source<<", i32 addrspace(3)* "<<slot<<", align 4\n"
                        <<"  br label %mesh_broadcast"<<tag<<"\nmesh_broadcast"<<tag<<":\n";
                 alu.barrier();
                 alu.write(i.dst,ir.value("load i32, i32 addrspace(3)* "+slot+", align 4"));
-                // remember_scalar records wave uniformity. This SSA value has no root provenance.
-                state[i.dst]={};
-                uniform_inputs=false;
+                // remember_scalar records wave uniformity. One guest wave also proves group uniformity.
+                uniform_inputs=waves==1;
             }
+            state[i.dst]={};
         } else if (i.name=="s_pack_ll_b32_b16" || i.name=="s_pack_hh_b32_b16") {
             if (i.dst==126 || i.dst==127) refuse(pc,"mesh scalar write to EXEC");
             if (i.dst==106 || i.dst==107) refuse(pc,"mesh scalar write to VCC");
@@ -3233,7 +3271,10 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             // Only values this instruction produced: an unchanged register keeps its own provenance.
             for (unsigned j=0;j<scalar_count && j<16;++j)
                 if (auto it=alu.graphics_registers.find(uniform_dst+j); it!=alu.graphics_registers.end() &&
-                    !it->second.empty() && it->second!=before_scalar[j]) group_uniform.insert(it->second);
+                    !it->second.empty() && it->second!=before_scalar[j]) {
+                    group_uniform.insert(it->second);
+                    if (table_format_load) uniform_values.insert(it->second);
+                }
             if (i.enc==Encoding::Smem) uniform_descriptor_defs.insert(pc);
             if (auto it=alu.graphics_registers.find(128); it!=alu.graphics_registers.end() &&
                 !it->second.empty() && it->second!=before_scalar[16]) group_uniform.insert(it->second);
@@ -3247,7 +3288,8 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         }
         if ((i.enc==Encoding::Mubuf || i.enc==Encoding::Image) &&
             (iname.find("store")!=string::npos || iname.find("atomic")!=string::npos)) memory_stored=true;
-        if (i.dst==261 || (i.enc==Encoding::Mubuf && i.dst==5)) exchanged_group.clear();
+        if (i.dst==261 || (i.enc==Encoding::Mubuf && i.dst==5) ||
+            (table_format_load && i.dst<5 && i.dst+format_width>5)) exchanged_group.clear();
         last_name=iname; last_end=i.next;
         pc=i.next;
     }

@@ -2,6 +2,10 @@
 
 New notes go in `docs/experiments/<topic>.md` (see [the folder guide](experiments/README.md)); this file keeps the older notes.
 
+## Formatted buffer loads in direct mesh shaders
+
+[Descriptor-table lowering, EXEC behavior and DXIL fixtures](experiments/native-mesh-buffer-load-format.md)
+
 ## Native pixel live-mask kills
 
 The direct pixel translator lowers a proven wave64 CMPX live-mask kill to

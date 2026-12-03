@@ -2489,10 +2489,17 @@ def check_controls():
         'v_mov_b32 v5, 0', 's_nop 0', 's_branch 2', 's_mov_b32 exec_lo, s21', 'v_mov_b32 v5, 1',
         *leave)).hlsl_cs()
     assert 'v5' in hlsl_cmpx_else, hlsl_cmpx_else
+    # Negative control: the save is not a straight-line predecessor of v_cmpx_*: s_branch 1 jumps to it past
+    # `s_mov_b32 s21, exec_lo`, so that path reaches the guard with an unsaved mask: refused.
+    refused('s_branch inside a block s_cbranch_execz skips per lane: branch out of the block', lambda: translate(
+        'A', code=splice(
+            *enter[:3], 's_mov_b32 s21, 0', 's_branch 1', 's_mov_b32 s21, exec_lo', 'v_cmpx_lt_u32 v0, 1',
+            's_cbranch_execz 3', 'v_mov_b32 v5, 0', 's_nop 0', 's_branch 2', 's_mov_b32 exec_lo, s21',
+            'v_mov_b32 v5, 1', *leave)).hlsl_cs())
     # Negative control: v_cmpx_* without preceding s_mov_b32 sN, exec_lo in the same block is refused.
     refused('s_branch inside a block s_cbranch_execz skips per lane: branch out of the block', lambda: translate(
         'A', code=splice(
-            *enter[:3], 'v_cmpx_lt_u32 v0, 1', 's_cbranch_execz 3',
+            *enter[:3], 's_mov_b32 s21, 0', 'v_cmpx_lt_u32 v0, 1', 's_cbranch_execz 3',
             'v_mov_b32 v5, 0', 's_nop 0', 's_branch 2', 's_mov_b32 exec_lo, s21', 'v_mov_b32 v5, 1',
             *leave)).hlsl_cs())
     # Negative control: overwriting sN between s_mov_b32 sN, exec_lo and v_cmpx_* invalidates the save.
@@ -2513,6 +2520,58 @@ def check_controls():
             *enter[:3], 's_and_saveexec_b32 s21, vcc_lo', 's_cbranch_execz 3', 'v_mov_b32 v5, 0',
             's_nop 0', 's_branch 1', 's_nop 0', 'v_mov_b32 v5, 1', 's_mov_b32 exec_lo, s21',
             'v_mov_b32 v5, 1', *leave[1:])).hlsl_cs())
+    # Cascade else-if: s_and_b32 exec_lo, s15, exec_lo after earlier s_mov_b32 s21, exec_lo, with scalar prologue at else_idx.
+    SPLICE.update({'s_and_b32 exec_lo, vcc_lo, exec_lo': '6a7e7e87', 's_branch 3': '030082bf'})
+    hlsl_cascade_else = translate('A', code=splice(
+        *enter[:3], 's_mov_b32 s21, exec_lo', 's_and_b32 exec_lo, vcc_lo, exec_lo', 's_cbranch_execz 3',
+        'v_mov_b32 v5, 0', 's_nop 0', 's_branch 3', 's_nop 0', 's_mov_b32 exec_lo, s21',
+        'v_mov_b32 v5, 1', *leave)).hlsl_cs()
+    assert 'v5' in hlsl_cascade_else, hlsl_cascade_else
+    # Negative control: the scalar prologue at else_idx overwrites the saved mask s21 before the restore reads it.
+    refused('s_branch inside a block s_cbranch_execz skips per lane: branch out of the block', lambda: translate(
+        'A', code=splice(
+            *enter[:3], 's_mov_b32 s21, exec_lo', 's_and_b32 exec_lo, vcc_lo, exec_lo', 's_cbranch_execz 3',
+            'v_mov_b32 v5, 0', 's_nop 0', 's_branch 3', 's_mov_b32 s21, 0', 's_mov_b32 exec_lo, s21',
+            'v_mov_b32 v5, 1', *leave)).hlsl_cs())
+    # Negative control: cascade where saved s21 is overwritten before guard.
+    refused('s_branch inside a block s_cbranch_execz skips per lane: branch out of the block', lambda: translate(
+        'A', code=splice(
+            *enter[:3], 's_mov_b32 s21, exec_lo', 's_mov_b32 s21, 0', 's_and_b32 exec_lo, vcc_lo, exec_lo',
+            's_cbranch_execz 3', 'v_mov_b32 v5, 0', 's_nop 0', 's_branch 3', 's_nop 0',
+            's_mov_b32 exec_lo, s21', 'v_mov_b32 v5, 1', *leave)).hlsl_cs())
+    # Scalar-only else arm where join_idx switches EXEC via s_andn2_b32 exec_lo, sN, exec_lo.
+    SPLICE['s_andn2_b32 exec_lo, s21, exec_lo'] = '157e7e8a'
+    hlsl_andn2_join = translate('A', code=splice(
+        *enter[:3], 's_and_saveexec_b32 s21, vcc_lo', 's_cbranch_execz 3', 'v_mov_b32 v5, 0',
+        's_nop 0', 's_branch 1', 's_nop 0', 's_andn2_b32 exec_lo, s21, exec_lo',
+        'v_mov_b32 v5, 1', *leave[1:])).hlsl_cs()
+    assert 'v5' in hlsl_andn2_join, hlsl_andn2_join
+    # Nested closed save/restore (s22) before v_cmpx_* inside outer s21.
+    SPLICE.update({'s_and_saveexec_b32 s22, vcc_lo': '6a3c96be', 's_mov_b32 exec_lo, s22': '1603febe'})
+    hlsl_balanced_save = translate('A', code=splice(
+        *enter[:3], 's_mov_b32 s21, exec_lo', 's_and_saveexec_b32 s22, vcc_lo', 's_mov_b32 exec_lo, s22',
+        'v_cmpx_lt_u32 v0, 1', 's_cbranch_execz 3', 'v_mov_b32 v5, 0', 's_nop 0', 's_branch 2',
+        's_mov_b32 exec_lo, s21', 'v_mov_b32 v5, 1', *leave)).hlsl_cs()
+    assert 'v5' in hlsl_balanced_save, hlsl_balanced_save
+    # Negative control: outer s21 overwritten after inner closed save/restore.
+    refused('s_branch inside a block s_cbranch_execz skips per lane: branch out of the block', lambda: translate(
+        'A', code=splice(
+            *enter[:3], 's_mov_b32 s21, exec_lo', 's_and_saveexec_b32 s22, vcc_lo', 's_mov_b32 exec_lo, s22',
+            's_mov_b32 s21, 0', 'v_cmpx_lt_u32 v0, 1', 's_cbranch_execz 3', 'v_mov_b32 v5, 0',
+            's_nop 0', 's_branch 2', 's_mov_b32 exec_lo, s21', 'v_mov_b32 v5, 1', *leave)).hlsl_cs())
+    # Shared epilogue: external s_branch before guard jumping into (else_idx, join_idx) after sN restore.
+    SPLICE['s_branch 6'] = '060082bf'
+    hlsl_shared_epilogue = translate('A', code=splice(
+        *enter[:3], 's_branch 6', 's_and_saveexec_b32 s21, vcc_lo', 's_cbranch_execz 3',
+        'v_mov_b32 v5, 0', 's_nop 0', 's_branch 2', 's_mov_b32 exec_lo, s21',
+        'v_mov_b32 v5, 1', 's_mov_b32 exec_lo, s21', *leave[1:])).hlsl_cs()
+    assert 'v5' in hlsl_shared_epilogue, hlsl_shared_epilogue
+    # Negative control: external s_branch into then arm is refused.
+    refused('s_branch inside a block s_cbranch_execz skips per lane: branch out of the block', lambda: translate(
+        'A', code=splice(
+            *enter[:3], 's_branch 2', 's_and_saveexec_b32 s21, vcc_lo', 's_cbranch_execz 3',
+            'v_mov_b32 v5, 0', 's_nop 0', 's_branch 2', 's_mov_b32 exec_lo, s21',
+            'v_mov_b32 v5, 1', 's_mov_b32 exec_lo, s21', *leave[1:])).hlsl_cs())
     refused('s_mov_b32 inside a block s_cbranch_execz skips per lane: definition of s21', lambda: translate(
         'A', code=splice(
             *enter[:3], 's_and_saveexec_b32 s21, vcc_lo', 's_cbranch_execz 3', 'v_mov_b32 v5, 0',

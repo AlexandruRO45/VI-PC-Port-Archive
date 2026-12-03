@@ -3459,16 +3459,26 @@ class Stage:
                 restore_op, restore_dst = 's_mov_b64', ('exec',)
             else:
                 return False
-        elif save_name.startswith('v_cmpx_'):
+        elif save_name.startswith('v_cmpx_') or (
+                save_name in ('s_and_b32', 's_and_b64') and not save_mods and len(save_ops) == 3
+                and save_ops[0] in ('exec_lo', 'exec') and save_ops[2] in ('exec_lo', 'exec')):
             save_reg = None
             clobbered = set()
+            restored_regs = set()
             for k in range(guard - 2, -1, -1):
-                if k + 1 in into:
+                # The candidate save must dominate the guard: stop at a block boundary, where a jump enters at
+                # k + 1 past the save, or where the instruction at k leaves without falling through to k + 1.
+                if k + 1 in into or self.ins[k][2].startswith(
+                        ('s_branch', 's_cbranch', 's_setpc', 's_swappc', 's_movrel', 's_call', 's_endpgm', 's_rfe')):
                     break
                 kn, kops, kmods = parse(self.ins[k][3])
-                if kn.startswith(('s_branch', 's_cbranch', 's_setpc', 's_swappc')):
-                    break
+                if kn in ('s_mov_b32', 's_mov_b64') and not kmods and len(kops) == 2 and kops[0] in ('exec_lo', 'exec'):
+                    restored_regs.add(kops[1])
+                    continue
                 if kn == 's_mov_b32' and not kmods and len(kops) == 2 and kops[1] in ('exec_lo', 'exec') and re.fullmatch(r's\d+', kops[0]):
+                    if kops[0] in restored_regs:
+                        restored_regs.remove(kops[0])
+                        continue
                     cand = {kops[0]}
                     if not (cand & clobbered):
                         save_reg = kops[0]
@@ -3476,6 +3486,9 @@ class Stage:
                         restore_op, restore_dst = 's_mov_b32', ('exec_lo', 'exec')
                     break
                 if kn == 's_mov_b64' and not kmods and len(kops) == 2 and kops[1] == 'exec':
+                    if kops[0] in restored_regs:
+                        restored_regs.remove(kops[0])
+                        continue
                     cand = scalar_tokens(kops[0])
                     if not cand:
                         return False
@@ -3484,23 +3497,43 @@ class Stage:
                         saved = cand
                         restore_op, restore_dst = 's_mov_b64', ('exec',)
                     break
-                if effects[k][2] & EXEC_KEYS:
+                if kn in ('s_and_saveexec_b32', 's_and_saveexec_b64') and not kmods and len(kops) >= 2:
+                    if kops[0] in restored_regs:
+                        restored_regs.remove(kops[0])
+                        continue
+                    save_reg = kops[0]
+                    saved = {save_reg} if kn == 's_and_saveexec_b32' else scalar_tokens(save_reg)
+                    if not saved:
+                        return False
+                    restore_op, restore_dst = ('s_mov_b32', ('exec_lo', 'exec')) if kn == 's_and_saveexec_b32' else ('s_mov_b64', ('exec',))
                     break
                 clobbered |= effects[k][2]
             if save_reg is None:
                 return False
+            if any(effects[k][2] & saved for k in range(k + 1, guard)):
+                return False
         else:
             return False
-        rest_name, rest_ops, rest_mods = parse(self.ins[else_idx][3])
-        else_restores = (
-            rest_name == restore_op and not rest_mods and len(rest_ops) == 2
-            and rest_ops[0] in restore_dst and rest_ops[1] == save_reg
-        )
+        else_restores = False
+        for k in range(else_idx, join_idx):
+            rn, rops, rmods = parse(self.ins[k][3])
+            if rn == restore_op and not rmods and len(rops) == 2 and rops[0] in restore_dst and rops[1] == save_reg:
+                else_restores = True
+                break
+            if effects[k][2] & saved:
+                return False  # the prologue overwrites the saved mask the restore reads
+            op = self.ins[k][2]
+            if (op.startswith(EXECZ_REFUSED) or op.startswith(('s_cbranch', 's_branch'))
+                    or effects[k][2] & EXEC_KEYS):
+                break
         if not else_restores:
             join_restores = False
+            andn2_exec_op = 's_andn2_b32' if restore_op == 's_mov_b32' else 's_andn2_b64'
             for k in range(join_idx, len(self.ins)):
                 jn, jops, jmods = parse(self.ins[k][3])
-                if jn == restore_op and not jmods and len(jops) == 2 and jops[0] in restore_dst and jops[1] == save_reg:
+                if ((jn == restore_op and not jmods and len(jops) == 2 and jops[0] in restore_dst and jops[1] == save_reg)
+                        or (jn == andn2_exec_op and not jmods and len(jops) == 3
+                            and jops[0] in restore_dst and jops[1] == save_reg and jops[2] in restore_dst)):
                     join_restores = True
                     break
                 op = self.ins[k][2]
@@ -3534,7 +3567,7 @@ class Stage:
                 if src >= join_idx:
                     return False
                 if src < guard:
-                    if self.ins[src][2] not in ('s_cbranch_scc0', 's_cbranch_scc1'):
+                    if self.ins[src][2] not in ('s_cbranch_scc0', 's_cbranch_scc1', 's_branch'):
                         return False
                     if (any(effects[m][0] & saved for m in range(k, join_idx))
                             or not (effects[join_idx][2] & EXEC_KEYS)):

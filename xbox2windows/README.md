@@ -108,6 +108,7 @@ After the full [Windows build](#first-build), run one comparison from the reposi
 | [Cached indirect mesh with a depth-only pixel stage](docs/experiments.md#gpu-written-indirect-mesh-dispatch-arguments) | `ctest --preset release --no-tests=error -R '^startup_indirect_mesh_cache_' -V` |
 | [Native D16 image load packing](docs/experiments/native-image-load-d16.md) | `ctest --preset pr --no-tests=error -R '^native_mesh_image_d16_ir$'` |
 | [Cached mesh draw with two queue writers](docs/experiments.md#cached-mesh-draw-with-two-queue-writers) | `ctest --preset release --no-tests=error -R '^startup_indirect_mesh_lease_(warp\|hardware)_dual' -V` |
+| [Native mesh first-active-lane broadcasts](tests/native_mesh_readfirstlane_active_check.py) | `ctest --preset dev --no-tests=error -R '^native_mesh_readfirstlane_active_' -V` |
 | [Amplification plus mesh pipeline on WARP](docs/experiments.md#amplification-and-mesh-pipeline-forms) | `ctest --preset dev --no-tests=error -R '^mesh_amplified_draw_warp$' -V` |
 | Textured mesh fallback at Shader Model 6.0 | `ctest --preset dev --no-tests=error -R '^mesh_textured_fallback_' -V` |
 | GPU-produced texture through the SM 6.0 mesh fallback | `ctest --preset dev --no-tests=error -R '^compute_mesh_texture_fallback_' -V` |
