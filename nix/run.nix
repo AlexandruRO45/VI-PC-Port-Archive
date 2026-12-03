@@ -48,7 +48,6 @@ let
     }:
     pkgs.runCommand "victory-xmem-run" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
       makeWrapper ${tree}/run.sh $out/bin/victory-xmem-run \
-        --add-flags play \
         --run ${lib.escapeShellArg "set -a; . ${exe}/share/victory-xmem/settings.env; set +a"} \
         --prefix PATH : ${
           lib.makeBinPath [
@@ -81,18 +80,25 @@ let
     protonDir = "${proton}";
   };
 in
-# `--proton` picks the stack; everything after it is run.sh's own arguments.
+# `--proton` picks the stack; the rest is run.sh's own line, mode first.
 pkgs.writeShellApplication {
   name = "victory-xmem-run";
   text = ''
-    if [ "''${1:-}" = --help ]; then
-      echo "usage: victory-xmem-run [--proton] <game directory> [VAR=value...]" >&2
-      exit 2
+    proton=
+    args=()
+    for arg in "$@"; do
+      case "$arg" in
+        --proton) proton=1 ;;
+        --help)
+          echo "usage: victory-xmem-run [--proton] shaders|warm|play [game directory] [VAR=value...]" >&2
+          exit 2
+          ;;
+        *) args+=("$arg") ;;
+      esac
+    done
+    if [ -n "$proton" ]; then
+      exec ${protonRun}/bin/victory-xmem-run "''${args[@]}"
     fi
-    if [ "''${1:-}" = --proton ]; then
-      shift
-      exec ${protonRun}/bin/victory-xmem-run "$@"
-    fi
-    exec ${wineRun}/bin/victory-xmem-run "$@"
+    exec ${wineRun}/bin/victory-xmem-run "''${args[@]}"
   '';
 }

@@ -41,27 +41,28 @@
         };
       });
       proton = proton-ge.steamcompattool;
+      run = pkgs.callPackage ./nix/run.nix {
+        inherit exe proton wine;
+        wineserver = runtime.wineserver;
+        inherit (runtime) runtime;
+      };
     in
     {
       packages.x86_64-linux = {
         victory-xmem = exe;
         default = exe;
         inherit (runtime) runtime;
-        run = pkgs.callPackage ./nix/run.nix {
-          inherit exe proton wine;
-          wineserver = runtime.wineserver;
-          inherit (runtime) runtime;
-        };
+        inherit run;
       };
 
       formatter.x86_64-linux = treefmt.config.build.wrapper;
 
       apps.x86_64-linux = {
-        run = {
+        # run.sh's line: `victory-xmem-run shaders|warm|play [game directory]`.
+        default = {
           type = "app";
-          program = "${self.packages.x86_64-linux.run}/bin/victory-xmem-run";
+          program = "${run}/bin/victory-xmem-run";
         };
-        default = self.apps.x86_64-linux.run;
       };
     };
 }
