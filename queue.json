@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T01:37:45Z",
+  "generated_at": "2026-12-03T01:40:40Z",
   "counts": {
     "total_open_scanned": 892,
-    "gate_passing_candidates": 449,
-    "needing_tests": 177,
+    "gate_passing_candidates": 448,
+    "needing_tests": 176,
     "ready_to_merge": 16,
-    "llm_cached": 177,
+    "llm_cached": 176,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -2704,7 +2704,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "cb4b133553997f9061796a2cf5c6537e0521d424",
-      "updated_at": "2026-12-02T21:02:06Z",
+      "updated_at": "2026-12-03T01:39:20Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3519,34 +3519,6 @@
         "Fast path reuses gpu::shader::SMALL_RANGE_PAGES, coupling the read path to pages_readable's small-range semantics",
         "New test does not cover a guard or no-access page inside the fast-path range, which the guard-survival claim depends on",
         "Region-query counter is a test-only thread_local incremented inside the production loop"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3588,
-      "title": "PE loader: patch a CLWB with one atomic jump under the rewrite lock",
-      "url": "https://github.com/xcl-dev/xcl/pull/3588",
-      "author": "BBareth",
-      "base": "main",
-      "head_sha": "81ad460d7f5eb2f9d662c7a056fd8cfb5da4ab28",
-      "updated_at": "2026-12-02T15:19:04Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the xcl eh unit tests, including the new CLWB-across-word NOP test and the 32-thread CLWB-plus-wait test. Confirm the page reads back as PAGE_EXECUTE_READ and that patched sites decode as the expected jump or NOP.",
-      "red_flags": [
-        "In the visible diff, emulate_console_only reads `code[..2]` and `code[i]` but no binding for `code` appears in the hunk; the removed line th",
-        "The diff is truncated, so the full test set and the remaining changes to rewrite_code and remember_rewritten_wait cannot be fully checked.",
-        "The NOP fallback scans for the first 0F AE byte pair in the instruction, which could match inside prefix or operand bytes if the scan logic "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
