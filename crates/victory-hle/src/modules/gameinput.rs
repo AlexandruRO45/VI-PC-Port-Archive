@@ -610,7 +610,7 @@ impl Device {
     }
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Value {
     Pad(PadState),
     Keys(Vec<KeyState>),
@@ -707,6 +707,108 @@ struct Slot {
     connected: bool,
     sequence: u64,
     history: VecDeque<Ref>,
+    /// Gamepad buttons pressed since the last `current_reading` on this slot.
+    latched_buttons: u32,
+    /// Peak trigger values seen since the last `current_reading` on this slot.
+    latched_triggers: (f32, f32),
+    /// Keyboard keys pressed since the last `current_reading` on this slot.
+    latched_keys: Vec<KeyState>,
+    /// Timestamp (us) until which a flushed between-frame reading is kept
+    /// before `State::poll` can overwrite it with a release.
+    hold_until: u64,
+}
+
+impl Slot {
+    fn push_reading(&mut self, device: &Device, timestamp: u64, value: Value) {
+        self.sequence += 1;
+        if self.history.len() == HISTORY {
+            self.history.pop_front();
+        }
+        self.history.push_back(Ref::new(Reading {
+            vtable: &READING,
+            refs: AtomicU32::new(1),
+            device,
+            sequence: self.sequence,
+            timestamp,
+            value,
+        }));
+    }
+
+    fn latch(&mut self, value: &Value) {
+        match value {
+            Value::Pad(pad) => {
+                self.latched_buttons |= pad.buttons;
+                self.latched_triggers.0 = self.latched_triggers.0.max(pad.left_trigger);
+                self.latched_triggers.1 = self.latched_triggers.1.max(pad.right_trigger);
+            }
+            Value::Keys(keys) => {
+                for key in keys {
+                    if !self
+                        .latched_keys
+                        .iter()
+                        .any(|k| k.virtual_key == key.virtual_key)
+                    {
+                        self.latched_keys.push(*key);
+                    }
+                }
+            }
+        }
+    }
+
+    fn clear_latched(&mut self) {
+        self.latched_buttons = 0;
+        self.latched_triggers = (0.0, 0.0);
+        self.latched_keys.clear();
+        self.hold_until = 0;
+    }
+
+    fn has_latched(&self) -> bool {
+        self.latched_buttons != 0
+            || self.latched_triggers.0 > 0.0
+            || self.latched_triggers.1 > 0.0
+            || !self.latched_keys.is_empty()
+    }
+
+    /// Promotes any between-frame button, trigger, or key presses into the
+    /// latest reading so `GetCurrentReading` delivers them on the next frame.
+    fn flush_latched(&mut self, device: &Device, timestamp: u64) {
+        const HOLD_US: u64 = if cfg!(test) { 0 } else { 16_000 };
+        let Some(latest) = self.history.back() else {
+            self.clear_latched();
+            return;
+        };
+        match &latest.value {
+            Value::Pad(pad) => {
+                let missing = self.latched_buttons & !pad.buttons;
+                let lt = self.latched_triggers.0.max(pad.left_trigger);
+                let rt = self.latched_triggers.1.max(pad.right_trigger);
+                let trigger_raised = lt > pad.left_trigger || rt > pad.right_trigger;
+                self.latched_buttons = 0;
+                self.latched_triggers = (0.0, 0.0);
+                if missing != 0 || trigger_raised {
+                    let mut merged = *pad;
+                    merged.buttons |= missing;
+                    merged.left_trigger = lt;
+                    merged.right_trigger = rt;
+                    self.push_reading(device, timestamp, Value::Pad(merged));
+                    self.hold_until = timestamp.saturating_add(HOLD_US);
+                }
+            }
+            Value::Keys(keys) => {
+                let extra: Vec<KeyState> = self
+                    .latched_keys
+                    .drain(..)
+                    .filter(|k| !keys.iter().any(|cur| cur.virtual_key == k.virtual_key))
+                    .collect();
+                if !extra.is_empty() {
+                    let mut combined = keys.clone();
+                    combined.extend(extra);
+                    self.push_reading(device, timestamp, Value::Keys(combined));
+                    self.hold_until = timestamp.saturating_add(HOLD_US);
+                }
+            }
+        }
+    }
 }
 
 /// (VIctory-BigCheese) Milliseconds for keyboard left-stick X to ramp from
@@ -1069,21 +1171,16 @@ impl State {
         let slot = &mut self.slots[index];
         let was = slot.connected;
         slot.connected = value.is_some();
-        if let Some(value) = value
-            && (!was || slot.history.back().is_none_or(|r| r.value != value))
-        {
-            slot.sequence += 1;
-            if slot.history.len() == HISTORY {
-                slot.history.pop_front();
+        match value {
+            Some(value) => {
+                slot.latch(&value);
+                let held = was && now < slot.hold_until;
+                if !held && (!was || slot.history.back().is_none_or(|r| r.value != value)) {
+                    slot.hold_until = 0;
+                    slot.push_reading(&devices[index], now, value);
+                }
             }
-            slot.history.push_back(Ref::new(Reading {
-                vtable: &READING,
-                refs: AtomicU32::new(1),
-                device: &devices[index],
-                sequence: slot.sequence,
-                timestamp: now,
-                value,
-            }));
+            None => slot.clear_latched(),
         }
         if was != slot.connected {
             tracing::info!(device = index, connected = !was, "input device");
@@ -1209,24 +1306,39 @@ extern "system" fn current_reading(
             }
         }
     }
-    let newest = |i: usize| {
-        state.slots[i]
-            .history
-            .back()
-            .filter(|r| r.kind() & kind != 0)
-    };
-    let found = if device.is_null() {
+    let t = now();
+    let target = if device.is_null() {
         (0..DEVICES)
             .filter(|&i| state.slots[i].connected)
-            .filter_map(newest)
-            .max_by_key(|r| r.timestamp)
+            .filter_map(|i| {
+                let latest = state.slots[i].history.back()?;
+                (latest.kind() & kind != 0).then_some((
+                    i,
+                    if state.slots[i].has_latched() {
+                        t
+                    } else {
+                        latest.timestamp
+                    },
+                ))
+            })
+            .max_by_key(|&(_, ts)| ts)
+            .map(|(i, _)| i)
     } else {
         match hub.index(device) {
             None => return fail(out, E_INVALIDARG),
             Some(i) if !state.slots[i].connected => return fail(out, DEVICE_DISCONNECTED),
-            Some(i) => newest(i),
+            Some(i) => Some(i),
         }
     };
+    if let Some(i) = target {
+        state.slots[i].flush_latched(&hub.devices[i], t);
+    }
+    let found = target.and_then(|i| {
+        state.slots[i]
+            .history
+            .back()
+            .filter(|r| r.kind() & kind != 0)
+    });
     tracing::trace!(
         kind = format_args!("{kind:#x}"),
         device = ?hub.index(device),
@@ -2833,5 +2945,58 @@ mod tests {
         assert!(parse_one_pad(None));
         assert!(parse_one_pad(Some(OsStr::new("1"))));
         assert!(!parse_one_pad(Some(OsStr::new("0"))));
+    }
+
+    #[test]
+    fn between_frame_pad_press_is_delivered_on_next_frame() {
+        let (hub, host) = fake();
+        host.lock().unwrap().pads[0] = Some(PadState::default());
+        hub.poll();
+        release(current(hub, GAMEPAD_KIND, 0).unwrap());
+
+        // Press and release between two GetCurrentReading calls.
+        host.lock().unwrap().pads[0].as_mut().unwrap().buttons = A;
+        hub.poll();
+        host.lock().unwrap().pads[0].as_mut().unwrap().buttons = 0;
+        hub.poll();
+
+        let next_frame = current(hub, GAMEPAD_KIND, 0).unwrap();
+        assert_eq!(pad(next_frame).buttons, A);
+        release(next_frame);
+
+        // Next poll clears the latched button now that the frame consumed it.
+        hub.poll();
+        let after = current(hub, GAMEPAD_KIND, 0).unwrap();
+        assert_eq!(pad(after).buttons, 0);
+        release(after);
+    }
+
+    #[test]
+    fn between_frame_key_press_is_delivered_on_next_frame() {
+        let (hub, host) = fake();
+        hub.poll();
+        release(current(hub, KEYBOARD_KIND, KEYBOARD).unwrap());
+
+        // Press and release between two GetCurrentReading calls.
+        host.lock().unwrap().keys = vec![key(b'E')];
+        hub.poll();
+        host.lock().unwrap().keys.clear();
+        hub.poll();
+
+        let next_frame = current(hub, KEYBOARD_KIND, KEYBOARD).unwrap();
+        let count = slot::<extern "system" fn(*const Reading) -> u32, _>(next_frame, 0x70);
+        let state =
+            slot::<extern "system" fn(*const Reading, u32, *mut KeyState) -> u32, _>(next_frame, 0x78);
+        assert_eq!(count(next_frame), 1);
+        let mut got = [KeyState::default(); 2];
+        assert_eq!(state(next_frame, 2, got.as_mut_ptr()), 1);
+        assert_eq!(got[0].virtual_key, b'E');
+        release(next_frame);
+
+        // Next poll clears the latched key now that the frame consumed it.
+        hub.poll();
+        let after = current(hub, KEYBOARD_KIND, KEYBOARD).unwrap();
+        assert_eq!(count(after), 0);
+        release(after);
     }
 }
