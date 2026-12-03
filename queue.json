@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T01:59:01Z",
+  "generated_at": "2026-12-03T02:00:31Z",
   "counts": {
     "total_open_scanned": 900,
     "gate_passing_candidates": 447,
@@ -1413,6 +1413,41 @@
         "Unit test substitutes Arc<Entry> for real COM objects, so it does not exercise the actual D3D12 PSO/root-signature lifetime path",
         "Race fix depends on callers never outliving cache entries; the Rewrite and DeferredWork raw-pointer lifetime assumptions are not changed or ",
         "Summary text is truncated mid-sentence, so the stated fix description is incomplete"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3688,
+      "title": "D3D12.X: use a valid empty BVH for unaddressable SRVs",
+      "url": "https://github.com/xcl-dev/xcl/pull/3688",
+      "author": "jeroenhaentjens",
+      "base": "main",
+      "head_sha": "4ede28030c87b1a36518b25f7924f7073b952ced",
+      "updated_at": "2026-12-03T01:51:39Z",
+      "goal": false,
+      "gpu_targets": [
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:memory",
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that a non-null ray-tracing SRV outside unified memory traverses as a miss through the empty BVH root, and that explicit null SRVs still take the null path. Run the new GPU regression on a wave64-capable AMD GPU.",
+      "red_flags": [
+        "runner.rs adds a sampler descriptor heap to the GPU test dispatch path; the summary does not explain why it is needed.",
+        "set_test_arena installs a process-global UMA via OnceLock, so the test depends on subprocess isolation and env removal.",
+        "The test swaps the device vtable through adopt/vt, which is fragile and may interact badly with the Debug Layer."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2883,39 +2918,6 @@
         "begin() also calls watch::note and gpu_times::before_op, so the new span changes watch and timing state even when profiling is off",
         "No guard ensures end() runs if any fallible step between begin and end returns early; the span could be left open",
         "Test depends on a DXC compile and a D3D12 device and skips without them, so CI coverage of the new span may be absent"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3688,
-      "title": "D3D12.X: use a valid empty BVH for unaddressable SRVs",
-      "url": "https://github.com/xcl-dev/xcl/pull/3688",
-      "author": "jeroenhaentjens",
-      "base": "main",
-      "head_sha": "4ede28030c87b1a36518b25f7924f7073b952ced",
-      "updated_at": "2026-12-03T01:51:39Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:memory",
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that a non-null ray-tracing SRV outside unified memory traverses as a miss through the empty BVH root, and that explicit null SRVs still take the null path. Run the new GPU regression on a wave64-capable AMD GPU.",
-      "red_flags": [
-        "runner.rs adds a sampler descriptor heap to the GPU test dispatch path; the summary does not explain why it is needed.",
-        "set_test_arena installs a process-global UMA via OnceLock, so the test depends on subprocess isolation and env removal.",
-        "The test swaps the device vtable through adopt/vt, which is fragile and may interact badly with the Debug Layer."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
