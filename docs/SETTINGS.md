@@ -59,6 +59,7 @@ choices or the accepted range.
 | `VICTORY_PAGES_SEEN` | unset | 0, 1 | Also moves pages that were shown but never read hot to the GPU. Off by default because they filled VRAM at 8 MB/s (empirical) |
 | `KEEP_FREE` | `8192` | 2048, 4096, 8192, 12288 | MiB of RAM left to the system. 2048 by default on hosts with 18 GiB or less |
 | `VICTORY_POOL_ACCESS` | `0` | 0, 1 | Diagnostics build. Count physical pages per pool generation with observed CPU access, GPU heat hints, both, or neither. Hints cover only instrumented paths |
+| `VICTORY_POOL_ACCESS_RANK` | unset | 0, shadow, 1 | Deprioritize eligible hot pages recently accessed by the CPU when promotion slots are scarce. `shadow` logs changes to the proposed promotion set at debug level and uses the original order |
 
 `VICTORY_CARD_PULL`:
 

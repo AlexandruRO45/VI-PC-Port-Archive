@@ -179,6 +179,37 @@ mod access {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AccessRanking {
+    Off,
+    Shadow,
+    On,
+}
+
+fn access_ranking() -> AccessRanking {
+    static MODE: OnceLock<AccessRanking> = OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("VICTORY_POOL_ACCESS_RANK").as_deref() {
+        Ok("1") => AccessRanking::On,
+        Ok("shadow") => AccessRanking::Shadow,
+        _ => AccessRanking::Off,
+    })
+}
+
+/// Negative evidence only. Repeated observations extend the penalty, and
+/// a page without recent evidence keeps its original GPU heat weight.
+fn promotion_weight(hits: u8, now: u64, last_cpu: u64) -> u8 {
+    if last_cpu == 0 {
+        return hits;
+    }
+    let penalty = match now.saturating_sub(last_cpu) {
+        0..=999 => 4,
+        1000..=2499 => 2,
+        2500..=4999 => 1,
+        _ => 0,
+    };
+    hits.saturating_sub(penalty)
+}
+
 struct Paged {
     window: usize,
     bytes: u64,
@@ -186,6 +217,7 @@ struct Paged {
     combined: AtomicBool,
     #[cfg(feature = "diagnostics")]
     observation: Option<access::Pool>,
+    last_cpu: Option<Box<[AtomicU64]>>,
     age: Box<[AtomicU8]>,
     hits: Box<[AtomicU8]>,
     flags: Box<[AtomicU8]>,
@@ -195,6 +227,23 @@ struct Paged {
 }
 
 impl Paged {
+    /// Record on the current physical pool object, shared by all aliases.
+    /// The reverse view check rejects an old forward entry after id reuse.
+    fn note_cpu_access(&self, id: usize, index: usize, at: usize, now: u64) {
+        if let Some(last) = &self.last_cpu
+            && self.views_of(index).any(|view| view == at)
+            && forward(at >> 16) == Some((id, index))
+        {
+            last[index].fetch_max(now, Ordering::Relaxed);
+        }
+    }
+
+    fn promotion_weight(&self, index: usize, hits: u8, now: u64) -> u8 {
+        self.last_cpu.as_ref().map_or(hits, |last| {
+            promotion_weight(hits, now, last[index].load(Ordering::Relaxed))
+        })
+    }
+
     fn pages(&self) -> usize {
         self.flags.len()
     }
@@ -260,6 +309,8 @@ pub(super) fn opened(id: usize, window: usize, bytes: u64, card: bool, combined:
         combined: AtomicBool::new(combined),
         #[cfg(feature = "diagnostics")]
         observation: access::Pool::new(pages),
+        last_cpu: (access_ranking() != AccessRanking::Off)
+            .then(|| (0..pages).map(|_| AtomicU64::new(0)).collect()),
         age: (0..pages).map(|_| AtomicU8::new(u8::MAX)).collect(),
         hits: bytes_of(pages),
         flags: (0..pages)
@@ -461,6 +512,9 @@ pub(super) fn touched(at: usize) {
     if let Some(observation) = &paged.observation {
         observation.note(index, access::CPU);
     }
+    if paged.last_cpu.is_some() {
+        paged.note_cpu_access(id, index, at & !(K64 - 1), crate::host::now_ms().saturating_add(1));
+    }
     if paged.combined.load(Ordering::Relaxed) {
         return;
     }
@@ -489,7 +543,12 @@ pub(crate) fn read_through(at: usize, len: usize) {
     if len < READ || !ACTIVE.load(Ordering::Relaxed) || at >= SPACE.1 {
         return;
     }
-    visit_read_pages(at, len, |paged, index| {
+    let now = (access_ranking() != AccessRanking::Off)
+        .then(|| crate::host::now_ms().saturating_add(1));
+    visit_read_pages(at, len, |paged, id, index, view| {
+        if let Some(now) = now {
+            paged.note_cpu_access(id, index, view, now);
+        }
         #[cfg(feature = "diagnostics")]
         if let Some(observation) = &paged.observation {
             observation.note(index, access::CPU);
@@ -500,19 +559,28 @@ pub(crate) fn read_through(at: usize, len: usize) {
     });
 }
 
-#[cfg(feature = "diagnostics")]
 pub(crate) fn observe_pull(at: usize, len: usize) {
-    if !access::enabled() || !ACTIVE.load(Ordering::Relaxed) || len == 0 || at >= SPACE.1 {
+    #[cfg(feature = "diagnostics")]
+    let diagnostics = access::enabled();
+    #[cfg(not(feature = "diagnostics"))]
+    let diagnostics = false;
+    let ranking = access_ranking() != AccessRanking::Off;
+    if !(diagnostics || ranking) || !ACTIVE.load(Ordering::Relaxed) || len == 0 || at >= SPACE.1 {
         return;
     }
-    visit_read_pages(at, len, |paged, index| {
+    let now = ranking.then(|| crate::host::now_ms().saturating_add(1));
+    visit_read_pages(at, len, |paged, id, index, view| {
+        if let Some(now) = now {
+            paged.note_cpu_access(id, index, view, now);
+        }
+        #[cfg(feature = "diagnostics")]
         if let Some(observation) = &paged.observation {
             observation.note(index, access::CPU);
         }
     });
 }
 
-fn visit_read_pages(at: usize, len: usize, mut visit: impl FnMut(&Paged, usize)) {
+fn visit_read_pages(at: usize, len: usize, mut visit: impl FnMut(&Paged, usize, usize, usize)) {
     let end = at.saturating_add(len).min(SPACE.1);
     let mut held: Option<(usize, Arc<Paged>)> = None;
     for page in at >> 16..end.div_ceil(K64) {
@@ -525,7 +593,7 @@ fn visit_read_pages(at: usize, len: usize, mut visit: impl FnMut(&Paged, usize))
         let Some((_, paged)) = held.as_ref().filter(|(_, p)| index < p.pages()) else {
             continue;
         };
-        visit(paged, index);
+        visit(paged, id, index, page << 16);
     }
 }
 
@@ -553,6 +621,7 @@ fn strike(paged: &Paged, index: usize) {
     count(STRUCK, 1);
 }
 
+#[derive(Clone)]
 struct Move {
     id: usize,
     index: usize,
@@ -816,6 +885,38 @@ fn tick(ticks: u64, budget: &mut usize) {
             ) as usize;
         }
         COUNTS[HELD_BACK].store(up.len().saturating_sub(most) as u64, Ordering::Relaxed);
+        let mode = access_ranking();
+        let rank = |moves: &mut [Move], now| {
+            for m in moves {
+                if let Some(paged) = by_id(m.id) {
+                    m.weight = paged.promotion_weight(m.index, m.weight, now);
+                }
+            }
+        };
+        let limit = most.min(remaining);
+        if up.len() > limit && limit != 0 && mode != AccessRanking::Off {
+            let now = crate::host::now_ms().saturating_add(1);
+            if mode == AccessRanking::On {
+                rank(&mut up, now);
+            } else {
+                let started = Instant::now();
+                let mut ranked = up.clone();
+                rank(&mut ranked, now);
+                let pages = |runs: Vec<(usize, usize, usize)>| {
+                    runs.into_iter().flat_map(|(id, first, n)| {
+                        (first..first + n).map(move |index| (id, index))
+                    }).collect::<std::collections::BTreeSet<_>>()
+                };
+                let original = pages(runs(up.clone(), limit));
+                let ranked = pages(runs(ranked, limit));
+                tracing::debug!(
+                    would_promote = ranked.difference(&original).count(),
+                    would_defer = original.difference(&ranked).count(),
+                    plan_us = started.elapsed().as_micros() as u64,
+                    "physical page promotion ranking shadow"
+                );
+            }
+        }
         let warm = planned(up, most, true, UP, &mut remaining) as usize;
         let left = most.saturating_sub(warm);
         if !seen.is_empty() && left != 0 && remaining != 0 {
@@ -922,6 +1023,19 @@ fn returned(paged: &Paged, index: usize, now_ms: u64, touched: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpu_evidence_lowers_priority_then_expires() {
+        for hits in 0..=u8::MAX {
+            assert_eq!(promotion_weight(hits, 50, 0), hits);
+            assert_eq!(promotion_weight(hits, 1500, 1000), hits.saturating_sub(4));
+            assert_eq!(promotion_weight(hits, 2000, 1000), hits.saturating_sub(2));
+            assert_eq!(promotion_weight(hits, 3500, 1000), hits.saturating_sub(1));
+            assert_eq!(promotion_weight(hits, 6000, 1000), hits);
+        }
+        assert_eq!(promotion_weight(7, 6000, 5900), 3);
+        assert!(promotion_weight(7, 1100, 1000) < promotion_weight(6, 1100, 0));
+    }
 
     #[test]
     fn limits_expensive_passes_and_recovers_gradually() {
