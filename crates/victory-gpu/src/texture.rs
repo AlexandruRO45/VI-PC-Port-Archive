@@ -1438,7 +1438,8 @@ fn fill_plane(
             return;
         }
     }
-    let _pin = crate::watch::title_memory_reading();
+    // After ProjectLeonida/mandy 8f54f8371 (NotRexed): only a change of mapping that touches the plane is waited for.
+    let _pin = crate::watch::title_memory_reading_range(at, len);
     if straight && crate::host::read_into(at as *const _, out) {
         return;
     }
@@ -1905,10 +1906,10 @@ impl Staging {
                 }
                 return bytes;
             };
-            mapped
+            crate::watch::RangeReading::Whole(mapped)
         } else if exact && exact_unlocked() {
             match crate::watch::title_memory_reading_now() {
-                Some(mapped) => mapped,
+                Some(mapped) => crate::watch::RangeReading::Whole(mapped),
                 None => match self.refresh_exact_unlocked(last, size) {
                     Some(read) => {
                         if read {
@@ -1916,11 +1917,13 @@ impl Staging {
                         }
                         return size;
                     }
-                    None => waited(2, crate::watch::title_memory_reading),
+                    None => crate::watch::RangeReading::Whole(waited(2, crate::watch::title_memory_reading)),
                 },
             }
         } else {
-            waited(2, crate::watch::title_memory_reading)
+            // After ProjectLeonida/mandy 8f54f8371 (NotRexed), `LEONIDA_REMAP_SPANS`: only a change of mapping that
+            // touches this texture's memory is waited for (`VICTORY_REMAP_SPANS=0`: every change, as before).
+            waited(2, || crate::watch::title_memory_reading_range(self.memory as usize, size))
         };
         if !committed(self.memory, size) {
             // Partly mapped: a streamed texture with only some mips' pages

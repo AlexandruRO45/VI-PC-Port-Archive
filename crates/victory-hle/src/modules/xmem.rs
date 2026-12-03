@@ -1818,6 +1818,53 @@ fn arrange(base: usize, pages: &[usize]) {
     }
 }
 
+/// What changing the mapping of the pages in `ranges` (address, bytes) may take away for its
+/// moment (first byte, past the last): each page, and the whole of the view it lies in
+/// ([`unmap`] unmaps a view to take a page out of it and maps the rest again). After
+/// ProjectLeonida/mandy 8f54f8371 (NotRexed), `LEONIDA_REMAP_SPANS`.
+fn views_of(physical: &Physical, ranges: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    for &(start, len) in ranges {
+        let end = start.saturating_add(len);
+        spans.push((start, end));
+        let mut at = start;
+        while at < end {
+            let view = physical.views.range(..=at).next_back().filter(|(base, (size, _))| at < **base + *size);
+            at = match view {
+                Some((base, (size, _))) => {
+                    spans.push((*base, *base + *size));
+                    *base + *size
+                }
+                None => at + PAGE,
+            };
+        }
+    }
+    spans
+}
+
+/// The change of mapping ([`victory_gpu::title_memory_remapping_of`], saying which views it takes
+/// away) and [`PHYSICAL`], taken in that order, for changing the mapping of the pages in `ranges`
+/// (address, bytes): reads in place of other title memory go on beside it. The views are looked
+/// at before the change is taken (a reader that holds it may need [`PHYSICAL`]), so they are
+/// looked at again once both are held; if they grew meanwhile it starts over with both, and
+/// after a few tries takes the change for all of title memory.
+fn changing_pages(ranges: &[(usize, usize)]) -> (victory_gpu::Remapping, Held) {
+    let mut of = views_of(&physical(), ranges);
+    for _ in 0..3 {
+        let changing = victory_gpu::title_memory_remapping_of(&of);
+        let held = physical();
+        let now = views_of(&held, ranges);
+        if now.iter().all(|&(a, b)| of.iter().any(|&(x, y)| x <= a && b <= y)) {
+            return (changing, held);
+        }
+        drop(held);
+        drop(changing);
+        of.extend(now);
+    }
+    let changing = victory_gpu::title_memory_remapping();
+    (changing, physical())
+}
+
 /// Maps `n` pages at `address`, in place of what is mapped there; null
 /// `pages` unmaps. Returns `address`, or null if a page or the host fails.
 pub extern "system" fn XMemMapPhysicalPages(
@@ -1851,8 +1898,7 @@ fn map_pages(address: *mut c_void, n: usize, pages: *const usize, lazy: bool) ->
     // into that gap (`victory_gpu::title_memory_remapping`). Taken before
     // the views, as everywhere: a reader that holds it may fault into a
     // lazy view and need the views to make it real ([`materialize`]).
-    let _changing = victory_gpu::title_memory_remapping();
-    let mut physical = physical();
+    let (_changing, mut physical) = changing_pages(&[(base, n * PAGE)]);
     if let Some(costed) = &mut costed {
         costed.waited = costed.started.elapsed().as_nanos() as u64;
     }
@@ -1959,8 +2005,7 @@ fn alias_as(to: u64, from: u64, len: u64, runs_in_one: bool, lazy: bool) -> bool
     let _busy = Busy::begin();
     // As in `XMemMapPhysicalPages`: no read in place meets the gap (taken
     // before the views, as there).
-    let _changing = victory_gpu::title_memory_remapping();
-    let mut physical = physical();
+    let (_changing, mut physical) = changing_pages(&[(to, len)]);
     alias_held(&mut physical, to, from, len, runs_in_one, lazy)
 }
 
@@ -2184,8 +2229,21 @@ fn map_aliases_by_page(pages: &[(usize, Option<usize>)]) -> bool {
     let mut at = 0;
     while at < pages.len() {
         let _busy = Busy::begin();
-        let _changing = victory_gpu::title_memory_remapping();
-        let mut physical = physical();
+        // The pages of the group, which is known before the locks are taken (the same cut as below):
+        // reads in place of other memory go on beside the change (`views_of`).
+        let group = {
+            let mut touched = std::collections::HashSet::new();
+            let mut group = Vec::new();
+            for &(to, from) in &pages[at..] {
+                if group.len() == GROUP || touched.contains(&to) || from.is_some_and(|from| touched.contains(&from)) {
+                    break;
+                }
+                touched.insert(to);
+                group.push((to, PAGE));
+            }
+            group
+        };
+        let (_changing, mut physical) = changing_pages(&group);
         let mut ops: Vec<Op> = Vec::new();
         let mut touched = std::collections::HashSet::new();
         for &(to, from) in &pages[at..] {
