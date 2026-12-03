@@ -389,7 +389,12 @@ try {
     Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction Stop |
         ForEach-Object {
             $q = (Get-ItemProperty $_.PSPath -Name 'HardwareInformation.qwMemorySize' -ErrorAction SilentlyContinue).'HardwareInformation.qwMemorySize'
-            if ($q -and [uint64]$q -gt $vram) { $vram = [uint64]$q }
+            # Some drivers write it as eight little-endian bytes (REG_BINARY), not a number: decoded as the launcher's
+            # card_facts reads it. One adapter's odd value skips that adapter, not the walk.
+            try {
+                if ($q -is [byte[]]) { $q = if ($q.Length -ge 8) { [BitConverter]::ToUInt64($q, 0) } else { $null } }
+                if ($q -and [uint64]$q -gt $vram) { $vram = [uint64]$q }
+            } catch { }
         }
 } catch { }
 # Under 6 GB of it (a 4 GB card) the limits above, measured on large cards, are more than the card has: 1536 MiB of
