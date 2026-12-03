@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T06:21:44Z",
+  "generated_at": "2026-12-03T06:36:20Z",
   "counts": {
     "total_open_scanned": 894,
     "gate_passing_candidates": 431,
@@ -1487,6 +1487,42 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3638,
+      "title": "D3D12.X: XCL_INDIRECT_CPU=1 logs the CPU's counts next to bad indirect counts",
+      "url": "https://github.com/xcl-dev/xcl/pull/3638",
+      "author": "vasanex",
+      "base": "main",
+      "head_sha": "e2fcbb7efe310f5ada4606fc00af35188e141611",
+      "updated_at": "2026-12-03T06:34:49Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_INDIRECT_CPU=1, trigger an out-of-range ExecuteIndirect count and confirm each log line gains the CPU-side values and 'sent' state. Unset, confirm log lines are unchanged and no extra reads occur.",
+      "red_flags": [
+        "report() switched from try_lock to a blocking RECORDS.lock(), which may stall the GPU wait watchdog's report_now path.",
+        "cpu_counts_in does an unsafe read_own of title-supplied CPU addresses; the bounds and page-contiguity checks need review.",
+        "Diff is truncated mid-sentence, so the full report/write_unlogged and watchdog locking behavior could not be fully verified."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3637,
       "title": "D3D12.X: log PresentX waits that time out; XCL_PRESENT_WAIT_MS",
       "url": "https://github.com/xcl-dev/xcl/pull/3637",
@@ -2964,40 +3000,6 @@
         "pixel_history.rs is a new 942-line file, but the diff shows only its header comment, so the implementation cannot be reviewed from this text",
         "Before/after readback copies run around every draw in the hot path when enabled, with a 64 MiB readback budget; overhead and memory impact a",
         "graphics_bound and the indirect path now early-return on XCL_SKIP_PS, which changes draw counts and binding state for skipped draws"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3638,
-      "title": "D3D12.X: XCL_INDIRECT_CPU=1 logs the CPU's counts next to bad indirect counts",
-      "url": "https://github.com/xcl-dev/xcl/pull/3638",
-      "author": "vasanex",
-      "base": "main",
-      "head_sha": "e2fcbb7efe310f5ada4606fc00af35188e141611",
-      "updated_at": "2026-12-03T06:19:39Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:hle",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_INDIRECT_CPU=1, trigger an out-of-range ExecuteIndirect count and confirm each log line gains the CPU-side values and 'sent' state. Unset, confirm log lines are unchanged and no extra reads occur.",
-      "red_flags": [
-        "report() switched from try_lock to a blocking RECORDS.lock(), which may stall the GPU wait watchdog's report_now path.",
-        "cpu_counts_in does an unsafe read_own of title-supplied CPU addresses; the bounds and page-contiguity checks need review.",
-        "Diff is truncated mid-sentence, so the full report/write_unlogged and watchdog locking behavior could not be fully verified."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
