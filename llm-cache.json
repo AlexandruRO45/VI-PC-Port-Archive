@@ -1265,20 +1265,6 @@
       "test_tier": 0,
       "testing_hint": "Docs-only change. Spot-check that the cited numbers match their source comments in #156, #187 and #214, and that the ratios (switch \u00f7 one window, DXIL size ratios) recompute from the tables."
     },
-    "3472:be8bce2d03a0d5ec485ed28ac236601f0d25f7fa": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Production path is unchanged: forget() on a busy fake id still marks retire_when_free, so sweep_release_owners can still release a fake id i",
-        "drop_synthetic_for_test removes backings and user entries without the release path, which could hide leaks in bind.rs tests.",
-        "PR description is truncated mid-sentence in the alloc_pool.rs section, so the full intended change is unverifiable from the excerpt."
-      ],
-      "test_tier": 0,
-      "testing_hint": "Run the full lib test binary on one worker thread, confirming the list_x reset tests and the recording-memory test pass without a 0xc0000409 abort. Check that the new tracks_for_test assertion holds."
-    },
     "3473:4afd8a55bd63e82cee8ac1d33a1941d78d50e456": {
       "gpu_targets": [
         "nvidia",

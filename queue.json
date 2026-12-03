@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T11:06:52Z",
+  "generated_at": "2026-12-03T11:08:33Z",
   "counts": {
-    "total_open_scanned": 901,
-    "gate_passing_candidates": 431,
-    "needing_tests": 161,
+    "total_open_scanned": 902,
+    "gate_passing_candidates": 430,
+    "needing_tests": 160,
     "ready_to_merge": 14,
-    "llm_cached": 161,
+    "llm_cached": 160,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -3855,41 +3855,6 @@
         "The AMD driver fix is claimed but not verified on AMD hardware in this PR; the GPU test is only confirmed on the author's iGPU and the repor",
         "a_literal_index_is_read_from_one_word counts disassembly text lines containing a string pattern, which is brittle to DXIL printer changes.",
         "Power-of-two index width can grow the literal index table up to 2x; no size or performance impact is measured."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3472,
-      "title": "Tests: recording-memory tests leave no fake allocator backing behind",
-      "url": "https://github.com/xcl-dev/xcl/pull/3472",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "be8bce2d03a0d5ec485ed28ac236601f0d25f7fa",
-      "updated_at": "2026-12-03T11:05:13Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 0,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 2,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "AAsobu",
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the full lib test binary on one worker thread, confirming the list_x reset tests and the recording-memory test pass without a 0xc0000409 abort. Check that the new tracks_for_test assertion holds.",
-      "red_flags": [
-        "Production path is unchanged: forget() on a busy fake id still marks retire_when_free, so sweep_release_owners can still release a fake id i",
-        "drop_synthetic_for_test removes backings and user entries without the release path, which could hide leaks in bind.rs tests.",
-        "PR description is truncated mid-sentence in the alloc_pool.rs section, so the full intended change is unverifiable from the excerpt."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
