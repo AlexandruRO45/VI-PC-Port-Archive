@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T13:51:17Z",
+  "generated_at": "2026-12-03T14:01:42Z",
   "counts": {
     "total_open_scanned": 901,
     "gate_passing_candidates": 438,
-    "needing_tests": 164,
+    "needing_tests": 165,
     "ready_to_merge": 15,
-    "llm_cached": 164,
-    "llm_calls_this_run": 0
+    "llm_cached": 165,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -4851,6 +4851,36 @@
         "Described as minor reconciliation, but the hunk is a large rewrite (-118/+86 lines) that restructures sections and drops detail",
         "Visible diff truncates mid-list; control-flow, lowering, resources, and optimization steps cannot be fully reviewed here",
         "Claims Phases 1-3 are implemented while listing future divergent branching; the status claims need checking against code"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2124,
+      "title": "Tests: report failures when replaying a single DXIL fuzz seed",
+      "url": "https://github.com/xcl-dev/xcl/pull/2124",
+      "author": "mokkamokacaffe",
+      "base": "main",
+      "head_sha": "dfff5714d051ab638ebd272f7ba69ebb32f89c2d",
+      "updated_at": "2026-12-03T13:50:29Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 0,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "On wave32-capable hardware, replay seed 722 with debug_seed and confirm it fails with the same mismatch or error the batch reports. Validation-only seeds and non-wave32 hardware should print a skip message.",
+      "red_flags": [
+        "debug_seed now panics on validator errors and GPU mismatches instead of printing them, which changes its diagnostic behavior",
+        "Ok(false) and Err paths from wave32_supported both skip, so a broken probe could silently skip the GPU comparison"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
