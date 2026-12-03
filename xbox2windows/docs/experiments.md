@@ -2,6 +2,10 @@
 
 New notes go in `docs/experiments/<topic>.md` (see [the folder guide](experiments/README.md)); this file keeps the older notes.
 
+## EXEC mask copies and selects in acyclic pixel shaders
+
+[Mask provenance, base refusals and readbacks](experiments/native-pixel-acyclic-exec-masks.md)
+
 ## SCC-selected EXEC in native pixel loops
 
 [Wave64 mask proof, refusal controls and readback fixtures](experiments/native-pixel-loop-exec-cselect.md)
@@ -10598,6 +10602,9 @@ intersects its predicate with the reaching EXEC mask. The join restores the
 parent mask and preserves the VGPR values of lanes that skipped the inner
 write. The `native_direct_mesh` fixtures check the masked DXIL values and reject
 escaping branches, overlapping saved registers and unproven masks.
+
+See [paired inverse EXEC arms inside a mesh lane skip](experiments/native-mesh-lane-skip-inverse.md)
+for the paired EXECZ form using the enclosing skip's saved mask.
 
 The same lane merge handles straight-line `s_and_saveexec_b64` arms without an
 initial EXECZ, from full EXEC or inside a lane skip. The matcher requires a

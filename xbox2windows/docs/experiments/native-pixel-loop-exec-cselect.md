@@ -1,6 +1,6 @@
 # SCC-selected EXEC in native pixel loops
 
-[Pixel census row L2](https://github.com/R0Y00/Xbox2Windows/issues/3814#issuecomment-7374732733)
+[Pixel census row L2](https://github.com/R0Y00/Xbox2Windows/issues/3814#issuecomment-7368270349)
 identified `s_cselect_b64 s[lo:hi], exec, 0` as the first refusal in 322
 pixel stages after the loop counter work in #3904. It identified the
 select's operands and location. The consumer sequences below are

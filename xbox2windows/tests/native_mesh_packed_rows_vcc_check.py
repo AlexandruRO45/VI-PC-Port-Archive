@@ -8,6 +8,7 @@ import tempfile
 
 from native_direct_container_check import pack, signature_rows, words
 from native_direct_mesh_check import _sop1, _sop2, _sopc, triangle
+from native_mesh_output_mask_check import saveexec_skip
 
 
 SSA = r"%[\w.]+"
@@ -37,7 +38,7 @@ def definitions(text):
     return {name: expr.split("  ;", 1)[0] for name, expr in re.findall(rf"^\s*({SSA}) = (.+)$", text, re.M)}
 
 
-def check_reads(text, packed, rows):
+def check_reads(text, packed, rows, first_element=1, total_reads=None):
     """Check source DWORD and half, signature element, and relative column."""
     defs = definitions(text)
     stores = re.findall(
@@ -45,7 +46,7 @@ def check_reads(text, packed, rows):
         rf"float ({SSA}), i32 {SSA}\)", text)
     expected = []
     dword = 0
-    for element, (name, row, mask) in enumerate(rows, 1):
+    for element, (name, row, mask) in enumerate(rows, first_element):
         components = "".join(c for i, c in enumerate("xyzw") if mask & (1 << i))
         assert re.search(rf"^;\s*{name}\s+0\s+{components}\s+{row}\s+NONE\s+float\b", text, re.M), text
         for col in range(len(components)):
@@ -55,13 +56,13 @@ def check_reads(text, packed, rows):
         dword += (len(components) + 1) // 2
     actual = []
     for element, col, value in stores:
-        if element == "0":
+        if not first_element <= int(element) < first_element + len(rows):
             continue
         unpack = re.fullmatch(rf"call float @dx\.op\.legacyF16ToF32\(i32 131, i32 ({SSA})\)", defs[value])
         assert unpack, text
         actual.append((int(element), int(col), defs[unpack[1]]))
     assert actual == expected, (expected, actual, text)
-    assert text.count("call float @dx.op.legacyF16ToF32(") == len(expected), text
+    assert text.count("call float @dx.op.legacyF16ToF32(") == (total_reads or len(expected)), text
 
 
 def check_packed(run):
@@ -103,6 +104,48 @@ def check_packed(run):
     fixture("ambiguous-tail", [texcoord, color, normal], 15, PACKED_REFUSAL,
             attributes=((1, 0, 3), (2, 1, 3)))
     fixture("repeated-target", [texcoord], 1, PACKED_REFUSAL, extra=(0xf8000201, 0x0d0c0b0a))
+
+
+def check_order(run):
+    program = triangle()
+    # Compute the flat thread index before initializing position and attributes.
+    flat = [0x9396ff03, 0x40018, *program[3:5], 0xd7660000, 0x200c1,
+            0xd7460000, 22 | (134 << 9) | (256 << 18)]
+    packed = (0x40003c00, 0x44004200)
+    moves = [word for v, value in enumerate(packed, 10) for word in (0x7e0002ff | (v << 17), value)]
+    prefix = [*program[:3], *flat, *program[5:11], *moves]
+    pos = program[11:13]
+    param0 = [0xf8000203, 0x0b0a]  # exp param0 v10, v11
+    param1 = [0xf8000211, 10]      # exp param1 v10
+    texcoord = (b"TEXCOORD", 0, 6, 1, 3)
+    color = (b"COLOR", 0, 6, 2, 1)
+    normal = (b"NORMAL", 0, 6, 3, 3)
+    expected = [("TEXCOORD", 1, 3), ("COLOR", 2, 1)]
+    attributes = ((1, 0, 3), (3, 1, 3))
+
+    def fixture(name, body, error=None, *, rows=(normal, color, texcoord), records=attributes):
+        code = words(*prefix, *body, *program[13:])
+        return run(name, "gfx1013-container-ms", mesh_container(code, rows, records), error)
+
+    text = fixture("lower-param-last", [*pos, *param1, *param0])
+    check_reads(text, (packed[0], *packed), [("NORMAL", 3, 3), *expected])
+    text = fixture("packed-param-before-position", [*param0, *pos, *param1])
+    check_reads(text, packed, expected, first_element=0, total_reads=5)
+    check_reads(text, packed, [("NORMAL", 3, 3)], first_element=3, total_reads=5)
+
+    def skipped(count):
+        return [_sop1(3, 20, 128 + count), *saveexec_skip(param0)]
+
+    text = fixture("allocated-vertex-saveexec", [*pos, *param1, *skipped(3)])
+    check_reads(text, (packed[0], *packed), [("NORMAL", 3, 3), *expected])
+    assert "%mesh_work" in text and "icmp ult i32" in text, text
+    fixture("narrower-saveexec", [*pos, *param1, *skipped(2)],
+            "mesh scalar branch crosses allocation, EXEC or export")
+    fixture("ambiguous-tail-after-both-anchors", [*pos, *param1, *param0], PACKED_REFUSAL,
+            rows=((*color[:3], 4, color[4]), normal, texcoord))
+    fixture("missing-tail-dword", [*pos, *param1, (param0[0] & ~2), param0[1]],
+            "packed mesh export omits a signature channel")
+    fixture("repeated-lower-param", [*pos, *param1, *param0, *param0], PACKED_REFUSAL)
 
 
 def check_vcc(run, raw):
@@ -197,7 +240,7 @@ def check_vcc(run, raw):
 
 
 def main():
-    compiler, sdk = map(Path, sys.argv[1:])
+    compiler, sdk = map(Path, sys.argv[1:3])
     out = Path(__file__).resolve().parents[1] / "out"
     out.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
@@ -220,8 +263,11 @@ def main():
             assert result.returncode == 0, (name, result.stderr)
             return subprocess.check_output([dxc, "-dumpbin", output], text=True)
 
-        check_packed(run)
-        check_vcc(run, raw)
+        if sys.argv[3:] == ["--order"]:
+            check_order(run)
+        else:
+            check_packed(run)
+            check_vcc(run, raw)
 
 
 if __name__ == "__main__":

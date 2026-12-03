@@ -1474,7 +1474,9 @@ mod ps_ballot_tests {
         validate::validate(&dxil_div).expect("validate divergent spin");
         let dis_div = validate::disassemble(&dxil_div).unwrap();
         assert!(dis_div.contains("atomicrmw or i32 addrspace(3)*"), "expected spin_exchange_exit bit 30 or:\n{dis_div}");
-        let wait_body = dis_div.split_once("define internal i32 @xcl.spin.wait(").unwrap().1.split_once("\n}").unwrap().0;
+        // (the rendezvous is written into the entry, #3707: its constants are there)
+        assert!(!dis_div.contains("@xcl.spin.wait") && !dis_div.contains("define internal"), "helper left as a function:\n{dis_div}");
+        let wait_body = dis_div.as_str();
         assert!(wait_body.contains("1073741823"), "expected COUNT_MASK (0x3FFF_FFFF) in @xcl.spin.wait:\n{wait_body}");
         assert!(wait_body.contains("1073741824"), "expected EXITED (0x4000_0000) in @xcl.spin.wait:\n{wait_body}");
         assert!(wait_body.contains("1048576"), "expected live-partner poll cap 1 << 20 in @xcl.spin.wait:\n{wait_body}");
