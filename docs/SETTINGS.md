@@ -30,7 +30,7 @@ choices or the accepted range.
 | `VICTORY_UI_PLANE` | unset | 3840x2160 | Separate 4K HUD plane, including with host FSR |
 | `VICTORY_PRESENT_TIMING` | unset | 0, 1 | Logs Present time, successful render presents, generated frames and display timestamps where available |
 | `VICTORY_LATE_FENCE` | unset | 0, 1 | Submits behind in-flight cross-queue fences instead of draining on the CPU. Helps some 1% lows (empirical) |
-| `VICTORY_TEXTURE_STREAM_FRAME` | unset | 0, 1 | Opt in to a shared 2–8 ms per-frame limit for background texture queue work. The cap adjusts to render intervals, backlog and VRAM room. Bake and priority requests use their existing limits |
+| `VICTORY_TEXTURE_STREAM_FRAME` | unset | 0, 1 | Opt in to a shared 1–4 ms per-frame limit covering incremental background texture queue scans and preparation. Bake and material requests use their existing limits |
 
 ### Input and audio
 
