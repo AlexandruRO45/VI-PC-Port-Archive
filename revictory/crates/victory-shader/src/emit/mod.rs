@@ -128,6 +128,7 @@ mod typed_half_tests;
 mod valu_tests;
 #[cfg(all(test, windows))]
 mod waterfall_tests;
+mod water_tile_append;
 #[cfg(all(test, windows))]
 mod wave64_tests;
 mod wave;
@@ -138,7 +139,11 @@ use crate::{ShaderError, io, ir, resource, structure};
 
 pub use bitcode::census;
 pub use sampler::StaticSampler;
-pub use lower::{host_settings, legacy_mul_key, set_host_max_wave, set_host_rdna, set_thread_max_wave};
+pub use lower::{
+    host_native_fp16, host_nvidia, host_settings, legacy_mul_key, mesh_split_on, nvidia_mode,
+    parse_nvidia_mode, quad_guard_key, quad_guard_on, set_host_max_wave, set_host_native_fp16,
+    set_host_nvidia, set_host_rdna, set_thread_max_wave,
+};
 pub use rect::rect_list_gs;
 pub use shader::{
     MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SLOT_STRIDES,
@@ -281,7 +286,9 @@ fn zero_mip_loads() -> bool {
 ///   32 a first-lane read of two host waves without the round that asks
 ///   which half has a lane (where every lane has one).
 ///   64 the dwords of one console load read by one call for every four
-///   (not on unless asked: `127` is every pass with it).
+///   (not on unless asked: `127` is every pass with it),
+///   128 reuse identical raw SRV loads across dominated blocks within an
+///   unbroken memory region (`191` adds it to the defaults).
 ///
 /// Part of the translation: the shader cache keys on it (`victory-gpu`'s
 /// does).
@@ -341,6 +348,41 @@ fn parse_set(value: Option<&str>, unset: u32, all: u32) -> u32 {
     parsed.map_or(unset, |n| n & all)
 }
 
+/// Per-instruction LLVM 3.7 fast-math flags for general floating-point ALU
+/// (`VICTORY_FAST_MATH`: `0` / unset = off; `1` or `2` = `nsz | arcp` (`0x18`,
+/// turns `v_rcp_f32` into 1-inst hardware reciprocal while strictly preserving
+/// NaN/Inf — note LLVM 3.7 bit `0x01` `UnsafeAlgebra` implies full `fast`
+/// including `nnan|ninf`, which broke volumetric raymarch loop exits in
+/// `CS_Gather_Classified_0`, so it is restricted to opt-in `3`/`fast`);
+/// `3` / `fast` = full `fast` (`0x1F`)).
+/// Strict ops (`intersect`, `v_div_*`, `f16_nearest`, `legacy_mul` before
+/// elision) always keep `flags = 0`.
+pub fn fast_math() -> u8 {
+    static FLAGS: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *FLAGS.get_or_init(|| match std::env::var("VICTORY_FAST_MATH").ok().as_deref().map(str::trim) {
+        Some("1") | Some("2") => 0x18,
+        Some("3") | Some("fast") => 0x1F,
+        _ => 0,
+    })
+}
+
+/// Whether to emit SM 6.2 native 16-bit `half` DXIL operations for FP16 scalar
+/// and packed (`v_pk_*_f16`) instructions (`VICTORY_NATIVE_FP16=1`), enabling
+/// 2x FP16 throughput (`v_pk_fma_f16`) and halving FP16 VGPR pressure on GPUs
+/// that report `Native16BitShaderOpsSupported`.
+pub fn native_fp16() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_NATIVE_FP16").is_some_and(|v| v == "1"))
+        && lower::host_native_fp16()
+}
+
+/// Whether to allow Wave32 relaxation on wave64 compute shaders that never
+/// cross 32-lane halves and use no cross-wave LDS (`VICTORY_WAVE32_RELAX=1`).
+pub fn wave32_relax() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_WAVE32_RELAX").is_some_and(|v| v == "1"))
+}
+
 /// Everything a translation depends on besides the container: the
 /// translator's own source (hashed at build time), the value of every
 /// `VICTORY_*` switch it reads, the host facts the device hands it (widest
@@ -367,6 +409,11 @@ pub fn translation_fingerprint() -> Vec<u8> {
     out.extend_from_slice(&loop_limit().to_le_bytes());
     out.push(group_sync());
     out.extend_from_slice(&shader_opt().to_le_bytes());
+    out.push(fast_math());
+    out.push(u8::from(wave32_relax()));
+    out.push(u8::from(native_fp16()));
+    out.push(u8::from(lower::mesh_split_on()));
+    out.push(u8::from(lower::nvidia_mode()));
     out
 }
 
@@ -483,7 +530,7 @@ fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
         .part(FourCC::DXIL)
         .or(c.part(FourCC::ACCC))
         .ok_or(ShaderError::Malformed("no DXIL part"))?;
-    let native = crate::native_programs(dxil.data)?
+    let mut native = crate::native_programs(dxil.data)?
         .into_iter()
         .find(|p| {
             matches!(
@@ -495,6 +542,9 @@ fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
             offset: 0,
             what: "a container without a vertex, pixel, compute, mesh or geometry program",
         })?;
+    if lower::host_max_wave() == 32 && lower::nvidia_mode() && c.digest == water_tile_append::CONTAINER_ID {
+        water_tile_append::rewrite(&mut native)?;
+    }
     let p = crate::spill::build(&native)?;
     // Structurisation first: tracing per-lane descriptors needs it (its
     // failure is reported after the earlier stages').
@@ -604,12 +654,33 @@ pub fn emit(
                 }
             }
         }
-        // Off unless asked for (`VICTORY_WAVE_WIDE=1`), for a console wave run as two host
-        // waves: this form puts group barriers inside branches and loops, and runs 121-124
-        // lost the card in a submission of two programs that had just moved to it
-        // (`ptfx_CS_lightAtlas_Sprite` and `_Trail`). The 32-lane programs' form below, which
-        // has no barrier, stays on.
-        let wide_on = std::env::var_os("VICTORY_WAVE_WIDE").is_some_and(|v| v == "1");
+        // Off unless asked for (`VICTORY_WAVE_WIDE=1`), or for the verified
+        // groups-of-64 wave64 kernels under `VICTORY_NVIDIA` (`wide_by_default`)
+        // that NVIDIA otherwise refuses with `0x80070057` or lowers
+        // approximately. Non-NVIDIA hosts keep `wide_on` strictly env-driven.
+        let threads = match &native.io {
+            crate::native::StageIo::Cs(cs) => cs.threads.iter().product::<u32>(),
+            _ => 0,
+        };
+        let wide_option = std::env::var_os("VICTORY_WAVE_WIDE");
+        let wide_on = match &wide_option {
+            Some(v) => v == "1",
+            None => lower::nvidia_mode() && wide_by_default(&c.digest, threads),
+        };
+        // Single-wave64 compute groups (`threads == 64`) on NVIDIA Wave32:
+        // widening forward branches outside any divergent loop never puts a
+        // barrier inside a divergent loop and keeps both 32-lane halves in
+        // lockstep. Prevents critical 64-lane compute kernels such as
+        // `CS_GenerateShaderBinOffsets` from falling back to approximate
+        // local-wave lowering. Strictly gated under `VICTORY_NVIDIA` + Wave32.
+        let safe_single_wave = safe_single_wave_for(
+            lower::nvidia_mode(),
+            lower::host_max_wave(),
+            wide_option.is_some(),
+            wide_on,
+            std::env::var_os("VICTORY_SAFE_SINGLE_WAVE").is_some_and(|v| v == "0"),
+            threads,
+        );
         // exact first: each host wave on its own where that is exact (the idiom, every
         // form; no barriers), then the other exact forms; then approximate
         for exact in [true, false] {
@@ -631,7 +702,7 @@ pub fn emit(
                 // Still stopped where not every lane runs: the per-lane branches around
                 // those places taken as the console takes them, by the whole wave at once
                 // ([`widen`]), at two group barriers per such branch.
-                if wide_on {
+                if wide_on || safe_single_wave {
                     let bases = [
                         deep.as_ref().map(|f| &f.0),
                         forms[1].1.as_ref().map(|f| &f.0),
@@ -639,7 +710,8 @@ pub fn emit(
                         Some(p),
                     ];
                     if let Some(base) = bases.into_iter().flatten().next() {
-                        let again = widen(c, native, base, why);
+                        let mode = if wide_on { WidenMode::All } else { WidenMode::SafeSingleWave };
+                        let again = widen(c, native, base, why, mode);
                         report("wave-wide branches", &again);
                         if done(&again) {
                             return again.map(|(shader, _)| shader);
@@ -701,7 +773,7 @@ pub fn emit(
                 && what == lower::LANE_MASK
                 && std::env::var_os("VICTORY_WAVE_WIDE").is_none_or(|v| v != "0") =>
         {
-            let again = widen(c, native, p, std::env::var_os("VICTORY_WAVE_WHY").is_some());
+            let again = widen(c, native, p, std::env::var_os("VICTORY_WAVE_WHY").is_some(), WidenMode::All);
             match again {
                 Ok(_) => again,
                 Err(_) => emit_program(c, native, p, st, io, res),
@@ -726,6 +798,189 @@ pub fn emit(
     emit_program(c, native, &p, &st, &io, &res).map(|(shader, _)| shader)
 }
 
+/// Verified groups-of-64 console wave64 compute kernels that lower cleanly
+/// with wave-wide branches on 32-lane NVIDIA hosts (`VICTORY_NVIDIA`) instead
+/// of being refused with `0x80070057` or degraded to approximate half-waves.
+fn wide_by_default(digest: &[u8; 16], threads: u32) -> bool {
+    const GROUPS_OF_64: [[u8; 16]; 17] = [
+        [0x58, 0x1d, 0xab, 0x2c, 0xd8, 0xbc, 0xf2, 0x2e, 0x5c, 0x96, 0x4b, 0x98, 0xe9, 0x03, 0x48, 0xd1],
+        [0x24, 0x31, 0xbb, 0xe7, 0xdc, 0x15, 0x4a, 0xd7, 0x59, 0xd2, 0x0b, 0xc9, 0x54, 0x82, 0x9c, 0x1c],
+        [0x24, 0x12, 0x6c, 0x14, 0xdc, 0x76, 0x19, 0xb0, 0x82, 0xef, 0x57, 0x12, 0x96, 0x03, 0x88, 0x90],
+        [0x70, 0x99, 0xa5, 0x7f, 0xde, 0xd1, 0x42, 0x61, 0x3b, 0x44, 0xf4, 0x10, 0x46, 0x3d, 0x6b, 0xe6],
+        [0xf1, 0xf1, 0x61, 0xe4, 0x7e, 0xef, 0xa3, 0x64, 0x69, 0x18, 0x39, 0xfd, 0x72, 0x06, 0xcc, 0xf6],
+        // Refused on RTX wave32 (`5e3dd99e0f067aee`, `ae0deeafe219c15c`,
+        // `a10179ab7eda0dc3`, `57f1b81de55c2842`): groups of 64 with LDS read/write
+        // in one lane-branch region.
+        [0xb3, 0x0a, 0x8c, 0x4e, 0xe5, 0x8b, 0x40, 0x88, 0x85, 0x61, 0xd5, 0x2b, 0x15, 0xa8, 0x0a, 0xe2],
+        [0x27, 0x7f, 0x65, 0x9e, 0x06, 0xf0, 0x2b, 0xa2, 0x68, 0x5a, 0xff, 0x1d, 0x0d, 0xf0, 0x3f, 0x5e],
+        [0x4f, 0xa5, 0x83, 0x20, 0xd7, 0x61, 0xbf, 0x55, 0x81, 0x20, 0xf9, 0x2c, 0x19, 0xd3, 0x84, 0xaa],
+        [0xe4, 0x91, 0x94, 0x2b, 0xdc, 0xb5, 0x01, 0x47, 0x3a, 0x9a, 0x4a, 0x00, 0xa0, 0xbd, 0x59, 0x33],
+        // CS_CollisionRaytraced
+        [0xd3, 0x2c, 0xbc, 0xbf, 0xff, 0x6a, 0x0c, 0x04, 0x80, 0xb5, 0x06, 0xd8, 0xf7, 0xd6, 0x58, 0xf9],
+        // Tree instance culling (`55679a0547649d0b`, `89d08e561897d4e5`,
+        // `7c9a6a83826cdfac`, `21f7ad7863620328`)
+        [0xc0, 0xf4, 0xa2, 0x3c, 0xaa, 0xa3, 0xe2, 0x34, 0xdc, 0xac, 0x7c, 0x40, 0x4c, 0x57, 0x48, 0x57],
+        [0x6a, 0xc0, 0x3a, 0x0d, 0xa9, 0xb6, 0x80, 0x0d, 0xac, 0x87, 0x42, 0x32, 0x9d, 0x4f, 0x84, 0x82],
+        [0xcc, 0x6a, 0x32, 0x5b, 0xc3, 0x17, 0xec, 0x87, 0x16, 0xde, 0xe7, 0x3f, 0x03, 0xd0, 0x2d, 0xf8],
+        [0xa2, 0xa8, 0x3b, 0x0c, 0x51, 0x01, 0xd1, 0xfe, 0x9e, 0xd2, 0x14, 0xd3, 0x3f, 0xb6, 0x76, 0xff],
+        // CS_IrradianceCache_IntegrateIrradianceSH (`0a5d4f9047b3dce4`): avoids
+        // approximate half-wave SH corruption on NVIDIA.
+        [0xeb, 0x1c, 0x06, 0x2c, 0xf6, 0xb4, 0x91, 0xb7, 0xf4, 0xaf, 0xa6, 0x5b, 0xd8, 0x1f, 0x0e, 0x48],
+        // RT structure builder (`28918b7150a7aad5`, `caa78b8ca62bc3d6`)
+        [0xba, 0x30, 0x55, 0x38, 0xe2, 0x8d, 0x41, 0x4c, 0xaf, 0x39, 0xa5, 0x1a, 0x4b, 0xc2, 0xf3, 0x08],
+        [0xd6, 0x35, 0x3b, 0xf6, 0xdf, 0x15, 0xff, 0x8e, 0xc4, 0xaa, 0xae, 0xc1, 0x0d, 0xbf, 0x39, 0x74],
+    ];
+    threads == 64 && GROUPS_OF_64.contains(digest)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WidenMode {
+    All,
+    SafeSingleWave,
+}
+
+fn safe_single_wave_for(
+    nvidia: bool,
+    host_max_wave: u32,
+    wide_env_set: bool,
+    wide_on: bool,
+    disabled: bool,
+    threads: u32,
+) -> bool {
+    nvidia && host_max_wave == 32 && !wide_env_set && !wide_on && !disabled && threads == 64
+}
+
+/// Checks whether widening `more` for exchanges in `needs` is deadlock-free for
+/// a single-wave64 group (`threads == 64`):
+/// 1. Every branch in `more` is strictly forward in RPO (never widens a loop latch).
+/// 2. Every natural loop (defined by a back-edge `latch -> header` with
+///    `rpo[header] <= rpo[latch]`) that contains any block in `needs` or `more`
+///    is reducible and has ONLY strictly uniform exits and back-edges
+///    (`Atom::Uniform` only, no `wave_any`, no `End`/`Indirect`).
+fn safe_single_wave_widen(
+    p: &ir::Program,
+    st: &structure::Structured,
+    rpo: &[usize],
+    needs: &[usize],
+    more: &[usize],
+    why: bool,
+) -> bool {
+    let n = p.blocks.len();
+    for &b in more {
+        if matches!(
+            p.blocks[b].exit,
+            ir::Exit::Branch { taken, not_taken } if rpo[taken] <= rpo[b] || rpo[not_taken] <= rpo[b]
+        ) {
+            if why {
+                eprintln!("WAVE64-WIDE stopped: back-edge branch B{b} in safe single-wave mode");
+            }
+            return false;
+        }
+    }
+
+    let mut succ = vec![Vec::new(); n];
+    let mut pred = vec![Vec::new(); n];
+    let mut back_edges = Vec::new();
+    for (b, blk) in p.blocks.iter().enumerate() {
+        if rpo[b] == usize::MAX {
+            continue;
+        }
+        match blk.exit {
+            ir::Exit::Jump(t) => {
+                succ[b].push(t);
+                pred[t].push(b);
+                if rpo[t] <= rpo[b] {
+                    back_edges.push((b, t));
+                }
+            }
+            ir::Exit::Branch { taken, not_taken } => {
+                succ[b].push(taken);
+                succ[b].push(not_taken);
+                pred[taken].push(b);
+                pred[not_taken].push(b);
+                if rpo[taken] <= rpo[b] {
+                    back_edges.push((b, taken));
+                }
+                if rpo[not_taken] <= rpo[b] {
+                    back_edges.push((b, not_taken));
+                }
+            }
+            ir::Exit::End | ir::Exit::Indirect => {}
+        }
+    }
+
+    if back_edges.is_empty() {
+        return true;
+    }
+
+    let is_strictly_uniform = |u: usize| -> bool {
+        match st.exits[u] {
+            structure::LaneExit::Jump(_) => true,
+            structure::LaneExit::Branch { when, .. } => {
+                st.wave_any[u].is_none()
+                    && st
+                        .bools
+                        .support(when)
+                        .iter()
+                        .all(|a| matches!(a, structure::Atom::Uniform(_)))
+            }
+            structure::LaneExit::End | structure::LaneExit::Indirect => false,
+        }
+    };
+
+    let mut in_loop = vec![false; n];
+    let mut stack = Vec::new();
+    for &(latch, header) in &back_edges {
+        in_loop.fill(false);
+        in_loop[header] = true;
+        stack.clear();
+        if !in_loop[latch] {
+            in_loop[latch] = true;
+            stack.push(latch);
+        }
+        while let Some(v) = stack.pop() {
+            for &pr in &pred[v] {
+                if !in_loop[pr] {
+                    in_loop[pr] = true;
+                    stack.push(pr);
+                }
+            }
+        }
+        let touches = needs.iter().chain(more.iter()).any(|&b| in_loop[b]);
+        if !touches {
+            continue;
+        }
+        for u in 0..n {
+            if !in_loop[u] {
+                continue;
+            }
+            if u != header && pred[u].iter().any(|&pr| !in_loop[pr]) {
+                if why {
+                    eprintln!("WAVE64-WIDE stopped: irreducible loop H=B{header} entry at B{u}");
+                }
+                return false;
+            }
+            if matches!(st.exits[u], structure::LaneExit::End | structure::LaneExit::Indirect) {
+                if why {
+                    eprintln!("WAVE64-WIDE stopped: end/indirect inside loop H=B{header} at B{u}");
+                }
+                return false;
+            }
+            let exits_or_back = succ[u].iter().any(|&t| !in_loop[t] || rpo[t] <= rpo[u]);
+            if exits_or_back && !is_strictly_uniform(u) {
+                if why {
+                    let nm = p.blocks[u].insts.last().map_or("?", |i| i.name());
+                    eprintln!(
+                        "WAVE64-WIDE stopped: non-uniform loop control at B{u}({nm}) in loop H=B{header}..B{latch}"
+                    );
+                }
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// `p` (a console wave64 compute program on a host of 32-lane waves) with the per-lane
 /// branches around its cross-lane code taken wave-wide ([`structure::structure_wide`]): the
 /// lowering names the blocks where the two host waves must meet and could not
@@ -738,6 +993,7 @@ fn widen(
     native: &NativeProgram,
     p: &ir::Program,
     why: bool,
+    mode: WidenMode,
 ) -> Result<(HostShader, Option<u32>), ShaderError> {
     const NOT: ShaderError = ShaderError::Unsupported {
         offset: 0,
@@ -755,6 +1011,14 @@ fn widen(
         }
         _ => return Err(NOT),
     }
+    let rpo = (mode == WidenMode::SafeSingleWave).then(|| {
+        let order = ir::reverse_postorder(&p.blocks);
+        let mut idx = vec![usize::MAX; p.blocks.len()];
+        for (i, &b) in order.iter().enumerate() {
+            idx[b] = i;
+        }
+        idx
+    });
     let mut wide = std::collections::HashSet::new();
     loop {
         let st = structure::structure_wide(p, &wide)?;
@@ -783,6 +1047,11 @@ fn widen(
             if why {
                 eprintln!("WAVE64-WIDE stopped with {} branches wave-wide: a branch around it cannot be", wide.len());
             }
+            return r;
+        }
+        if let Some(rpo) = &rpo
+            && !safe_single_wave_widen(p, &st, rpo, &needs, &more, why)
+        {
             return r;
         }
         wide.extend(more);
@@ -1250,7 +1519,8 @@ mod tests {
         assert_eq!(parse_shader_opt(Some("0")), 0);
         assert_eq!(parse_shader_opt(Some(" 1 ")), 1);
         assert_eq!(parse_shader_opt(Some("0x1")), 1);
-        assert_eq!(parse_shader_opt(Some("127")), all);
+        assert_eq!(parse_shader_opt(Some("127")), 127);
+        assert_eq!(parse_shader_opt(Some("191")), usual | super::bitcode::opt::DOM_LOADS);
         assert_eq!(parse_shader_opt(Some("0xffffffff")), all);
         assert_eq!(parse_shader_opt(Some("on")), usual);
     }
@@ -3400,5 +3670,16 @@ mod barycentric_tests {
         let [e0, e1] = exp_mrt0(4);
         let words = [0xC812_0000, e0, e1, S_ENDPGM];
         assert!(pixel(&words, PERSP_CENTER).is_err());
+    }
+
+    #[test]
+    fn safe_single_wave_stays_gated_to_nvidia_wave32_groups_of_64() {
+        assert!(!super::safe_single_wave_for(false, 32, false, false, false, 64));
+        assert!(!super::safe_single_wave_for(true, 64, false, false, false, 64));
+        assert!(!super::safe_single_wave_for(true, 32, true, false, false, 64));
+        assert!(!super::safe_single_wave_for(true, 32, false, true, false, 64));
+        assert!(!super::safe_single_wave_for(true, 32, false, false, true, 64));
+        assert!(!super::safe_single_wave_for(true, 32, false, false, false, 128));
+        assert!(super::safe_single_wave_for(true, 32, false, false, false, 64));
     }
 }

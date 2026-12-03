@@ -1043,7 +1043,18 @@ fn stats_tab(ui: &mut egui::Ui, s: &Stats) {
                     kv(ui, "List recording", format!("{ms:.1} ms (all threads)"), TEXT);
                 }
                 kv(ui, "Resolution & draws", format!("{}×{} · {}", s.size.0, s.size.1, s.draws), TEXT);
-                kv(ui, "Upscaler", super::upscaler().unwrap_or_else(|| "Native".to_owned()), TEXT);
+                kv(
+                    ui,
+                    "Upscaler",
+                    super::upscaler().unwrap_or_else(|| {
+                        if crate::dlss::dlss_ready() {
+                            format!("NVIDIA DLSS {} (ready)", crate::dlss::dlss_version_label())
+                        } else {
+                            "Native".to_owned()
+                        }
+                    }),
+                    if crate::dlss::dlss_ready() { TEAL } else { TEXT },
+                );
                 if let Some(g) = s.generation {
                     let presented = if g.measured { format!("{:.0}", g.presented_fps) } else { format!("~{:.0}", g.presented_fps) };
                     kv(ui, "Frame generation", format!("{presented} fps ({:.0} real · {:.0}%)", g.real_fps, g.share * 100.0), TEAL);
@@ -1726,7 +1737,14 @@ fn knob_choices(k: &TitleKnob) -> std::ops::RangeInclusive<u32> {
 
 fn title_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
     let settings = super::feed::title_settings();
-    let active_upscaler = super::upscaler().unwrap_or_else(|| "Game native".to_owned());
+    let dlss_active = crate::dlss::dlss_ready();
+    let active_upscaler = super::upscaler().unwrap_or_else(|| {
+        if dlss_active {
+            format!("NVIDIA DLSS {} (ready)", crate::dlss::dlss_version_label())
+        } else {
+            "Game native".to_owned()
+        }
+    });
     let (fg_line, fg_live) = crate::framegen::status_line();
 
     let (profile, version) = state
@@ -1747,9 +1765,30 @@ fn title_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
                 entry_row(ui, state, e, &mut inspector);
             }
 
-            // PC FSR Profile inline stepper.
+            if dlss_active {
+                let ver = crate::dlss::dlss_version_label();
+                let dlss_highlighted = setting_row(ui, state, "dlss.active", "NVIDIA DLSS", true, |ui, on_light| {
+                    let fg = if on_light { Color32::from_rgb(10, 120, 105) } else { TEAL };
+                    ui.label(RichText::new(format!("Active · {ver}")).size(12.5).strong().color(fg));
+                });
+                if dlss_highlighted {
+                    inspector = InspectorInfo {
+                        title: "NVIDIA DLSS Super Resolution".to_owned(),
+                        body: "NVIDIA DLSS via Streamline is actively replacing the console FidelityFX upscaler for this session. Quality mode and DLSS Frame Generation are configured in the launcher.".to_owned(),
+                        meta: vec![
+                            ("Active now".to_owned(), active_upscaler.clone(), TEAL),
+                            ("Frame gen".to_owned(), fg_line.clone(), if fg_live { TEAL } else { DIM }),
+                            ("Variables".to_owned(), "VICTORY_DLSS, VICTORY_DLSS_FRAMEGEN".to_owned(), DIM),
+                        ],
+                        reset_entry: None,
+                    };
+                }
+            }
+
+            // Upscaler Profile inline stepper.
             let prof_idx = FSR_PROFILES.iter().position(|(k, _)| *k == picked.0).unwrap_or(0);
-            let prof_highlighted = setting_row(ui, state, "fsr.profile", "PC FSR upscaler", picked.0 != "off", |ui, on_light| {
+            let prof_label = if dlss_active { "Upscaler preset (next)" } else { "PC FSR upscaler" };
+            let prof_highlighted = setting_row(ui, state, "fsr.profile", prof_label, picked.0 != "off", |ui, on_light| {
                 let idx_lbl = format!("{} / {}", prof_idx + 1, FSR_PROFILES.len());
                 let delta = gta_stepper(ui, FSR_PROFILES[prof_idx].1, Some(&idx_lbl), on_light, false, true);
                 if delta != 0 {
@@ -1759,37 +1798,43 @@ fn title_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
             });
             if prof_highlighted {
                 inspector = InspectorInfo {
-                    title: "PC FSR Upscaler".to_owned(),
-                    body: "Replaces the console upscaler with AMD FidelityFX PC upscaling (3840×2160 output). Saved for the next launch unless overridden by command-line flags.".to_owned(),
+                    title: if dlss_active { "Upscaler Quality Preset".to_owned() } else { "PC FSR Upscaler".to_owned() },
+                    body: if dlss_active {
+                        "Render resolution preset (Quality / Balanced / Performance) used by NVIDIA DLSS or AMD FSR on the next launch unless overridden by the launcher.".to_owned()
+                    } else {
+                        "Replaces the console upscaler with AMD FidelityFX PC upscaling (3840×2160 output). Saved for the next launch unless overridden by command-line flags.".to_owned()
+                    },
                     meta: vec![
                         ("Active now".to_owned(), active_upscaler.clone(), TEXT),
                         ("Next launch".to_owned(), FSR_PROFILES[prof_idx].1.to_owned(), ROSE),
-                        ("Variables".to_owned(), "VICTORY_FSR_4K, VICTORY_FSR_VERSION".to_owned(), DIM),
+                        ("Variables".to_owned(), if dlss_active { "VICTORY_DLSS, VICTORY_FSR_4K".to_owned() } else { "VICTORY_FSR_4K, VICTORY_FSR_VERSION".to_owned() }, DIM),
                     ],
                     reset_entry: None,
                 };
             }
 
-            // PC FSR Version inline stepper.
-            let ver_idx = FSR_VERSIONS.iter().position(|(k, _)| *k == picked.1).unwrap_or(0);
-            let ver_highlighted = setting_row(ui, state, "fsr.version", "FSR version", false, |ui, on_light| {
-                let idx_lbl = format!("{} / {}", ver_idx + 1, FSR_VERSIONS.len());
-                let delta = gta_stepper(ui, FSR_VERSIONS[ver_idx].1, Some(&idx_lbl), on_light, false, true);
-                if delta != 0 {
-                    let next = (ver_idx as i32 + delta).rem_euclid(FSR_VERSIONS.len() as i32) as usize;
-                    picked.1 = FSR_VERSIONS[next].0.to_owned();
+            // PC FSR Version inline stepper (AMD FSR only; hidden while NVIDIA DLSS is active).
+            if !dlss_active {
+                let ver_idx = FSR_VERSIONS.iter().position(|(k, _)| *k == picked.1).unwrap_or(0);
+                let ver_highlighted = setting_row(ui, state, "fsr.version", "FSR version", false, |ui, on_light| {
+                    let idx_lbl = format!("{} / {}", ver_idx + 1, FSR_VERSIONS.len());
+                    let delta = gta_stepper(ui, FSR_VERSIONS[ver_idx].1, Some(&idx_lbl), on_light, false, true);
+                    if delta != 0 {
+                        let next = (ver_idx as i32 + delta).rem_euclid(FSR_VERSIONS.len() as i32) as usize;
+                        picked.1 = FSR_VERSIONS[next].0.to_owned();
+                    }
+                });
+                if ver_highlighted {
+                    inspector = InspectorInfo {
+                        title: "FSR Version".to_owned(),
+                        body: "FSR 3.1, or FSR 4 where the graphics card has it. Changes at once in a run with the PC upscaler; a short hitch while it is made.".to_owned(),
+                        meta: vec![
+                            ("Selected".to_owned(), FSR_VERSIONS[ver_idx].1.to_owned(), TEXT),
+                            ("Variable".to_owned(), "VICTORY_FSR_VERSION".to_owned(), DIM),
+                        ],
+                        reset_entry: None,
+                    };
                 }
-            });
-            if ver_highlighted {
-                inspector = InspectorInfo {
-                    title: "FSR Version".to_owned(),
-                    body: "FSR 3.1, or FSR 4 where the graphics card has it. Changes at once in a run with the PC upscaler; a short hitch while it is made.".to_owned(),
-                    meta: vec![
-                        ("Selected".to_owned(), FSR_VERSIONS[ver_idx].1.to_owned(), TEXT),
-                        ("Variable".to_owned(), "VICTORY_FSR_VERSION".to_owned(), DIM),
-                    ],
-                    reset_entry: None,
-                };
             }
 
             section_heading(ui, "GRAPHICS QUALITY");
@@ -1854,8 +1899,8 @@ fn title_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
             ui.add_space(2.0);
             hairline(ui);
             ui.add_space(4.0);
-            kv(ui, "Active upscaler", active_upscaler.clone(), TEXT);
-            kv(ui, "Frame generation", if fg_live { "Available" } else { "Inactive" }, if fg_live { TEAL } else { DIM });
+            kv(ui, "Active upscaler", active_upscaler.clone(), if dlss_active { TEAL } else { TEXT });
+            kv(ui, "Frame generation", if fg_live { fg_line.as_str() } else { "Inactive" }, if fg_live { TEAL } else { DIM });
             if !fg_live {
                 ui.label(RichText::new(&fg_line).size(11.0).color(FAINT));
             }

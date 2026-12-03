@@ -1137,10 +1137,11 @@ def main():
         foreign_mask[12] = 0xbe962408
         check("unproven-inner-coverage", "gfx1013-container-ps", patched_pixel(len(foreign_mask), foreign_mask,
               input_address=1 << 8, input_signature=position_input), "inner EXEC requires saved entry coverage")
-        unsafe = masked.copy()
-        unsafe[3] = 0xb0000002  # scalar state changes for the whole guest wave
-        check("masked-scalar", "gfx1013-container-ps", patched_pixel(len(unsafe), unsafe,
-              input_address=1 << 8, input_signature=position_input), "lane-local vector arithmetic")
+        unsafe = [0xbe800381, *masked[:3], 0xb0000002, masked[4], 0x7e000200]
+        # The masked s_movk_i32 may be skipped wave-wide. The later v_mov
+        # cannot use its speculative result even though s0 was defined at entry.
+        check("masked-scalar-escape", "gfx1013-container-ps", patched_pixel(len(unsafe), unsafe,
+              input_address=1 << 8, input_signature=position_input), "graphics register undefined on an incoming path: 0")
         full_mask = lanes + [0xbe80036a]
         check("full-mask", "gfx1013-container-ps", patched_pixel(len(full_mask), full_mask),
               "consumes a full wave mask")

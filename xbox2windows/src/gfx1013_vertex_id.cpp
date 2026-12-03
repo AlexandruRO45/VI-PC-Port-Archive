@@ -1,4 +1,5 @@
 #include "gfx1013_vertex_id.h"
+#include "gfx1013_registers.h"
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -7,6 +8,7 @@
 #include <vector>
 
 namespace {
+namespace gfx1013 = x2w::gfx1013;
 using Word = std::uint32_t;
 
 class VertexProgram {
@@ -41,8 +43,8 @@ class VertexProgram {
         return result;
     }
     std::string operand(Word selector) {
-        if (selector >= 256) {
-            const auto &value = values[selector - 256];
+        if (selector >= gfx1013::operand::vgpr_base) {
+            const auto &value = values[selector - gfx1013::operand::vgpr_base];
             if (value.empty()) fail("undefined VGPR");
             return value;
         }
@@ -52,15 +54,15 @@ class VertexProgram {
             return scalars[selector].value;
         }
         Word bits = 0;
-        if (selector >= 128 && selector <= 192)
-            bits = selector - 128;
-        else if (selector >= 193 && selector <= 208)
+        if (selector >= gfx1013::operand::zero && selector <= gfx1013::operand::int_pos_last)
+            bits = selector - gfx1013::operand::zero;
+        else if (selector >= gfx1013::operand::int_neg_first && selector <= gfx1013::operand::int_neg_last)
             bits = 192u - selector;
         else if (selector >= 240 && selector <= 247) {
             constexpr Word constants[]{0x3f000000, 0xbf000000, 0x3f800000, 0xbf800000,
                                        0x40000000, 0xc0000000, 0x40800000, 0xc0800000};
             bits = constants[selector - 240];
-        } else if (selector == 255) {
+        } else if (selector == gfx1013::operand::literal) {
             if (!literal) literal = read();
             bits = *literal;
         } else
@@ -130,7 +132,8 @@ class VertexProgram {
         const unsigned dest = (args >> 8) & 255;
         if (dest + count > values.size()) fail("vertex load destination range");
         const auto vertex_address =
-            temporary(operand(256 + (args & 255)) + " * ud3 + " + std::to_string(op & 4095) + "u");
+            temporary(operand(gfx1013::operand::vgpr_base + (args & 255)) + " * ud3 + " +
+                      std::to_string(op & 4095) + "u");
         for (unsigned i = 0; i < count; ++i)
             assign(dest + i, resource + ".Load(" + vertex_address + "+" + std::to_string(4 * i) + "u)");
     }
@@ -145,7 +148,7 @@ class VertexProgram {
                 const auto low = scalars[src], high = scalars[src + 1];
                 scalars[dest] = low;
                 scalars[dest + 1] = high;
-            } else if (src == 128)
+            } else if (src == gfx1013::operand::zero)
                 scalars[dest] = {Kind::zero_high};
             else if (src < scalars.size() && scalars[src].kind != Kind::undefined)
                 scalars[dest] = scalars[src];
@@ -172,14 +175,15 @@ class VertexProgram {
         } else if (op >> 25 == 3 || op >> 25 == 4 || op >> 25 == 5 || op >> 25 == 8 || op >> 25 == 37 ||
                    op >> 25 == 43) {
             const auto d = (op >> 17) & 255;
-            auto a = operand(op & 511), b = operand(256 + ((op >> 9) & 255));
+            auto a = operand(op & 511), b = operand(gfx1013::operand::vgpr_base + ((op >> 9) & 255));
             if (op >> 25 == 37)
                 assign(d, a + " + " + b);
             else {
                 a = "asfloat(" + a + ")";
                 b = "asfloat(" + b + ")";
                 if (op >> 25 == 5) std::swap(a, b);
-                const auto value = op >> 25 == 43 ? "mad(" + a + "," + b + ",asfloat(" + operand(256 + d) + "))"
+                const auto value = op >> 25 == 43 ? "mad(" + a + "," + b + ",asfloat(" +
+                                                        operand(gfx1013::operand::vgpr_base + d) + "))"
                                                   : a +
                                                         (op >> 25 == 8   ? " * "
                                                          : op >> 25 == 3 ? " + "
@@ -199,7 +203,7 @@ class VertexProgram {
             if (i) vector += ", ";
             const Word reg = (sources >> (8 * i)) & 255;
             if (mask & (1u << i))
-                vector += "asfloat(" + operand(256 + reg) + ")";
+                vector += "asfloat(" + operand(gfx1013::operand::vgpr_base + reg) + ")";
             else {
                 if (reg != 128) fail("unexpected disabled export operand");
                 vector += "0.0";
@@ -255,7 +259,7 @@ Out main(uint vid : SV_VertexID) {
                 assign((op >> 17) & 255, value);
             } else if (op >> 25 == 26 || op >> 25 == 27) {
                 auto a = operand(op & 511);
-                auto b = operand(256 + ((op >> 9) & 255));
+                auto b = operand(gfx1013::operand::vgpr_base + ((op >> 9) & 255));
                 assign((op >> 17) & 255, op >> 25 == 26 ? b + " << (" + a + " & 31u)" : a + " & " + b);
             } else if ((op & 0xffffff00) == 0xd54b0000) {
                 const auto args = read();

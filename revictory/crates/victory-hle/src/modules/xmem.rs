@@ -64,6 +64,88 @@ const PAGES_64K: u32 = PAGES_2M | PAGES_64K_BIT;
 /// adds GPU access bits (0x800-0x40000). Write-combining and uncached are
 /// dropped too: our GPU side reads this memory through the CPU.
 const HOST_PROTECTION: u32 = 0x1ff;
+/// Console GPU page-protection bits in `XMemVirtualAlloc`'s `protect` argument.
+/// Regions carrying a read-only GPU protection bit without either writable bit
+/// cannot be written by shaders on console hardware.
+const PAGE_GRAPHICS_NOACCESS: u32 = 0x0000_0800;
+const PAGE_GRAPHICS_READONLY: u32 = 0x0000_1000;
+const PAGE_GRAPHICS_READWRITE: u32 = 0x0000_2000;
+const PAGE_GRAPHICS_EXECUTE: u32 = 0x0000_4000;
+const PAGE_GRAPHICS_EXECUTE_READ: u32 = 0x0000_8000;
+const PAGE_GRAPHICS_EXECUTE_READWRITE: u32 = 0x0001_0000;
+const PAGE_GRAPHICS_RO_MASK: u32 =
+    PAGE_GRAPHICS_READONLY | PAGE_GRAPHICS_EXECUTE | PAGE_GRAPHICS_EXECUTE_READ;
+const PAGE_GRAPHICS_RW_MASK: u32 = PAGE_GRAPHICS_READWRITE | PAGE_GRAPHICS_EXECUTE_READWRITE;
+const HOST_PAGE: usize = 4096;
+
+fn page_aligned_range(at: usize, size: usize) -> Option<(usize, usize)> {
+    if at == 0 || size == 0 {
+        return None;
+    }
+    let start = at & !(HOST_PAGE - 1);
+    let end = at.checked_add(size)?.checked_next_multiple_of(HOST_PAGE)?;
+    Some((start, end - start))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GpuProtection {
+    ReadOnly,
+    Clear,
+    Keep,
+}
+
+fn classify_gpu_protection(asked: u32) -> GpuProtection {
+    if asked & PAGE_GRAPHICS_RO_MASK != 0 && asked & PAGE_GRAPHICS_RW_MASK == 0 {
+        GpuProtection::ReadOnly
+    } else if asked & PAGE_GRAPHICS_RW_MASK != 0
+        || asked & (PAGE_GRAPHICS_NOACCESS | PAGE_GRAPHICS_RO_MASK) == 0
+    {
+        GpuProtection::Clear
+    } else {
+        GpuProtection::Keep
+    }
+}
+
+fn note_gpu_protection(at: usize, size: usize, asked: u32) {
+    let Some((at, size)) = page_aligned_range(at, size) else {
+        return;
+    };
+    match classify_gpu_protection(asked) {
+        GpuProtection::ReadOnly => victory_gpu::title_memory_gpu_readonly(at, size),
+        GpuProtection::Clear => victory_gpu::title_memory_gpu_writable(at, size),
+        GpuProtection::Keep => {}
+    }
+}
+
+/// `VICTORY_NONCOHERENT_NO_BACK=1` (off by default, enabled under `-Nvidia`):
+/// graphics memory without `PAGE_GRAPHICS_COHERENT` (`0x20000`) is noted like
+/// write-combined memory (`VICTORY_WC_NO_BACK`), so shader writes into
+/// non-coherent graphics pools (such as the 32-bit graphics heap's culling and
+/// indirect buffers) stay on the card without 3+ ms compare/fetch/merge, while
+/// coherent CPU-readback blocks (`0x22004`) continue to read back normally.
+fn noncoherent_no_back(protect: u64, flags: u64, at: usize, size: usize) {
+    const COHERENT: u64 = 0x2_0000;
+    const GPU_ACCESS: u64 = (PAGE_GRAPHICS_RO_MASK | PAGE_GRAPHICS_RW_MASK) as u64;
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| std::env::var_os("VICTORY_NONCOHERENT_NO_BACK").is_some_and(|v| v == "1"));
+    if !on
+        || at == 0
+        || size == 0
+        || flags & GRAPHICS != GRAPHICS
+        || protect & COHERENT != 0
+        || protect & GPU_ACCESS == 0
+    {
+        return;
+    }
+    tracing::info!(
+        at = format_args!("{at:#x}"),
+        size = format_args!("{size:#x}"),
+        protect = format_args!("{protect:#x}"),
+        flags = format_args!("{flags:#x}"),
+        "graphics memory not kept coherent: shader writes stay on the card (VICTORY_NONCOHERENT_NO_BACK)"
+    );
+    victory_gpu::title_memory_write_combined(at, size);
+}
 /// XMem flags of memory both processors reach: all of ours.
 const GRAPHICS: u64 = 3;
 /// XMem flag bit of 32-bit graphics memory.
@@ -119,7 +201,16 @@ pub extern "system" fn XMemVirtualAlloc(
     let placeholder = kind & PAGES_64K == PAGES_64K && kind & MEM_COMMIT == 0;
     if placeholder {
         if kind & MEM_REPLACE_PLACEHOLDER != 0 {
-            // Part of a placeholder the title split: it stays one.
+            // Part of a placeholder the title split: it stays one. Still note
+            // its console GPU page-protection bits (e.g. EXECUTE_READ vs
+            // READWRITE on split sub-regions of the 32-bit graphics heap).
+            if !base.is_null() {
+                if asked & WRITE_COMBINED != 0 {
+                    victory_gpu::title_memory_write_combined(base as usize, size);
+                }
+                note_gpu_protection(base as usize, size, asked);
+                noncoherent_no_back(asked as u64, flags, base as usize, size);
+            }
             return base;
         }
         protect = PAGE_NOACCESS;
@@ -209,6 +300,15 @@ pub extern "system" fn XMemVirtualAlloc(
     // it, `victory_gpu::title_memory_write_combined`).
     if !at.is_null() && asked & WRITE_COMBINED != 0 {
         victory_gpu::title_memory_write_combined(at as usize, size);
+    }
+    if !at.is_null() {
+        if kind & MEM_RESERVE != 0
+            && let Some((page_at, page_size)) = page_aligned_range(at as usize, size)
+        {
+            victory_gpu::title_memory_gpu_writable(page_at, page_size);
+        }
+        note_gpu_protection(at as usize, size, asked);
+        noncoherent_no_back(asked as u64, flags, at as usize, size);
     }
     note_protection(asked, kind, flags, at as usize, size);
     at
@@ -3273,7 +3373,14 @@ extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u
         victory_gpu::title_memory_freed(address as usize, size);
     }
     // SAFETY: the title's own arguments.
-    unsafe { VirtualFree(address, size, kind) }
+    let ok = unsafe { VirtualFree(address, size, kind) };
+    if ok != 0
+        && kind & MEM_COALESCE_PLACEHOLDERS != 0
+        && let Some((page_at, page_size)) = page_aligned_range(address as usize, size)
+    {
+        victory_gpu::title_memory_gpu_writable(page_at, page_size);
+    }
+    ok
 }
 
 pub(crate) fn module() -> HleModule {

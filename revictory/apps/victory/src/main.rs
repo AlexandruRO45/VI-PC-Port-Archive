@@ -159,6 +159,12 @@ enum Command {
         /// (What the processes it starts are given.)
         #[arg(long, hide = true)]
         these: Option<String>,
+        /// (Persistent batch worker reading pipeline indices from stdin.)
+        #[arg(long, hide = true)]
+        worker: bool,
+        /// (Persist warmed PSOs into the host pipeline library on worker exit.)
+        #[arg(long, hide = true)]
+        save_library: bool,
         /// (Threads such a process makes them on.)
         #[arg(long, hide = true, default_value_t = 1)]
         threads: usize,
@@ -289,11 +295,11 @@ fn main() -> Result<()> {
         }
         Command::Shaders { paths, jobs, list, progress } => translate::precompile(paths, jobs, list, progress),
         #[cfg(windows)]
-        Command::Warm { jobs, limit, again, used, these, threads, check, progress } => {
+        Command::Warm { jobs, limit, again, used, these, worker, save_library, threads, check, progress } => {
             if check {
                 warm::check_status()
             } else {
-                warm::run(jobs, limit, again, used, these, threads, progress)
+                warm::run(jobs, limit, again, used, these, worker, save_library, threads, progress)
             }
         }
         Command::Run {

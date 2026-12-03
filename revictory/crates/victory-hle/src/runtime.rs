@@ -17,6 +17,8 @@ pub fn set_main_image(base: usize) {
     crate::title_settings::start(base);
     #[cfg(all(windows, target_arch = "x86_64"))]
     crate::title_cheats::start(base);
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    crate::bench::start(base);
 }
 
 pub fn main_image() -> Option<usize> {

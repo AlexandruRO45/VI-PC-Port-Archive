@@ -105,6 +105,7 @@ impl Sources {
     }
 
     /// The list may write title memory anywhere.
+    #[allow(dead_code)]
     pub(super) fn gone(&mut self) {
         self.0.clear();
     }
@@ -194,9 +195,13 @@ impl Placed {
         if !free {
             return None;
         }
-        copy_mapped(self.dst as *mut u8, bytes.as_ptr(), self.len, true);
+        let ok = copy_mapped(self.dst as *mut u8, bytes.as_ptr(), self.len, true);
         crate::watch::wrote(self.dst, self.len);
-        // Title memory that is not all there was left alone.
+        if ok {
+            return Some(bytes);
+        }
+        // Fallback path when bulk copy fell back to page-by-page: verify all
+        // bytes landed in title memory.
         let mut there = vec![0u8; self.len];
         (read_into(self.dst as *const u8, &mut there) && there == bytes).then_some(bytes)
     }
@@ -274,6 +279,9 @@ pub(super) fn steps_wait() -> bool {
 
 /// [`read_by`] without the steps `done` elsewhere (the list, the place in it).
 pub(super) fn read_by_but(runs: &[&HostList], written: &[(usize, usize)], done: impl Fn(&HostList, usize) -> bool) -> bool {
+    if !runs.iter().any(|list| list.deferred_read().has_placed) {
+        return false;
+    }
     static ALL: OnceLock<bool> = OnceLock::new();
     let all = *ALL.get_or_init(|| std::env::var_os("VICTORY_PLACED_READERS").is_some_and(|v| v == "0"));
     let mut ranges: Vec<(usize, usize)> = Vec::new();
@@ -285,14 +293,80 @@ pub(super) fn read_by_but(runs: &[&HostList], written: &[(usize, usize)], done: 
     let waits = |p: &Placed| matches!(p.waits(written), Waits::ForReaders);
     if all {
         for list in runs {
-            let steps = &list.deferred().copies;
-            let placed = steps.iter().filter_map(|s| if let Step::Placed(p) = s { Some(p) } else { None });
+            let deferred = list.deferred_read();
+            if !deferred.has_placed {
+                continue;
+            }
+            let placed = deferred.blockers.iter().filter_map(|&(i, b)| {
+                if matches!(b, Blocker::Placed { .. })
+                    && let Step::Placed(p) = &deferred.copies[i]
+                {
+                    Some(p)
+                } else {
+                    None
+                }
+            });
             let placed: Vec<_> = placed.filter(|p| waits(p)).map(|p| (p.dst, p.dst + p.len)).collect();
             join_ranges(&mut ranges, placed);
         }
     }
     runs.iter().any(|list| {
-        list.deferred().copies.iter().enumerate().any(|(i, step)| {
+        let deferred = list.deferred_read();
+        if ranges.is_empty() && !deferred.has_placed {
+            return false;
+        }
+        // Fast path while `put.is_empty()`: `Step::Refresh` is never checked,
+        // so scan only the compact `blockers` list instead of tens of
+        // thousands of refreshes. If a `Placed` populates `put` mid-list,
+        // resume scanning `copies[i + 1..]` with full refresh checking.
+        let mut full_from: Option<usize> = None;
+        if put.is_empty() {
+            for &(i, blocker) in &deferred.blockers {
+                if done(list, i) {
+                    continue;
+                }
+                let (read, kind) = match blocker {
+                    Blocker::Placed { .. } => {
+                        let Step::Placed(p) = &deferred.copies[i] else {
+                            continue;
+                        };
+                        let read = p.from.is_some() && touches(&ranges, p.src, p.src + p.len);
+                        let kept = waits(p);
+                        if !all && kept {
+                            join_ranges(&mut ranges, [(p.dst, p.dst + p.len)]);
+                        }
+                        if (others || p.through) && kept {
+                            put.push((p.dst, p.len, std::sync::Arc::as_ptr(&p.shadow) as usize));
+                        }
+                        (read, 0)
+                    }
+                    _ if ranges.is_empty() => (false, 0),
+                    Blocker::Copy { src, len, .. } => (touches(&ranges, src, src + len), 1),
+                    Blocker::Fill { src, len, .. } => (touches(&ranges, src, src + len), 2),
+                    Blocker::Texture { at, len } => (touches(&ranges, at, at + len), 3),
+                    Blocker::HostRead { from, to } => (touches(&ranges, from, to), 4),
+                    Blocker::Host | Blocker::Run => (false, 0),
+                };
+                #[cfg(feature = "diagnostics")]
+                if read {
+                    READERS[kind].fetch_add(1, Ordering::Relaxed);
+                }
+                let _ = kind;
+                if read {
+                    return true;
+                }
+                if !put.is_empty() {
+                    full_from = Some(i + 1);
+                    break;
+                }
+            }
+            if full_from.is_none() {
+                return false;
+            }
+        }
+        let start = full_from.unwrap_or(0);
+        deferred.copies[start..].iter().enumerate().any(|(off, step)| {
+            let i = start + off;
             if done(list, i) {
                 return false;
             }
@@ -489,7 +563,9 @@ impl HostList {
         STATS[0].fetch_add(1, Ordering::Relaxed);
         STATS[1].fetch_add(len as u64, Ordering::Relaxed);
         to.gpu_writes(self, dst as u64, len as u64);
+        let reads_on_cpu = scratch.is_some();
         let mut deferred = self.deferred();
+        let idx = deferred.copies.len();
         deferred.copies.push(Step::Placed(Placed {
             dst,
             src,
@@ -498,6 +574,8 @@ impl HostList {
             from: scratch.map(|s| s.2 as usize),
             through: false,
         }));
+        deferred.blockers.push((idx, Blocker::Placed { src, dst, len, reads_on_cpu }));
+        deferred.has_placed = true;
         // (Memory only the GPU uses holds nothing for a fill on the CPU.)
         if crate::watch::gpu_only(src, src + len) {
             deferred.placed.written(dst, len);
@@ -505,7 +583,7 @@ impl HostList {
             deferred.placed.copied(dst, src, len);
         }
         deferred.title_written();
-        self.changed_something();
+        self.changed_buffers();
         true
     }
 

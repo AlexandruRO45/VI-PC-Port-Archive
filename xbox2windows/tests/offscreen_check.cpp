@@ -1427,15 +1427,17 @@ OperationResult run_startup_image_load_d16(const OperationContext& ctx)
     const bool depth16 = std::strcmp(ctx.argv[3], "r16_unorm") == 0 || std::strcmp(ctx.argv[3], "r16_unorm_array") == 0;
     const bool rgba32f = std::strcmp(ctx.argv[3], "rgba32f") == 0 || std::strcmp(ctx.argv[3], "rgba32f_array") == 0;
     const bool array = std::strcmp(ctx.argv[3], "r16_unorm_array") == 0 || std::strcmp(ctx.argv[3], "rgba32f_array") == 0;
-    if (!depth16 && !rgba32f)
-        return {OutcomeKind::fail, "image_load d16 source mode must be r16_unorm[_array] or rgba32f[_array]"};
+    const bool raw = std::strcmp(ctx.argv[3], "raw") == 0;
+    if ((!depth16 && !rgba32f && !raw) || (ctx.argc == 8 && (!rgba32f || array)))
+        return {OutcomeKind::fail, "expected r16_unorm[_array], rgba32f[_array], or raw (sampler only with rgba32f)"};
     std::uint32_t expected[64]{};
     std::ifstream file(ctx.argv[6], std::ios::binary);
     file.read(reinterpret_cast<char*>(expected), sizeof(expected));
     if (!file || file.peek() != std::char_traits<char>::eof())
         return {OutcomeKind::fail, "expected file does not hold 64 words"};
     std::uint32_t actual[64]{};
-    check_startup_image_load_d16(ctx.device, ctx.argv[4], ctx.argv[5], depth16, actual, array);
+    check_startup_image_load_d16(ctx.device, ctx.argv[4], ctx.argv[5], depth16, actual, array,
+                                 ctx.argc == 8 ? ctx.argv[7] : nullptr, raw);
     unsigned differing = 0;
     for (unsigned i = 0; i < 16; ++i) {
         const std::uint32_t* want = &expected[i * 4];
@@ -1818,7 +1820,7 @@ const OperationSpec kOperations[] = {
     {"--startup-image-2d-array", 7, 8, nullptr, kNoGate, run_startup_image_3d},
     {"--startup-image-2d-array-mips", 7, 8, nullptr, kNoGate, run_startup_image_3d},
     {"--startup-image-cube", 7, 8, nullptr, kNoGate, run_startup_image_3d},
-    {"--startup-image-load-d16", 7, 7, nullptr, kNoGate, run_startup_image_load_d16},
+    {"--startup-image-load-d16", 7, 8, nullptr, kNoGate, run_startup_image_load_d16},
     {"--startup-packed-position", 5, 5, nullptr, kNoGate, run_startup_packed_position},
     {"--startup-sharedexp-target", 3, 3, nullptr, kNoGate, run_startup_sharedexp_target},
     {"--startup-flat-param", 6, 7, nullptr, kNoGate, run_startup_flat_param},

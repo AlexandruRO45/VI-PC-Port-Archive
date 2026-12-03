@@ -269,6 +269,8 @@ pub fn run(
         if let Some(name) = host.adapter_name() {
             println!("pipeline adapter: {name}");
         }
+        victory_shader::emit::set_host_nvidia(host.is_nvidia());
+        victory_shader::emit::set_host_native_fp16(host.native_fp16_supported());
         host.translation_caps()
     } else {
         None

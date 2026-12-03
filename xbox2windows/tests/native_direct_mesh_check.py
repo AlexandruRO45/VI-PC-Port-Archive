@@ -2033,7 +2033,7 @@ def main():
         for name, gap in (('saveexec-if', []), ('saveexec-if-gap', [0xbf8c3f70, 0xbf800000])):  # s_waitcnt; s_nop
             text = saveexec_skip(name, saveexec_if(gap))
             assert re.search(kept, text, re.S) and re.search(take, text), text
-        saveexec_skip('saveexec-if-salu-gap', saveexec_if([0xbe9e0381]),  # s_mov_b32 s30, 1
+        saveexec_skip('saveexec-if-exec-gap', saveexec_if([0xbe9e047e]),  # s_mov_b64 s[30:31], exec
                       '+0x2c: mesh SAVEEXEC else arm lacks the saved-mask inverse')
         saveexec_skip('saveexec-if-wrong-restore', saveexec_if([], 0xbefe0418),  # s_mov_b64 exec, s[24:25]
                       '+0x2c: mesh SAVEEXEC else arm lacks the saved-mask inverse')
@@ -2131,8 +2131,8 @@ def main():
              'mesh SAVEEXEC VCC branch must jump forward within the then arm'),
             ('vcc-split', uniform_mask + [and_vcc, vccnz | 1] + lane_compare_mask,
              'mesh branch target splits instruction'),
-            ('vcc-no-branch', uniform_mask + [and_vcc, 0xbf800000, vccnz | 1] + then_v1,
-             'mesh SAVEEXEC VCC test requires an immediate VCC branch'),
+            ('vcc-no-branch', uniform_mask + [and_vcc, 0xbf800000] + then_v1,
+             'mesh SAVEEXEC VCC test requires a VCC or SCC branch with an independent schedule'),
             ('vcc-enter-test', uniform_mask + [0xbf820001, and_vcc, vccnz | 1] + then_v1,
              'mesh scalar branch enters a SAVEEXEC VCC test'),
             ('vcc-enter-test-with-fallthrough', uniform_mask + [and_vcc, vccnz | 1, and_vcc, vccnz | 1] + then_v1,

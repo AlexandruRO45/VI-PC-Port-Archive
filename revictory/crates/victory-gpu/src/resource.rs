@@ -1220,6 +1220,9 @@ pub(crate) struct HostTexture {
     /// The texture's flags (asked once: the runtime takes 100 ns to say, and
     /// every texture of every draw is asked about).
     flags: u32,
+    /// The subresources lists' copies and resolves write on the host:
+    /// uploads from title memory leave them as they are.
+    pub(crate) gpu_written: crate::texture::GpuWritten,
 }
 
 /// What a host copy was filled with last: the first level of it and the
@@ -1714,6 +1717,14 @@ pub(crate) fn want_level(this: This, first: u32) {
         return;
     };
     if host.base == 0 || host.base <= base_level(&r.desc, first) {
+        return;
+    }
+    // The texture of a view a copy went into holds what title memory does
+    // not: made again from title memory it would lose that
+    // (`VICTORY_PLACED_COPIED`, [`placed_twins`]). It is made whole before
+    // it is first copied into (`crate::texture::twin_copy`), so this keeps
+    // a whole one.
+    if placed_copied() && crate::texture::host_wrote(this as usize) {
         return;
     }
     r.host.wanted.store(first, Relaxed);
@@ -3543,7 +3554,8 @@ impl HostTexture {
         use std::sync::atomic::Ordering::Relaxed;
         let bytes = host_bytes(&texture);
         // SAFETY: a live texture.
-        let flags = unsafe { texture.GetDesc() }.Flags.0 as u32;
+        let desc = unsafe { texture.GetDesc() };
+        let flags = desc.Flags.0 as u32;
         HOST_TEXTURES[0].fetch_add(1, Relaxed);
         HOST_TEXTURES[1].fetch_add(bytes, Relaxed);
         HostTexture {
@@ -3564,6 +3576,7 @@ impl HostTexture {
             read_at: Default::default(),
             after: Default::default(),
             flags,
+            gpu_written: crate::texture::GpuWritten::of(&desc),
         }
     }
 
@@ -3576,7 +3589,8 @@ impl HostTexture {
     ) -> HostTexture {
         HOST_TEXTURES[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // SAFETY: a live texture.
-        let flags = unsafe { texture.GetDesc() }.Flags.0 as u32;
+        let desc = unsafe { texture.GetDesc() };
+        let flags = desc.Flags.0 as u32;
         HostTexture {
             texture,
             state: std::sync::atomic::AtomicU32::new(state),
@@ -3595,6 +3609,7 @@ impl HostTexture {
             read_at: Default::default(),
             after: Default::default(),
             flags,
+            gpu_written: crate::texture::GpuWritten::of(&desc),
         }
     }
 }
@@ -4387,6 +4402,64 @@ pub(crate) fn texture_at_made(address: u64, desc: &[u32; 14]) -> Option<This> {
     let map = PLACED_TEXTURES[placed_shard(address)].lock().unwrap_or_else(|e| e.into_inner());
     let found = map.get(&(address, key)).or_else(|| map.get(&(address, *desc)))?;
     Some(*found as This)
+}
+
+/// Whether a copy into a title texture also goes into the textures of the
+/// views placed over it before (`VICTORY_PLACED_COPIED=1`; off by default).
+#[cfg(windows)]
+pub(crate) fn placed_copied() -> bool {
+    #[cfg(test)]
+    match PLACED_COPIED_IN_TEST.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_PLACED_COPIED"))
+}
+
+/// A test's choice for [`placed_copied`]: 0 the switch, 1 off, 2 on.
+#[cfg(all(windows, test))]
+pub(crate) static PLACED_COPIED_IN_TEST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The levels of a view's texture with description words `view` if it is
+/// laid out as the texture with words `written` at the same address, so
+/// that a copy into a level of that one is a copy into the same level of
+/// this one: the same dimension, width, height and layers, elements or
+/// blocks of the same size, and no more levels. `None` if not.
+#[cfg(any(windows, test))]
+fn twin_levels(view: &[u32; 14], written: &[u32; 14]) -> Option<u32> {
+    let block = |f: u32| element(pc_format(f));
+    let levels = view[7] >> 16;
+    (view[0] == written[0]
+        && (view[4], view[5], view[6]) == (written[4], written[5], written[6])
+        && view[7] & 0xFFFF == written[7] & 0xFFFF
+        && (1..=written[7] >> 16).contains(&levels)
+        && block(view[8]).is_some()
+        && block(view[8]) == block(written[8]))
+    .then_some(levels)
+}
+
+/// The textures [`texture_at`] made for views placed where title texture
+/// `this` lies, laid out alike ([`twin_levels`]), each with its levels:
+/// what a copy into `this` is made into as well ([`placed_copied`]; none
+/// without the switch).
+#[cfg(windows)]
+pub(crate) fn placed_twins(this: This) -> Vec<(This, u32)> {
+    if this.is_null() || !placed_copied() {
+        return Vec::new();
+    }
+    let Some((at, d)) = texture_memory(this) else {
+        return Vec::new();
+    };
+    // SAFETY: 56 bytes in the description's layout.
+    let words = unsafe { std::ptr::from_ref(&d).cast::<[u32; 14]>().read_unaligned() };
+    let address = at as u64;
+    let map = PLACED_TEXTURES[placed_shard(address)].lock().unwrap_or_else(|e| e.into_inner());
+    map.range((address, [0; 14])..=(address, [u32::MAX; 14]))
+        .filter(|&(_, &r)| r != this as usize)
+        .filter_map(|((_, k), &r)| twin_levels(k, &words).map(|levels| (r as This, levels)))
+        .collect()
 }
 
 /// From which level on the title texture's host copy was filled, and from
@@ -6415,5 +6488,194 @@ float4 lit() : SV_Target { return 1.0; }
         let d = unsafe { more.texture.GetDesc() };
         assert_eq!((more.base, d.Width, d.MipLevels), (0, 256, 9));
         assert!(more.serial != copy.serial && more.grown.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    /// A view's texture takes a copy into the texture under it only where
+    /// the two are laid out alike: the same size and layers, blocks of the
+    /// same size, and no more levels than the written one
+    /// (`VICTORY_PLACED_COPIED`).
+    #[test]
+    fn a_view_is_a_twin_of_the_texture_under_it_where_they_are_laid_out_alike() {
+        let words = |width: u32, height: u32, layers: u32, levels: u32, format: u32| {
+            [3, 0, 0, 0, width, 0, height, levels << 16 | layers, format, 1, 0, 0, 0, 0]
+        };
+        let written = words(1024, 1024, 1, 11, 77);
+        assert_eq!(twin_levels(&words(1024, 1024, 1, 9, 98), &written), Some(9));
+        assert_eq!(twin_levels(&words(1024, 1024, 1, 11, 78), &written), Some(11), "the same format's sRGB");
+        assert_eq!(twin_levels(&words(1024, 1024, 1, 12, 98), &written), None);
+        assert_eq!(twin_levels(&words(1024, 1024, 1, 0, 98), &written), None);
+        assert_eq!(twin_levels(&words(512, 512, 1, 9, 98), &written), None);
+        assert_eq!(twin_levels(&words(1024, 1024, 6, 9, 98), &written), None);
+        assert_eq!(twin_levels(&words(1024, 1024, 1, 9, 71), &written), None);
+        assert_eq!(twin_levels(&words(1024, 1024, 1, 9, 28), &written), None);
+        let mut volume = words(1024, 1024, 1, 9, 98);
+        volume[0] = 4;
+        assert_eq!(twin_levels(&volume, &written), None);
+        assert_eq!(twin_levels(&words(8, 8, 1, 1, 200), &words(8, 8, 1, 1, 200)), None);
+    }
+
+    /// What the host GPU copied into a texture stays, level by level, when
+    /// a list that asked for the texture's upload earlier is submitted
+    /// after the copy's (`crate::texture::GpuWritten`).
+    #[cfg(windows)]
+    #[test]
+    fn what_the_host_copied_in_is_kept_from_an_upload_asked_for_earlier() {
+        use windows::Win32::Graphics::Direct3D12::*;
+        let Some(host) = crate::host::host() else {
+            return;
+        };
+        if !crate::texture::keep_gpu_written() {
+            return;
+        }
+        let null = std::ptr::null();
+        let iid = &RESOURCE_IIDS[0];
+        const COPY_DEST: u32 = 0x400;
+        const RGBA8: u32 = 28;
+        const COPIED: u8 = 0xaa;
+        let committed = |desc: &ResourceDesc| {
+            let mut made = null;
+            assert_eq!(
+                create_committed(null, &PROPERTIES, 0, desc, COPY_DEST, null.cast(), iid, &mut made),
+                S_OK
+            );
+            made
+        };
+        let (baked, streamed, read_into) = (
+            committed(&texture(8, 8, RGBA8, 2)),
+            committed(&texture(8, 8, RGBA8, 2)),
+            committed(&texture(8, 8, RGBA8, 1)),
+        );
+        let source = committed(&buffer(2048));
+        let (data, _) = buffer_bytes(source).unwrap();
+        // SAFETY: the buffer holds 2048 bytes.
+        unsafe { data.write_bytes(COPIED, 2048) };
+        let fill = |image: This, value: u8| {
+            let (memory, desc) = texture_memory(image).unwrap();
+            let size = footprint(&desc).unwrap().size as usize;
+            // SAFETY: the texture's own committed memory.
+            unsafe { memory.cast_mut().write_bytes(value, size) };
+        };
+
+        let queue_iid = guid(0x0ec870a6, 0x5d7e, 0x4c22, [0x8c, 0xfc, 0x5b, 0xaa, 0xe0, 0x76, 0x16, 0xed]);
+        let allocator_iid = guid(0x6102dee4, 0xaf59, 0x4b09, [0xb9, 0x99, 0xb4, 0x4d, 0x73, 0xf0, 0x9b, 0x24]);
+        let list_iid = guid(0x5b160d0f, 0xac1b, 0x4185, [0x8b, 0xa8, 0xb3, 0xae, 0x42, 0xa5, 0xa4, 0x55]);
+        let mut queue = null;
+        let queue_desc = [0u32; 4];
+        assert_eq!(crate::queue::create(null, queue_desc.as_ptr().cast(), &queue_iid, &mut queue), S_OK);
+        let new_list = || {
+            let (mut allocator, mut list) = (null, null);
+            assert_eq!(crate::list::create_allocator(null, 0, &allocator_iid, &mut allocator), S_OK);
+            assert_eq!(crate::list::create_list(null, 0, 0, allocator, null, &list_iid, &mut list), S_OK);
+            list
+        };
+        #[repr(C)]
+        struct Location {
+            resource: This,
+            kind: u32,
+            footprint: PlacedFootprint,
+        }
+        let rows = |side: u32| PlacedFootprint {
+            offset: 0,
+            format: RGBA8,
+            width: side,
+            height: side,
+            depth: 1,
+            row_pitch: 256,
+        };
+        let level = |resource: This, level: u64| Location {
+            resource,
+            kind: 0,
+            footprint: PlacedFootprint { offset: level, ..rows(0) },
+        };
+        type Copy = extern "system" fn(This, *const Location, u32, u32, u32, *const Location, *const u8);
+        let copy = |list: This, to: &Location, from: &Location| {
+            slot::<Copy>(list, 0x80)(list, to, 0, 0, 0, from, null.cast());
+        };
+        let close = |list: This| {
+            crate::list::thin::for_external(list).unwrap();
+            slot::<extern "system" fn(This) -> HRESULT>(list, 0x48)(list);
+        };
+        let reads = |image: This| {
+            let list = new_list();
+            copy(list, &level(read_into, 0), &level(image, 0));
+            close(list);
+            list
+        };
+        let copies = |image: This, levels: &[u64]| {
+            let list = new_list();
+            for &l in levels {
+                let from = Location { resource: source, kind: 1, footprint: rows(8 >> l) };
+                copy(list, &level(image, l), &from);
+            }
+            close(list);
+            list
+        };
+        let submit = |list: This| {
+            slot::<extern "system" fn(This, u32, *const This)>(queue, 0x50)(queue, 1, &list);
+            crate::queue::before_sync();
+        };
+        let held = |image: This, l: u32| -> u8 {
+            use windows::core::Interface;
+            let side = 8usize >> l;
+            let bytes = 256 * (side - 1) + 4 * side;
+            let readback = host.read_back_buffer(bytes as u64).unwrap();
+            let host_image = host_resource(image).unwrap();
+            let back = host.new_list().unwrap();
+            let out_to = Location {
+                resource: readback.as_raw().cast_const().cast(),
+                kind: 1,
+                footprint: rows(side as u32),
+            };
+            let out_from = level(host_image.as_raw().cast_const().cast(), u64::from(l));
+            // SAFETY: open list, live resources, in-bounds readback.
+            unsafe {
+                if let Some((_, before)) = host_transition(image, 0x800) {
+                    back.list.ResourceBarrier(&[crate::host::transition(
+                        host_image,
+                        D3D12_RESOURCE_STATES(before as i32),
+                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    )]);
+                }
+                back.list
+                    .CopyTextureRegion((&raw const out_to).cast(), 0, 0, 0, (&raw const out_from).cast(), None);
+                back.close();
+                host.execute(&[&back]);
+                let mut mapped = std::ptr::null_mut();
+                readback.Map(0, None, Some(&mut mapped)).unwrap();
+                let read = std::slice::from_raw_parts(mapped.cast::<u8>(), bytes);
+                let first = read[0];
+                for row in 0..side {
+                    assert!(
+                        read[row * 256..][..4 * side].iter().all(|&b| b == first),
+                        "level {l}, row {row}: one value"
+                    );
+                }
+                readback.Unmap(0, None);
+                first
+            }
+        };
+
+        fill(baked, 0x11);
+        let draws = reads(baked);
+        let bake = copies(baked, &[0, 1]);
+        submit(bake);
+        fill(baked, 0x22);
+        submit(draws);
+        assert_eq!(
+            (held(baked, 0), held(baked, 1)),
+            (COPIED, COPIED),
+            "the upload asked for before the bake landed over it"
+        );
+
+        fill(streamed, 0x11);
+        let draws = reads(streamed);
+        let small = copies(streamed, &[1]);
+        submit(small);
+        fill(streamed, 0x22);
+        submit(draws);
+        assert_eq!((held(streamed, 0), held(streamed, 1)), (0x22, COPIED));
+        fill(streamed, 0x33);
+        submit(reads(streamed));
+        assert_eq!((held(streamed, 0), held(streamed, 1)), (0x33, COPIED));
     }
 }

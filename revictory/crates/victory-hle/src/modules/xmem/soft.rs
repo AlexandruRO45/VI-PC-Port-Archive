@@ -1081,25 +1081,37 @@ fn apply(physical: &mut Physical, wanted: Vec<(usize, Option<Slice>)>) {
         CHANGING.set(false);
     }
     count(0, changed.len() as u64);
-    // The notes, as for a mapping (`super::prepare`, `super::tell`).
+    // The notes, as for a mapping (`super::prepare`, `super::tell`); runs of
+    // addresses told at once, as their guards' lock is waited for each time.
+    let all_runs: Vec<(usize, usize)> = runs({
+        let mut at: Vec<usize> = changed.iter().map(|c| c.0).collect();
+        at.sort_unstable();
+        at.into_iter()
+    });
     let shown: Vec<(usize, usize)> = runs({
         let mut at: Vec<usize> = changed.iter().filter(|c| c.2.is_some()).map(|c| c.0).collect();
         at.sort_unstable();
         at.into_iter()
     });
-    for (at, old, new) in changed {
-        {
-            let mut shown = super::shown_mut();
-            if let Some(old) = &old {
-                shown.forget(at, PAGE, old);
+    {
+        let mut shown_map = super::shown_mut();
+        for (at, old, new) in &changed {
+            if let Some(old) = old {
+                shown_map.forget(*at, PAGE, old);
             }
-            if let Some(new) = &new {
-                shown.note(at, PAGE, new);
+            if let Some(new) = new {
+                shown_map.note(*at, PAGE, new);
             }
         }
-        victory_gpu::title_memory_unmapping(at, PAGE);
-        if let Some(new) = &new {
-            victory_gpu::title_memory_remapped(at, PAGE);
+    }
+    for (at, n) in all_runs {
+        victory_gpu::title_memory_unmapping(at, n * PAGE);
+    }
+    for &(at, n) in &shown {
+        victory_gpu::title_memory_remapped(at, n * PAGE);
+    }
+    for (at, _, new) in changed {
+        if let Some(new) = new {
             victory_gpu::title_memory_view(
                 at,
                 PAGE,

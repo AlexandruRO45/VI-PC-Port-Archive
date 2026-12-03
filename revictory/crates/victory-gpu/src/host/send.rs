@@ -327,7 +327,7 @@ impl Own {
                 state = Some(write);
             }
             if let Some(was) = state
-                && hashed
+                && (hashed || has_pairs)
             {
                 last.push(transition(buffer, was, read));
             }

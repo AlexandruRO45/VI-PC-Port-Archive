@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 
+use victory_shader::emit::host::GpuVendor;
+
 pub(super) type Set = &'static [(&'static str, &'static str)];
 
 const BASE: Set = &[
@@ -29,6 +31,10 @@ const RAY_TRACING: Set = &[("VICTORY_BVH_BUILDER", "1")];
 const BORDERLESS: Set = &[("VICTORY_BORDERLESS", "1")];
 const SKIP_INTRO: Set = &[("VICTORY_SKIP_BINK", "intro")];
 const FRAMEGEN: Set = &[("VICTORY_FSR_FRAMEGEN", "1")];
+const DLSS: Set = &[("VICTORY_DLSS", "1")];
+const NO_DLSS: Set = &[("VICTORY_DLSS", "0")];
+const DLSS_FRAMEGEN: Set = &[("VICTORY_DLSS_FRAMEGEN", "1"), ("VICTORY_FSR_FRAMEGEN", "0")];
+const NO_DLSS_FRAMEGEN: Set = &[("VICTORY_DLSS_FRAMEGEN", "0")];
 const FAST: Set = &[
     ("VICTORY_PORT_GUARD", "1"),
     ("VICTORY_PORT_JOURNAL", "1"),
@@ -63,6 +69,60 @@ const GPU_OPT: Set = &[
     ("VICTORY_CARD_BUFFERS_MIN_KB", "256"),
     ("VICTORY_LEGACY_MUL", "data"),
     ("VICTORY_SUBMIT_PREP", "full"),
+    ("VICTORY_PORT_CBV", "1"),
+    ("VICTORY_WINDOWS_BAR_MB", "1024"),
+    ("VICTORY_SHADER_OPT", "255"),
+    ("VICTORY_FAST_MATH", "1"),
+    ("VICTORY_NATIVE_FP16", "1"),
+    ("VICTORY_MESH_SPLIT", "0"),
+    ("VICTORY_JOIN_BORROW", "1"),
+    ("VICTORY_POOL_BLOCK_MB", "16"),
+    ("VICTORY_RIPE_BLOCKS", "4"),
+    ("VICTORY_CARD_AWAKE", "0"),
+    ("VICTORY_RECOMP", "2"),
+];
+const GPU_OPT_NO_RT: Set = &[("VICTORY_RT_PRESET", "nort")];
+/// NVIDIA compatibility overrides (`VICTORY_NVIDIA=1`, auto-enabled on NVIDIA
+/// GPUs): keeps D3D12-compliant mesh splitting, uses 256-byte `cbv_direct`
+/// with full constant-ring alignment (`VICTORY_TITLE_CBV_ALIGN=all`, 96 pages)
+/// instead of raw twins on 1M-capped descriptor heaps, disables PCIe-L0
+/// `VICTORY_PORT_CONSTANTS` so large buffers (`>= 64 KiB`, up to 1536 MiB)
+/// stay in VRAM without two-sided window copies (`VICTORY_CARD_WINDOWS_MB=0`,
+/// ReBAR handles hot windows), fetches card readbacks in order on the direct
+/// queue (`VICTORY_RELAY_COPY=0`) so async copy-queue fetches never tear live
+/// culling/indirect pools, leaves large write-combined and non-coherent shader
+/// outputs on the card (`VICTORY_WC_NO_BACK=1`, `MIN_KB=1024`,
+/// `VICTORY_NONCOHERENT_NO_BACK=1`), disables pre-allocated empty texture
+/// blocks (`VICTORY_RIPE_BLOCKS=0`), enables finer heap sync
+/// (`VICTORY_SYNC_FINE=1`), and selects FSR 3.1 frame generation.
+const NVIDIA: Set = &[
+    ("VICTORY_NVIDIA", "1"),
+    ("VICTORY_MESH_SPLIT", "1"),
+    ("VICTORY_PORT_CBV", "0"),
+    ("VICTORY_PORT_CONSTANTS", "0"),
+    ("VICTORY_SUBMIT_PREP", "0"),
+    ("VICTORY_RELAY_COPY", "0"),
+    ("VICTORY_TITLE_CBV_ALIGN", "all"),
+    ("VICTORY_TITLE_RING_PAGES", "96"),
+    ("VICTORY_CARD_BUFFERS_MIN_KB", "64"),
+    ("VICTORY_CARD_BUFFERS_MB", "1536"),
+    ("VICTORY_CARD_WINDOWS_MB", "0"),
+    ("VICTORY_RIPE_BLOCKS", "0"),
+    ("VICTORY_SYNC_FINE", "1"),
+    ("VICTORY_WC_NO_BACK", "1"),
+    ("VICTORY_WC_NO_BACK_MIN_KB", "1024"),
+    ("VICTORY_NONCOHERENT_NO_BACK", "1"),
+    ("VICTORY_LEAVE_OUT", "02384a60fda6f2d0,731a39171b568298"),
+    ("VICTORY_FRAMEGEN_VERSION", "3"),
+];
+const NO_NVIDIA: Set = &[("VICTORY_NVIDIA", "0")];
+const PC_QUALITY: Set = &[
+    (
+        "VICTORY_TITLE_QUALITY",
+        "directionalShadowQuality=1,localShadowQuality=1,volumetricsQuality=2,volumetricsRaymarchQuality=0,waterQuality=2,decalQuality=1,computeScratchQuality=1",
+    ),
+    ("VICTORY_SMALL_CULL", "1.35"),
+    ("VICTORY_LOD_SCALE", "0.85"),
 ];
 const FAST_SOFT: Set =
     &[("VICTORY_INDIRECT_BATCH_WIDE", "1"), ("VICTORY_CLAMP_SCAN", "1"), ("VICTORY_JOIN_SEND", "1")];
@@ -83,18 +143,28 @@ pub(super) struct Choices {
     /// An index of [`PROFILES`].
     pub fsr: usize,
     pub fsr4: bool,
+    /// Use NVIDIA DLSS Super Resolution (via Streamline) in place of AMD FSR.
+    pub dlss: bool,
     pub framegen: bool,
     /// Frame generation by FSR 3.1 where FSR 4's is offered too.
     pub framegen_3: bool,
+    /// NVIDIA DLSS Frame Generation multiplier: `0` = AMD FSR FG, `2`/`3`/`4` = DLSS FG 2x/3x/4x.
+    pub dlss_fg: u8,
     /// Milliseconds, as `VICTORY_FRAME_INTERVAL_MS` takes them.
     pub cap: String,
     pub series_s: bool,
     pub borderless: bool,
     pub ray_tracing: bool,
+    pub pc_quality: bool,
     pub fast: bool,
     pub stream: bool,
     pub soft: bool,
     pub gpu_opt: bool,
+    /// `VICTORY_NVIDIA`: NVIDIA compatibility mode (auto-enabled on NVIDIA GPUs).
+    pub nvidia: bool,
+    /// Explicit DXGI adapter name for multi-GPU PCs (`VICTORY_D3D12_ADAPTER`);
+    /// empty lets DXGI pick the preferred high-VRAM adapter automatically.
+    pub adapter: String,
     /// `VICTORY_INPLACE`: 0 = off, 1 = windows, 2 = windows + title buffers.
     pub inplace: u8,
     /// Index of [`THREAD_PROFILES`] (`VICTORY_THIN_THREADS` / `VICTORY_WIDE_THREADS`).
@@ -110,9 +180,9 @@ pub(super) struct Choices {
 
 pub(super) const PROFILES: [(&str, &str); 4] = [
     ("off", "Game's own upscaler"),
-    ("quality", "FSR Quality (1440p to 4K)"),
-    ("balanced", "FSR Balanced (1270p to 4K)"),
-    ("performance", "FSR Performance (1080p to 4K)"),
+    ("quality", "Quality (1440p to 4K)"),
+    ("balanced", "Balanced (1270p to 4K)"),
+    ("performance", "Performance (1080p to 4K)"),
 ];
 pub(super) const CAPS: [(&str, &str); 4] =
     [("33.333", "30 fps"), ("25.000", "40 fps"), ("16.667", "60 fps"), ("0.000", "Uncapped")];
@@ -154,22 +224,60 @@ impl Default for Choices {
             exe: String::new(),
             fsr: 0,
             fsr4: true,
+            dlss: false,
             framegen: false,
             framegen_3: false,
+            dlss_fg: 0,
             cap: CAPS[0].0.into(),
             series_s: false,
             borderless: false,
             ray_tracing: false,
+            pc_quality: true,
             fast: true,
             stream: true,
             soft: true,
-            gpu_opt: false,
-            inplace: 0,
+            gpu_opt: true,
+            nvidia: false,
+            adapter: String::new(),
+            inplace: 1,
             threads: 0,
             log: true,
             skip_intro: false,
             prepare: false,
             extra: String::new(),
+        }
+    }
+}
+
+impl Choices {
+    /// Recommended defaults tailored to the detected GPU vendor: on NVIDIA
+    /// adapters, NVIDIA compatibility mode is enabled by default alongside
+    /// NVIDIA DLSS + DLSS Frame Generation (2x) and safe in-place settings.
+    pub(super) fn default_for(vendor: Option<GpuVendor>) -> Self {
+        let mut c = Self::default();
+        if let Some(v) = vendor {
+            c.apply_vendor_defaults(v);
+        }
+        c
+    }
+
+    /// Applies vendor-recommended settings (used both on initial auto-detect
+    /// and when switching between GPUs in a multi-GPU system).
+    pub(super) fn apply_vendor_defaults(&mut self, vendor: GpuVendor) {
+        if vendor.is_nvidia() {
+            self.nvidia = true;
+            self.fsr4 = false;
+            self.dlss = true;
+            self.framegen_3 = true;
+            self.dlss_fg = 2;
+            self.inplace = 0;
+        } else {
+            self.nvidia = false;
+            self.fsr4 = true;
+            self.dlss = false;
+            self.framegen_3 = false;
+            self.dlss_fg = 0;
+            self.inplace = 1;
         }
     }
 }
@@ -194,20 +302,41 @@ pub(super) fn with_line(text: &str, key: &str, value: &str) -> String {
 impl Choices {
     /// From the launcher's own file and the in-game menu's (`overlay.txt`),
     /// which holds what both can change.
+    #[cfg(test)]
     pub(super) fn read(own: &str, menu: &str) -> Choices {
+        Self::read_for(own, menu, None)
+    }
+
+    /// As [`Self::read`], starting from the detected GPU vendor's defaults
+    /// (`Choices::default_for`) and automatically setting `nvidia` from the
+    /// detected/selected GPU vendor whenever one is known.
+    pub(super) fn read_for(own: &str, menu: &str, vendor: Option<GpuVendor>) -> Choices {
         let (own, menu) = (lines(own), lines(menu));
-        let mut c = Choices::default();
+        let mut c = Choices::default_for(vendor);
         let on = |key: &str, unset: bool| own.get(key).map_or(unset, |v| v == "1");
         c.exe = own.get("exe").cloned().unwrap_or_default();
         c.extra = own.get("extra").cloned().unwrap_or_default();
+        c.dlss = on("dlss", c.dlss);
         c.framegen_3 = on("framegen_3", c.framegen_3);
+        if let Some(v) = own.get("dlss_fg").and_then(|v| v.parse::<u8>().ok()) {
+            c.dlss_fg = match v {
+                2..=4 => v,
+                _ => 0,
+            };
+        }
         c.series_s = on("series_s", c.series_s);
         c.borderless = on("borderless", c.borderless);
         c.ray_tracing = on("ray_tracing", c.ray_tracing);
+        c.pc_quality = on("pc_quality", c.pc_quality);
         c.fast = on("fast", c.fast);
         c.stream = on("stream", c.stream);
         c.soft = on("soft", c.soft);
         c.gpu_opt = on("gpu_opt", c.gpu_opt);
+        c.nvidia = match vendor {
+            Some(v) => v.is_nvidia(),
+            None => on("nvidia", c.nvidia),
+        };
+        c.adapter = own.get("adapter").cloned().unwrap_or_default();
         if let Some(v) = own.get("inplace").and_then(|v| v.parse::<u8>().ok()) {
             c.inplace = v.min(2);
         }
@@ -234,17 +363,26 @@ impl Choices {
     pub(super) fn own(&self) -> String {
         let bit = |b: bool| if b { "1" } else { "0" };
         let inplace = self.inplace.min(2).to_string();
+        let dlss_fg = match self.dlss_fg {
+            2..=4 => self.dlss_fg.to_string(),
+            _ => "0".to_owned(),
+        };
         let threads = THREAD_PROFILES.get(self.threads).map_or("auto", |(k, _)| *k);
         let all = [
             ("exe", self.exe.as_str()),
+            ("dlss", bit(self.dlss)),
             ("framegen_3", bit(self.framegen_3)),
+            ("dlss_fg", dlss_fg.as_str()),
             ("series_s", bit(self.series_s)),
             ("borderless", bit(self.borderless)),
             ("ray_tracing", bit(self.ray_tracing)),
+            ("pc_quality", bit(self.pc_quality)),
             ("fast", bit(self.fast)),
             ("stream", bit(self.stream)),
             ("soft", bit(self.soft)),
             ("gpu_opt", bit(self.gpu_opt)),
+            ("nvidia", bit(self.nvidia)),
+            ("adapter", self.adapter.as_str()),
             ("inplace", inplace.as_str()),
             ("threads", threads),
             ("log", bit(self.log)),
@@ -273,6 +411,9 @@ impl Choices {
         if self.ray_tracing {
             put(RAY_TRACING);
         }
+        if self.pc_quality {
+            put(PC_QUALITY);
+        }
         if self.borderless {
             put(BORDERLESS);
         }
@@ -293,9 +434,22 @@ impl Choices {
         }
         if self.gpu_opt {
             put(GPU_OPT);
+            if !self.ray_tracing {
+                put(GPU_OPT_NO_RT);
+            }
         }
+        put(if self.nvidia { NVIDIA } else { NO_NVIDIA });
         let fsr_on = self.fsr != 0 && !self.series_s;
-        if self.framegen && fsr_on {
+        let dlss_fg_on = self.framegen && fsr_on && self.dlss_fg >= 2;
+        let dlss_on = fsr_on && (self.dlss || dlss_fg_on);
+        let fsr_fg_on = self.framegen && fsr_on && !dlss_fg_on;
+        put(if dlss_on { DLSS } else { NO_DLSS });
+        if dlss_fg_on {
+            put(DLSS_FRAMEGEN);
+        } else {
+            put(NO_DLSS_FRAMEGEN);
+        }
+        if fsr_fg_on {
             put(FRAMEGEN);
         }
         if self.gpu_opt {
@@ -314,14 +468,20 @@ impl Choices {
             set(DRED, if self.fast { "faults" } else { "light" });
         }
         // (Named always, so what the menu saved for a next start does not
-        // go before what is chosen here. FSR 4K is Series X only.)
+        // go before what is chosen here. FSR/DLSS 4K is Series X only.)
         set("VICTORY_FSR_4K", if fsr_on { PROFILES[self.fsr].0 } else { "0" });
         set("VICTORY_FSR_VERSION", if self.fsr4 { "4" } else { "3" });
-        if !(self.framegen && fsr_on) {
+        if !fsr_fg_on {
             set("VICTORY_FSR_FRAMEGEN", "0");
+        }
+        if dlss_fg_on {
+            set("VICTORY_DLSS_FG_MULT", &self.dlss_fg.clamp(2, 4).to_string());
         }
         if self.framegen_3 {
             set("VICTORY_FRAMEGEN_VERSION", "3");
+        }
+        if !self.adapter.trim().is_empty() {
+            set("VICTORY_D3D12_ADAPTER", self.adapter.trim());
         }
         set("VICTORY_FRAME_INTERVAL_MS", &self.cap);
         out.extend(extra(&self.extra));
@@ -365,7 +525,7 @@ mod tests {
     #[test]
     fn the_settings_are_those_of_the_script() {
         let mut ours: std::collections::BTreeSet<(String, String)> = [
-            BASE, SAFE, NOT_SAFE, RAY_TRACING, BORDERLESS, SKIP_INTRO, FRAMEGEN, FAST, FAST_SOFT, GPU_OPT, CBV, STREAM, SOFT, MEMORY,
+            BASE, SAFE, NOT_SAFE, RAY_TRACING, PC_QUALITY, BORDERLESS, SKIP_INTRO, FRAMEGEN, DLSS, NO_DLSS, DLSS_FRAMEGEN, NO_DLSS_FRAMEGEN, FAST, FAST_SOFT, GPU_OPT, GPU_OPT_NO_RT, NVIDIA, NO_NVIDIA, CBV, STREAM, SOFT, MEMORY,
         ]
         .iter()
         .flat_map(|set| set.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())))
@@ -381,16 +541,21 @@ mod tests {
             exe: r"C:\a b\game.exe".into(),
             fsr: 2,
             fsr4: false,
+            dlss: true,
             framegen: true,
             framegen_3: true,
+            dlss_fg: 3,
             cap: "16.667".into(),
             series_s: true,
             borderless: true,
             ray_tracing: true,
+            pc_quality: false,
             fast: false,
             stream: false,
             soft: false,
             gpu_opt: true,
+            nvidia: true,
+            adapter: "NVIDIA GeForce RTX 4070 SUPER".into(),
             inplace: 2,
             threads: 4,
             log: false,
@@ -402,11 +567,59 @@ mod tests {
         assert!(menu.contains("cheats=1\n"), "the menu's other settings stay: {menu}");
         assert_eq!(Choices::read(&c.own(), &menu), c);
         assert_eq!(Choices::read("", ""), Choices::default());
+        // Auto-detect enables NVIDIA mode, DLSS, DLSS FG (2x), and safe in-place on NVIDIA GPUs.
+        let nv = Choices::read_for("", "", Some(GpuVendor::Nvidia));
+        assert!(nv.nvidia && !nv.fsr4 && nv.dlss && nv.dlss_fg == 2 && nv.framegen_3 && nv.inplace == 0);
+        let nv_env = nv.settings(false);
+        assert_eq!(nv_env["VICTORY_NVIDIA"], "1");
+        assert_eq!(nv_env["VICTORY_MESH_SPLIT"], "1");
+        assert_eq!(nv_env["VICTORY_PORT_CBV"], "0");
+        assert_eq!(nv_env["VICTORY_PORT_CONSTANTS"], "0");
+        assert_eq!(nv_env["VICTORY_SUBMIT_PREP"], "0");
+        assert_eq!(nv_env["VICTORY_RELAY_COPY"], "0");
+        assert_eq!(nv_env["VICTORY_TITLE_CBV_ALIGN"], "all");
+        assert_eq!(nv_env["VICTORY_TITLE_RING_PAGES"], "96");
+        assert!(!nv_env.contains_key("VICTORY_CARD_ALL"));
+        assert_eq!(nv_env["VICTORY_CARD_BUFFERS_MIN_KB"], "64");
+        assert_eq!(nv_env["VICTORY_CARD_BUFFERS_MB"], "1536");
+        assert_eq!(nv_env["VICTORY_CARD_WINDOWS_MB"], "0");
+        assert_eq!(nv_env["VICTORY_RIPE_BLOCKS"], "0");
+        assert_eq!(nv_env["VICTORY_SYNC_FINE"], "1");
+        assert_eq!(nv_env["VICTORY_WC_NO_BACK"], "1");
+        assert_eq!(nv_env["VICTORY_WC_NO_BACK_MIN_KB"], "1024");
+        assert_eq!(nv_env["VICTORY_NONCOHERENT_NO_BACK"], "1");
+        assert_eq!(nv_env["VICTORY_LEAVE_OUT"], "02384a60fda6f2d0,731a39171b568298");
+        assert!(!nv_env.contains_key("VICTORY_INDIRECT_CLAMP"));
+        assert_eq!(nv_env["VICTORY_FRAMEGEN_VERSION"], "3");
+        assert_eq!(nv_env["VICTORY_FSR_VERSION"], "3");
+        assert_eq!(nv_env["VICTORY_DLSS"], "0"); // upscaler profile is Off until chosen
+        assert_eq!(nv_env["VICTORY_DLSS_FRAMEGEN"], "0");
+        assert!(!nv_env.contains_key("VICTORY_INPLACE"));
+        // With a 4K upscaling profile and frame generation enabled on NVIDIA, DLSS + DLSS FG activate.
+        let nv_dlss = Choices { fsr: 1, framegen: true, dlss_fg: 4, ..nv };
+        let nv_dlss_env = nv_dlss.settings(false);
+        assert_eq!(nv_dlss_env["VICTORY_FSR_4K"], "quality");
+        assert_eq!(nv_dlss_env["VICTORY_DLSS"], "1");
+        assert_eq!(nv_dlss_env["VICTORY_DLSS_FRAMEGEN"], "1");
+        assert_eq!(nv_dlss_env["VICTORY_DLSS_FG_MULT"], "4");
+        assert_eq!(nv_dlss_env["VICTORY_FSR_FRAMEGEN"], "0");
+        // Detected GPU vendor always controls NVIDIA mode (saved `nvidia=` cannot override it).
+        let nv_saved_off = Choices::read_for("nvidia=0\n", "", Some(GpuVendor::Nvidia));
+        assert!(nv_saved_off.nvidia);
+        assert_eq!(nv_saved_off.settings(false)["VICTORY_NVIDIA"], "1");
+        let amd_saved_on = Choices::read_for("nvidia=1\n", "", Some(GpuVendor::Amd));
+        assert!(!amd_saved_on.nvidia);
+        assert_eq!(amd_saved_on.settings(false)["VICTORY_NVIDIA"], "0");
+        // AMD defaults keep NVIDIA mode and DLSS off.
+        let amd = Choices::read_for("", "", Some(GpuVendor::Amd));
+        assert!(!amd.nvidia && amd.fsr4 && !amd.dlss && amd.dlss_fg == 0 && !amd.framegen_3 && amd.inplace == 1);
+        assert_eq!(amd.settings(false)["VICTORY_NVIDIA"], "0");
+        assert_eq!(amd.settings(false)["VICTORY_DLSS"], "0");
     }
 
     #[test]
     fn what_a_run_gets() {
-        let c = Choices { fsr: 1, framegen: true, ..Choices::default() };
+        let c = Choices { fsr: 1, framegen: true, gpu_opt: false, inplace: 0, ..Choices::default() };
         let s = c.settings(false);
         assert_eq!(s["VICTORY_FSR_4K"], "quality");
         assert_eq!(s["VICTORY_FSR_VERSION"], "4");
@@ -419,15 +632,34 @@ mod tests {
         assert!(!s.contains_key("VICTORY_JOIN_BARRIERS_MORE"));
         assert!(!s.contains_key("VICTORY_JOIN_CLAMP_BARRIERS"));
         assert!(!s.contains_key(DRED));
-        // Extra GPU optimizations toggle replaces MIN_MB with MIN_KB=256 and sets the extra switches.
-        let opt = Choices { gpu_opt: true, ..Choices::default() }.settings(false);
+        // Defaults have Extra GPU optimizations and In-place Windows (1) enabled.
+        let opt = Choices::default().settings(false);
         assert_eq!(opt["VICTORY_JOIN_BARRIERS_MORE"], "1");
         assert_eq!(opt["VICTORY_JOIN_CLAMP_BARRIERS"], "1");
         assert_eq!(opt["VICTORY_TARGET_BARRIERS"], "1");
         assert_eq!(opt["VICTORY_CARD_BUFFERS_MIN_KB"], "256");
         assert_eq!(opt["VICTORY_LEGACY_MUL"], "data");
         assert_eq!(opt["VICTORY_SUBMIT_PREP"], "full");
+        assert_eq!(opt["VICTORY_PORT_CBV"], "1");
+        assert_eq!(opt["VICTORY_SHADER_OPT"], "255");
+        assert_eq!(opt["VICTORY_FAST_MATH"], "1");
+        assert_eq!(opt["VICTORY_NATIVE_FP16"], "1");
+        assert_eq!(opt["VICTORY_MESH_SPLIT"], "0");
+        assert!(!opt.contains_key("VICTORY_INDIRECT_CLAMP"));
+        assert_eq!(opt["VICTORY_CARD_AWAKE"], "0");
+        assert_eq!(opt["VICTORY_RECOMP"], "2");
+        assert_eq!(opt["VICTORY_RT_PRESET"], "nort");
+        assert_eq!(opt["VICTORY_INPLACE"], "1");
+        assert_eq!(opt["VICTORY_SMALL_CULL"], "1.35");
+        assert_eq!(opt["VICTORY_LOD_SCALE"], "0.85");
+        assert!(opt["VICTORY_TITLE_QUALITY"].contains("volumetricsRaymarchQuality=0"));
         assert!(!opt.contains_key("VICTORY_CARD_BUFFERS_MIN_MB"));
+        let stock_q = Choices { pc_quality: false, ..Choices::default() }.settings(false);
+        assert!(!stock_q.contains_key("VICTORY_TITLE_QUALITY"));
+        assert!(!stock_q.contains_key("VICTORY_SMALL_CULL"));
+        assert!(!stock_q.contains_key("VICTORY_LOD_SCALE"));
+        let opt_rt = Choices { ray_tracing: true, ..Choices::default() }.settings(false);
+        assert!(!opt_rt.contains_key("VICTORY_RT_PRESET"));
         // In-place memory & CPU-scaled worker thread profiles.
         assert!(!s.contains_key("VICTORY_INPLACE"));
         let ip = Choices { inplace: 1, threads: 4, ..Choices::default() }.settings(false);
@@ -455,7 +687,7 @@ mod tests {
         let s = Choices { framegen: true, ..Choices::default() }.settings(true);
         assert_eq!((s["VICTORY_FSR_4K"].as_str(), s["VICTORY_FSR_FRAMEGEN"].as_str()), ("0", "0"));
         assert_eq!(s[DRED], "faults");
-        let safe = Choices { fast: false, stream: false, soft: false, ..Choices::default() }.settings(false);
+        let safe = Choices { fast: false, stream: false, soft: false, gpu_opt: false, ..Choices::default() }.settings(false);
         assert_eq!(safe["VICTORY_LAND_ECHO"], "0");
         assert!(!safe.contains_key("VICTORY_THIN"));
         // What is typed in goes over the rest; only our settings.

@@ -262,7 +262,7 @@ void check_startup_image_3d(ID3D12Device* device, const char* vertex_path, const
 //   depth16 == false: DXGI_FORMAT_R32G32B32A32_FLOAT covering four distinct channels per texel, halfway ties
 //                     to even, 1-ULP midpoint neighbours, subnormals, signed zero, overflow and quiet NaNs.
 void check_startup_image_load_d16(ID3D12Device* device, const char* vertex_path, const char* pixel_path,
-                                  bool depth16, std::uint32_t words[64], bool array)
+                                  bool depth16, std::uint32_t words[64], bool array, const char* sampler, bool raw)
 {
     constexpr UINT width = 8, height = 2, d16_mips = 2;
     static constexpr std::uint16_t kDepthTexels[width * height] = {
@@ -301,9 +301,11 @@ void check_startup_image_load_d16(ID3D12Device* device, const char* vertex_path,
     const auto vs = read_blob(vertex_path);
     const auto ps = read_blob(pixel_path);
     constexpr UINT d16_entry_constants = 5;  // ud0..ud3 from FULLSCREEN_VS plus ud4 ('d16unorm16 0')
-    const x2w_startup::TranslatedSamplers no_samplers{};
+    x2w_startup::TranslatedSamplers samplers;
+    if (sampler && (!samplers.read_manifest_line(sampler) || samplers.statics.size() != 1))
+        throw std::runtime_error("Expected one static sampler in the image readback draw");
     ComPtr<ID3D12RootSignature> root;
-    check(x2w_startup::create_translated_root(device, d16_entry_constants, 1, no_samplers, &root),
+    check(x2w_startup::create_translated_root(device, d16_entry_constants, 1, samplers, &root),
           "Create translated image_load d16 root signature");
 
     D3D12_GRAPHICS_PIPELINE_STATE_DESC pd{};
@@ -383,7 +385,19 @@ void check_startup_image_load_d16(ID3D12Device* device, const char* vertex_path,
     D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     ComPtr<ID3D12DescriptorHeap> views, rtvs;
     check(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&views)), "Create image_load d16 SRV heap");
-    device->CreateShaderResourceView(texture.Get(), nullptr, views->GetCPUDescriptorHandleForHeapStart());
+    const auto srv = views->GetCPUDescriptorHandleForHeapStart();
+    if (raw) {
+        // Expose just the first texel's red word as a raw buffer view.
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+        view.Format = DXGI_FORMAT_R32_TYPELESS;
+        view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+        view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        view.Buffer.NumElements = 1;
+        view.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+        device->CreateShaderResourceView(upload.Get(), &view, srv);
+    } else {
+        device->CreateShaderResourceView(texture.Get(), nullptr, srv);
+    }
     hd = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE};
     check(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&rtvs)), "Create image_load d16 RTV heap");
     const auto rtv = rtvs->GetCPUDescriptorHandleForHeapStart();

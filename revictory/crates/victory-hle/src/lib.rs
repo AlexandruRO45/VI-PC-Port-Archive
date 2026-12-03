@@ -25,6 +25,7 @@ pub use title_pump::asked as title_pump_asked;
 mod title_settings;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod title_cheats;
+pub mod bench;
 /// What the title's settings update calls first when the overlay's menu may
 /// change its quality levels (`victory_loader::settings_hook`).
 #[cfg(windows)]
@@ -36,7 +37,10 @@ pub use title_settings::update_hook as title_settings_update_hook;
 #[cfg(windows)]
 pub extern "system" fn title_queue_hook(phase: i32, closure: usize) {
     #[cfg(target_arch = "x86_64")]
-    title_cheats::queue_point(phase, closure);
+    {
+        title_cheats::queue_point(phase, closure);
+        bench::queue_point();
+    }
     #[cfg(not(target_arch = "x86_64"))]
     let _ = (phase, closure);
 }
@@ -61,6 +65,9 @@ pub use victory_gpu::pipeline::known as known_pipelines;
 /// Renderer port #2's switch and marks, for the launcher.
 #[cfg(windows)]
 pub use victory_gpu::port_descriptors;
+/// Surgical recompilation memory classification & periodic telemetry bridge.
+#[cfg(windows)]
+pub use victory_gpu::recomp_mem;
 
 use victory_loader::{ImportResolver, Provenance, Resolution};
 use victory_pe::ImportSymbol;

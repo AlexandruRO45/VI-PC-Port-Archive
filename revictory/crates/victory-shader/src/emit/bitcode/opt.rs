@@ -26,6 +26,8 @@
 //!   with an effect stands between them (another thread's unsynchronised
 //!   store may fall between any two reads or before both: the title's code
 //!   cannot tell which).
+//! - [`DOM_LOADS`]: extends this to raw SRV loads across dominated blocks
+//!   when every path from the first load is free of writes and barriers.
 //!
 //! Which passes run is `emit::shader_opt()` (`VICTORY_SHADER_OPT`), part of
 //! the translation and so of the shader cache's key.
@@ -60,14 +62,17 @@ pub const FIRST: u32 = 32;
 /// the yard's frame replayed turn by turn, dispatches and draws 18.47 -> 18.45
 /// ms (12 loops) and 18.23 -> 18.16 (5 loops): the driver joins the loads.
 pub const WIDE: u32 = 64;
+/// Reuse raw SRV loads across blocks dominated by the original load, while
+/// every path preserves its memory. Opt in (`VICTORY_SHADER_OPT=191`) until
+/// replay timings are verified.
+pub const DOM_LOADS: u32 = 128;
 /// The passes over the module.
-pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS;
+pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | DOM_LOADS;
 /// Every pass.
 pub const ALL: u32 = MODULE | FIRST | WIDE;
-/// The passes that run when nothing says which: every one but [`WIDE`],
-/// which no card has shown a gain for yet (`VICTORY_SHADER_OPT=127` asks
-/// for it).
-pub const DEFAULT: u32 = ALL & !WIDE;
+/// The established passes (`63`). [`WIDE`] (`127`) and [`DOM_LOADS`] (`191`)
+/// can be opted into separately via `VICTORY_SHADER_OPT`.
+pub const DEFAULT: u32 = ALL & !(WIDE | DOM_LOADS);
 
 /// What the instructions a module writes use, of the features a shader
 /// declares by flag (the validator's "flags must match usage").
@@ -87,12 +92,15 @@ pub(crate) struct Usage {
     pub heap_samplers: bool,
     /// A 64-bit atomic.
     pub atomic64: bool,
+    /// A 16-bit floating-point (`half`) or integer (`i16`) value.
+    pub low_precision: bool,
 }
 
 /// What makes two instructions without an effect the same value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Key {
-    Bin(u8, V, V),
+    BufferRead(usize, u32, Vec<V>),
+    Bin(u8, u8, V, V),
     Cast(u8, Ty, V),
     Cmp(u8, V, V),
     Select(V, V, V),
@@ -229,7 +237,7 @@ pub(super) fn effect(f: &Func) -> Effect {
 impl Module {
     /// Runs the clean-up passes named in `passes` ([`ALL`]: every one).
     pub(crate) fn optimise(&mut self, passes: u32) {
-        if passes & (FOLD | REUSE | FACTS | LOADS) != 0 {
+        if passes & (FOLD | REUSE | FACTS | LOADS | DOM_LOADS) != 0 {
             // Values merged in one round can make two joins the same in
             // the next (a loop's registers that only go round), and a
             // branch that goes one way leaves blocks with one way in.
@@ -613,20 +621,41 @@ impl Module {
             },
             _ => return None,
         };
+        if self.strip(a) == self.strip(b) {
+            #[cfg(test)]
+            LEGACY_DROPPED.set(LEGACY_DROPPED.get() + 1);
+            let fm = crate::emit::fast_math();
+            if fm != 0 {
+                self.set_flags(m, fm);
+            }
+            return Some(m);
+        }
         if self.finite_reads && self.nonfinite_cache.is_none() {
             self.nonfinite_cache = Some(self.nonfinite());
         }
         let nf = self.nonfinite_cache.as_deref().unwrap_or(&[]);
         let finite = |x: V| self.bounded_late(x) || self.finite_reads && self.finite_data(x, nf);
+        let nonzero = |x: V| {
+            self.float_k(x).is_some_and(|k| k != 0.0 && k.is_finite())
+                || (self.finite_reads
+                    && (self.floor(x, nf).is_some_and(|f| f > 0.0)
+                        || self.ceiling(x, nf).is_some_and(|c| c < 0.0)))
+        };
         let (fa, fb) = (finite(a), finite(b));
-        if fa && fb {
+        let need_a = !fb && !nonzero(a);
+        let need_b = !fa && !nonzero(b);
+        if !need_a && !need_b {
             #[cfg(test)]
             LEGACY_DROPPED.set(LEGACY_DROPPED.get() + 1);
+            let fm = crate::emit::fast_math();
+            if fm != 0 {
+                self.set_flags(m, fm);
+            }
             return Some(m);
         }
-        let keep = match (fa, fb, ta, tb) {
-            (true, _, Some(t), Some(_)) => t,
-            (_, true, Some(_), Some(t)) => t,
+        let keep = match (need_a, need_b, ta, tb) {
+            (true, false, Some(t), Some(_)) => t,
+            (false, true, Some(_), Some(t)) => t,
             _ => return None,
         };
         self.insts[i as usize].op = Op::Select(keep, zero, m);
@@ -667,6 +696,11 @@ impl Module {
         if let Some(k) = self.float_k(v) {
             return k.is_finite();
         }
+        if let V::Const(i) = v
+            && let Const::Half(bits) = self.consts[i as usize].1
+        {
+            return (bits & 0x7C00) != 0x7C00;
+        }
         self.int_k(v).is_some_and(|(bits, x)| bits != 32 || f32::from_bits(x as u32).is_finite())
     }
 
@@ -694,12 +728,17 @@ impl Module {
     fn may_be_nonfinite(&self, i: usize, nf: &[bool]) -> bool {
         let inst = &self.insts[i];
         let float = matches!(self.types[inst.ty.0 as usize], TypeDef::Float);
+        let half = matches!(self.types[inst.ty.0 as usize], TypeDef::Half);
         let bad = |x: V| !self.finite_data(x, nf);
         match &inst.op {
-            Op::Cast(Cast::Bitcast, x) => bad(*x),
+            Op::Cast(Cast::Bitcast | Cast::FpExt, x) => bad(*x),
+            // Narrowing `f32 -> half` can overflow finite inputs `|x| >= 65520`
+            // to `+-Inf`, so stay conservative.
+            Op::Cast(Cast::FpTrunc, _) => true,
             // Integers made from floats or other integers, and floats from
             // integers.
             Op::Cast(_, _) => false,
+            Op::Bin(_, _, _) if half => true,
             Op::Bin(Bin::SDiv | Bin::UDiv, a, b) if float => {
                 // (A quotient by a constant that is not zero, or by a value
                 // kept above 0, of a number.)
@@ -735,8 +774,8 @@ impl Module {
                 let Some((_, code)) = args.first().and_then(|a| self.int_k(*a)) else { return true };
                 match (code, &args[1..]) {
                     // Inputs and values of other lanes.
-                    (4 | 137 | 89 | 90 | 91, _) => false,
-                    (117 | 118 | 122 | 123, [x, ..]) => bad(*x),
+                    (4 | 81 | 137 | 89 | 90 | 91, _) => false,
+                    (114 | 115 | 116 | 117 | 118 | 119 | 121 | 122 | 123 | 125 | 126, [x, ..]) => bad(*x),
                     // A saturation is a number whatever it is given (no number
                     // gives 0), and so is a clamp between two constants.
                     (7, [_]) => false,
@@ -748,8 +787,14 @@ impl Module {
                     // A square root of a value not below 0; a reciprocal
                     // square root and a logarithm of one kept above 0
                     // (`rsqrt(max(x, 1e-6))`, the normalisations); `exp2` of a
-                    // bounded exponent (`|x| <= 64`, never overflows `f32`).
-                    (21, [x]) => !self.bounded_in(*x, 6, true).is_some_and(|e| e <= 6.0),
+                    // bounded exponent (`<= 64`, never overflows `f32`) or
+                    // `pow(sat, pos_exp)` (`exp2(log2([0, 1]) * pos_exp)`).
+                    (21, [x]) => {
+                        let ok = self.bounded_in(*x, 6, true).is_some_and(|e| e <= 6.0)
+                            || (self.finite_data(*x, nf) && self.ceiling(*x, nf).is_some_and(|hi| hi <= 64.0))
+                            || self.pow_exp_finite(*x, nf);
+                        !ok
+                    }
                     (24, [x]) => !self.floor(*x, nf).is_some_and(|f| f >= 0.0),
                     (23 | 25, [x]) => !self.floor(*x, nf).is_some_and(|f| f > 0.0),
                     // A 16-bit float made and widened again (the 16-bit
@@ -761,13 +806,78 @@ impl Module {
                     _ => float,
                 }
             }
-            // Registers kept in arrays, atomics' old values.
+            // Constant tables (immutable LUTs) and LDS (`space == 3`) are finite
+            // in `finite_data` mode, just like buffer/texture reads; writable
+            // private arrays stay conservative.
+            Op::Load(p) => {
+                let mut cur = *p;
+                for _ in 0..4 {
+                    match cur {
+                        V::Inst(j) => match &self.insts[j as usize].op {
+                            Op::Gep(_, base, _) | Op::Cast(Cast::Bitcast, base) => cur = *base,
+                            _ => break,
+                        },
+                        _ => break,
+                    }
+                }
+                match cur {
+                    V::Global(g) => {
+                        let gl = &self.globals[g as usize];
+                        !(gl.space == 3 || (gl.init.is_some() && !gl.writable))
+                    }
+                    _ => true,
+                }
+            }
+            // Atomics' old values and other effects.
             _ => true,
         }
     }
 
+    /// Whether `x` is a non-NaN `<= 64.0` exponent for `exp2(x)` — in
+    /// particular `log2(base) * exp` (or `legacy_mul(log2(base), exp)`) where
+    /// `base` is in `[0, 1]` (so `log2(base)` is in `[-inf, 0]`, never NaN)
+    /// and `exp` is finite `>= 0` (either strictly `> 0`, or via legacy mul so
+    /// `-inf * 0 = 0`). `exp2(-inf) = 0.0` is finite!
+    fn pow_exp_finite(&self, x: V, nf: &[bool]) -> bool {
+        let log2_of = |v: V| match self.strip(v) {
+            V::Inst(j) => match &self.insts[j as usize].op {
+                Op::Call(_, args) if args.len() == 2 && self.int_k(args[0]).is_some_and(|k| k.1 == 23) => Some(args[1]),
+                _ => None,
+            },
+            _ => None,
+        };
+        let check_base = |base: V| {
+            self.floor(base, nf).is_some_and(|lo| lo >= 0.0)
+                && self.ceiling(base, nf).is_some_and(|hi| hi <= 1.0)
+        };
+        // Direct `log2(base)` with `base` in `[0, 1]` has `log2(base) in [-inf, 0]`.
+        if let Some(base) = log2_of(x)
+            && check_base(base)
+        {
+            return true;
+        }
+        let V::Inst(xi) = self.strip(x) else { return false };
+        let (is_legacy, mul_v) = match self.insts[xi as usize].op {
+            Op::Select(_, zero, m) if self.legacy.contains(&xi) && self.float_k(zero) == Some(0.0) => (true, m),
+            _ => (false, V::Inst(xi)),
+        };
+        let V::Inst(mi) = self.strip(mul_v) else { return false };
+        let Op::Bin(Bin::Mul, p, q) = self.insts[mi as usize].op else { return false };
+        let (base, exp) = match (log2_of(p), log2_of(q)) {
+            (Some(base), _) => (base, q),
+            (_, Some(base)) => (base, p),
+            _ => return false,
+        };
+        if !check_base(base) || !self.finite_data(exp, nf) {
+            return false;
+        }
+        let Some(exp_lo) = self.floor(exp, nf) else { return false };
+        if is_legacy { exp_lo >= 0.0 } else { exp_lo > 0.0 }
+    }
+
     /// `m` is `c × rsqrt(s)` with `c` finite and `s` a sum of squares of
-    /// finite values, `c²` among them.
+    /// finite values, `c²` among them, OR `c × (1.0 / s)` with `s` a sum of
+    /// non-negative finite terms including `c` or `c²`.
     fn normalised(&self, m: V, nf: &[bool]) -> bool {
         let V::Inst(mi) = m else { return false };
         let Op::Bin(Bin::Mul, p, q) = self.insts[mi as usize].op else { return false };
@@ -778,7 +888,27 @@ impl Module {
             },
             _ => None,
         };
-        let (c, s) = match (rsqrt_of(p), rsqrt_of(q)) {
+        let rcp_of = |x: V| match x {
+            V::Inst(j) => match &self.insts[j as usize].op {
+                Op::Bin(Bin::SDiv | Bin::UDiv, num, den) if self.float_k(*num).is_some_and(|k| k.is_finite()) => {
+                    Some(*den)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((c, s)) = match (rsqrt_of(p), rsqrt_of(q)) {
+            (_, Some(s)) => Some((p, s)),
+            (Some(s), _) => Some((q, s)),
+            _ => None,
+        } {
+            if !self.finite_data(c, nf) {
+                return false;
+            }
+            let mut squares = Vec::new();
+            return self.sum_of_squares(s, nf, &mut squares, 8) && squares.contains(&self.strip(c));
+        }
+        let (c, s) = match (rcp_of(p), rcp_of(q)) {
             (_, Some(s)) => (p, s),
             (Some(s), _) => (q, s),
             _ => return false,
@@ -786,8 +916,36 @@ impl Module {
         if !self.finite_data(c, nf) {
             return false;
         }
-        let mut squares = Vec::new();
-        self.sum_of_squares(s, nf, &mut squares, 8) && squares.contains(&self.strip(c))
+        let mut terms = Vec::new();
+        self.sum_of_nonneg(s, nf, &mut terms, 8) && terms.contains(&self.strip(c))
+    }
+
+    /// Whether `s` is a sum of finite non-negative values; collects each summand
+    /// (and squared base) into `out`.
+    fn sum_of_nonneg(&self, s: V, nf: &[bool], out: &mut Vec<V>, depth: u32) -> bool {
+        if let Some(k) = self.float_k(s) {
+            return k.is_finite() && k >= 0.0;
+        }
+        let Some(depth) = depth.checked_sub(1) else { return false };
+        let stripped = self.strip(s);
+        let V::Inst(i) = stripped else { return false };
+        match &self.insts[i as usize].op {
+            Op::Bin(Bin::Add, a, b) => {
+                self.sum_of_nonneg(*a, nf, out, depth) && self.sum_of_nonneg(*b, nf, out, depth)
+            }
+            Op::Bin(Bin::Mul, a, b) if self.strip(*a) == self.strip(*b) => {
+                // Only `a*a / (a*a + ...)` is bounded in `[0, 1]`; unsquared
+                // `a / (a*a + ...)` overflows to `inf` when tiny `a` underflows
+                // `a*a` to `0.0`.
+                out.push(stripped);
+                self.finite_data(*a, nf)
+            }
+            _ if self.finite_data(stripped, nf) && self.floor(stripped, nf).is_some_and(|lo| lo >= 0.0) => {
+                out.push(stripped);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// A float through casts there and back.
@@ -835,6 +993,96 @@ impl Module {
         self.floor_in(v, nf, 8)
     }
 
+    fn ceiling(&self, v: V, nf: &[bool]) -> Option<f32> {
+        self.ceiling_in(v, nf, 8)
+    }
+
+    fn ceiling_in(&self, v: V, nf: &[bool], depth: u32) -> Option<f32> {
+        if let Some(k) = self.float_k(v) {
+            return k.is_finite().then_some(k);
+        }
+        let V::Inst(i) = v else { return None };
+        let depth = depth.checked_sub(1)?;
+        let inst = &self.insts[i as usize];
+        let float = matches!(self.types[inst.ty.0 as usize], TypeDef::Float);
+        let finite = |x: V| self.finite_data(x, nf);
+        let hi = |x: V| self.ceiling_in(x, nf, depth);
+        let lo = |x: V| self.floor_in(x, nf, depth);
+        match &inst.op {
+            Op::Cast(Cast::Bitcast, x) => hi(*x),
+            Op::Bin(Bin::Add, a, b) if float => {
+                let s = hi(*a)? + hi(*b)?;
+                s.is_finite().then_some(s)
+            }
+            Op::Bin(Bin::Sub, a, b) if float => {
+                let d = hi(*a)? - lo(*b)?;
+                d.is_finite().then_some(d)
+            }
+            Op::Bin(Bin::Mul, a, b) if float => {
+                let (la, ha, lb, hb) = (lo(*a), hi(*a), lo(*b), hi(*b));
+                if let (Some(la), Some(ha), Some(lb), Some(hb)) = (la, ha, lb, hb) {
+                    let p = (la * lb).max(la * hb).max(ha * lb).max(ha * hb);
+                    return p.is_finite().then_some(p);
+                }
+                if let (Some(ha), Some(lb)) = (ha, lb)
+                    && ha <= 0.0
+                    && lb >= 0.0
+                    && finite(*b)
+                {
+                    return Some(0.0);
+                }
+                if let (Some(la), Some(hb)) = (la, hb)
+                    && la >= 0.0
+                    && hb <= 0.0
+                    && finite(*a)
+                {
+                    return Some(0.0);
+                }
+                None
+            }
+            Op::Select(_, a, b) => Some(hi(*a)?.max(hi(*b)?)),
+            Op::Phi(incoming) if !incoming.is_empty() && !incoming.iter().any(|&(x, _)| x == V::Inst(i)) => {
+                let mut best = f32::NEG_INFINITY;
+                for &(x, _) in incoming {
+                    best = best.max(hi(x)?);
+                }
+                best.is_finite().then_some(best)
+            }
+            Op::Call(_, args) => {
+                let (_, code) = self.int_k(*args.first()?)?;
+                match (code, &args[1..]) {
+                    (36, [a, b]) => match (hi(*a), hi(*b)) {
+                        (Some(ha), Some(hb)) => Some(ha.min(hb)),
+                        (Some(ha), None) if finite(*b) => Some(ha),
+                        (None, Some(hb)) if finite(*a) => Some(hb),
+                        _ => None,
+                    },
+                    (35, [a, b]) => Some(hi(*a)?.max(hi(*b)?)),
+                    (7, [_]) => Some(1.0),
+                    (12 | 13, [x]) => finite(*x).then_some(1.0),
+                    (22, [x]) => finite(*x).then_some(1.0),
+                    (23, [x]) => {
+                        let hx = hi(*x)?;
+                        (hx > 0.0 && lo(*x).is_some_and(|l| l >= 0.0)).then(|| hx.log2())
+                    }
+                    (24, [x]) => {
+                        let hx = hi(*x)?;
+                        (hx >= 0.0 && lo(*x).is_some_and(|l| l >= 0.0)).then(|| hx.sqrt())
+                    }
+                    (130 | 131, [x]) => hi(*x).map(|h| h.clamp(-65504.0, 65504.0)).or_else(|| finite(*x).then_some(65504.0)),
+                    (46, [a, b, c]) => {
+                        let hc = hi(*c)?;
+                        let (la, ha, lb, hb) = (lo(*a)?, hi(*a)?, lo(*b)?, hi(*b)?);
+                        let p = (la * lb).max(la * hb).max(ha * lb).max(ha * hb) + hc;
+                        p.is_finite().then_some(p)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     fn floor_in(&self, v: V, nf: &[bool], depth: u32) -> Option<f32> {
         if let Some(k) = self.float_k(v) {
             return k.is_finite().then_some(k);
@@ -853,10 +1101,15 @@ impl Module {
                 s.is_finite().then_some(s)
             }
             Op::Bin(Bin::Sub, a, b) if float => {
-                let k = self.float_k(*b).filter(|k| k.is_finite())?;
-                let d = of(*a)? - k;
+                let hi_b = self.ceiling_in(*b, nf, depth)?;
+                let d = of(*a)? - hi_b;
                 d.is_finite().then_some(d)
             }
+            Op::Bin(Bin::And, a, b) => match (self.int_k(*a), self.int_k(*b)) {
+                (_, Some((32, 0x7FFF_FFFF))) if finite(*a) => Some(0.0),
+                (Some((32, 0x7FFF_FFFF)), _) if finite(*b) => Some(0.0),
+                _ => None,
+            },
             Op::Bin(Bin::Mul, a, b) if float => {
                 if self.strip(*a) == self.strip(*b) {
                     if !finite(*a) {
@@ -892,9 +1145,22 @@ impl Module {
                     let q = fa / k;
                     return q.is_finite().then_some(q);
                 }
-                of(*b).is_some_and(|fb| fb > 0.0).then_some(0.0)
+                if of(*b).is_some_and(|fb| fb > 0.0) {
+                    // Float division `a / b` can underflow to `0.0` even when
+                    // `a > 0` and `b` is finite, so only `>= 0.0` is sound.
+                    Some(0.0)
+                } else {
+                    None
+                }
             }
-            Op::Select(_, a, b) if float => Some(of(*a)?.min(of(*b)?)),
+            Op::Select(_, a, b) => Some(of(*a)?.min(of(*b)?)),
+            Op::Phi(incoming) if !incoming.is_empty() && !incoming.iter().any(|&(x, _)| x == V::Inst(i)) => {
+                let mut best = f32::INFINITY;
+                for &(x, _) in incoming {
+                    best = best.min(of(x)?);
+                }
+                best.is_finite().then_some(best)
+            }
             Op::Call(_, args) => {
                 let (_, code) = self.int_k(*args.first()?)?;
                 match (code, &args[1..]) {
@@ -907,9 +1173,20 @@ impl Module {
                     (36, [a, b]) => Some(of(*a)?.min(of(*b)?)),
                     (7, [_]) => Some(0.0),
                     (6 | 22, [x]) => finite(*x).then_some(0.0),
-                    (21 | 25, [_]) => finite(v).then_some(0.0),
+                    (21, [x]) => {
+                        if let Some(lo) = of(*x)
+                            && lo >= -126.0
+                            && finite(v)
+                        {
+                            Some(2.0f32.powf(lo).max(f32::MIN_POSITIVE))
+                        } else {
+                            finite(v).then_some(0.0)
+                        }
+                    }
+                    (25, [_]) => finite(v).then_some(f32::MIN_POSITIVE),
                     (24, [x]) => finite(v).then(|| of(*x).filter(|&f| f >= 0.0).map_or(0.0, f32::sqrt)),
                     (26..=29, [x]) => of(*x).and_then(|f| (f >= 0.0).then_some(0.0)),
+                    (130 | 131, [x]) => of(*x).map(|f| f.clamp(-65504.0, 65504.0)),
                     (46, [a, b, c]) => {
                         let fc = of(*c)?;
                         if self.strip(*a) == self.strip(*b) {
@@ -952,8 +1229,10 @@ impl Module {
     /// (`changed` says so).
     fn simplify(&mut self, i: u32, changed: &mut bool) -> Option<V> {
         let ty = self.insts[i as usize].ty;
-        if self.legacy.contains(&i) {
-            return self.legacy_product(i, changed);
+        if self.legacy.contains(&i)
+            && let Some(v) = self.legacy_product(i, changed)
+        {
+            return Some(v);
         }
         match self.insts[i as usize].op {
             Op::Bin(op, a, b) => {
@@ -1115,12 +1394,19 @@ impl Module {
                         }
                         let V::Const(c) = x else { return None };
                         let to_float = matches!(self.types[ty.0 as usize], TypeDef::Float);
+                        let to_half = matches!(self.types[ty.0 as usize], TypeDef::Half);
                         match self.consts[c as usize].1 {
                             Const::Int(bits) if to_float && self.int_bits(from) == Some(32) => {
                                 Some(self.f32(bits as u32))
                             }
                             Const::Float(bits) if self.int_bits(ty) == Some(32) => {
                                 Some(self.int_const(ty, i64::from(bits as i32)))
+                            }
+                            Const::Int(bits) if to_half && self.int_bits(from) == Some(16) => {
+                                Some(self.f16(bits as u16))
+                            }
+                            Const::Half(bits) if self.int_bits(ty) == Some(16) => {
+                                Some(self.int_const(ty, i64::from(bits as i16)))
                             }
                             _ => None,
                         }
@@ -1198,7 +1484,7 @@ impl Module {
                 } else {
                     (*a, *b)
                 };
-                Key::Bin(*op as u8, a, b)
+                Key::Bin(*op as u8, inst.flags, a, b)
             }
             Op::Cast(op, v) => Key::Cast(*op as u8, inst.ty, *v),
             Op::Cmp(p, a, b) => Key::Cmp(*p, *a, *b),
@@ -1217,14 +1503,114 @@ impl Module {
         })
     }
 
-    /// [`FOLD`], [`REUSE`], [`FACTS`] and [`LOADS`]: one walk over the
-    /// dominator tree. Returns whether anything changed.
+    /// Whether instruction `i` can modify or synchronize global buffer memory
+    /// (potentially aliasing a `RawBuffer` SRV): only buffer UAV stores,
+    /// buffer atomics, and global UAV barriers (`dx.op.barrier` with bit 2).
+    /// LDS / private `Op::Store`, `Op::AtomicRmw`, `storeOutput`,
+    /// `textureStore`, and group/LDS-only barriers cannot modify a `RawBuffer` SRV.
+    fn is_global_buffer_write(&self, effects: &[Effect], i: u32) -> bool {
+        if self.class(effects, i) != Effect::Writes {
+            return false;
+        }
+        match &self.insts[i as usize].op {
+            Op::Store(..) | Op::AtomicRmw(..) | Op::CmpXchg(..) => false,
+            Op::Call(f, args) => {
+                let name = self.funcs[*f as usize].name.as_str();
+                let short = name.strip_prefix("dx.op.").unwrap_or(name);
+                if short.starts_with("storeOutput")
+                    || short.starts_with("storePatchConstant")
+                    || short.starts_with("storeVertexOutput")
+                    || short.starts_with("storePrimitiveOutput")
+                    || short.starts_with("setMeshOutputCounts")
+                    || short.starts_with("emitStream")
+                    || short.starts_with("cutStream")
+                    || short.starts_with("discard")
+                    || short.starts_with("textureStore")
+                {
+                    return false;
+                }
+                if short == "barrier" {
+                    // DXIL barrier mode bit 2 = UAV_FENCE_GLOBAL, bit 4 = UAV_FENCE_THREAD_GROUP;
+                    // bit 1 = SYNC_THREAD_GROUP, bit 8 = TGSM_FENCE.
+                    return args.get(1).and_then(|v| self.int_k(*v)).is_none_or(|(_, m)| m & 6 != 0);
+                }
+                true
+            }
+            _ => true,
+        }
+    }
+
+    /// Global-buffer-only memory regions for read-only `RawBuffer` SRVs (`kind 11`,
+    /// including `-Cbv` raw constant buffer twins). If the shader performs no
+    /// global buffer writes at all, returns all zeros (full cross-block &
+    /// cross-loop CSE!).
+    fn srv_memory_regions(&self, tree: &Tree, effects: &[Effect]) -> Vec<usize> {
+        let n = self.blocks.len();
+        let any_global = tree
+            .order
+            .iter()
+            .any(|&b| self.blocks[b].body.iter().any(|&i| self.is_global_buffer_write(effects, i)));
+        if !any_global {
+            return vec![0; n];
+        }
+        let mut entry: Vec<_> = (0..n).collect();
+        let mut exit = vec![None; n];
+        for &b in &tree.order {
+            if let Some((&p, rest)) = tree.preds[b].split_first()
+                && let Some(region) = exit[p]
+                && rest.iter().all(|&p| exit[p] == Some(region))
+            {
+                entry[b] = region;
+            }
+            exit[b] = Some(
+                self.blocks[b]
+                    .body
+                    .iter()
+                    .rev()
+                    .find(|&&i| self.is_global_buffer_write(effects, i))
+                    .map_or(entry[b], |&i| n + i as usize),
+            );
+        }
+        entry
+    }
+
+    fn raw_srv_key(&self, i: u32, region: usize) -> Option<Key> {
+        let Op::Call(f, args) = &self.insts[i as usize].op else {
+            return None;
+        };
+        if !self.funcs[*f as usize].name.starts_with("dx.op.rawBufferLoad.") {
+            return None;
+        }
+        let V::Inst(handle) = *args.get(1)? else {
+            return None;
+        };
+        let Op::Call(annotate, a) = &self.insts[handle as usize].op else {
+            return None;
+        };
+        if self.funcs[*annotate as usize].name != "dx.op.annotateHandle" {
+            return None;
+        }
+        let V::Const(props) = *a.get(2)? else {
+            return None;
+        };
+        let Const::Aggregate(words) = &self.consts[props as usize].1 else {
+            return None;
+        };
+        // RawBuffer SRV (kind 11), no UAV/coherent/ROV flags. Handle, offset,
+        // mask and alignment must all be identical to the dominating operation.
+        (self.int_k(V::Const(*words.first()?)) == Some((32, 11)))
+            .then(|| Key::BufferRead(region, *f, args.clone()))
+    }
+
+    /// [`FOLD`], [`REUSE`], [`FACTS`], [`LOADS`] and [`DOM_LOADS`]: one walk
+    /// over the dominator tree. Returns whether anything changed.
     fn merge(&mut self, passes: u32) -> bool {
         if self.blocks.is_empty() {
             return false;
         }
         let effects = self.effects();
         let tree = self.dominator_tree();
+        let regions = (passes & DOM_LOADS != 0).then(|| self.srv_memory_regions(&tree, &effects));
         let mut repl: Vec<Option<V>> = vec![None; self.insts.len()];
         let mut changed = false;
         // Joins of one value: until none is left (one gone can leave
@@ -1307,6 +1693,7 @@ impl Module {
                 Some(false) => no,
                 None => v,
             };
+            let mut region = regions.as_ref().map_or(0, |r| r[b]);
             read.clear();
             // Two joins of the same values from the same blocks are one.
             if passes & REUSE != 0 && self.blocks[b].phis.len() > 1 {
@@ -1362,10 +1749,14 @@ impl Module {
                     continue;
                 }
                 let class = self.class(&effects, i);
-                if passes & REUSE != 0
-                    && class == Effect::Pure
-                    && let Some(key) = self.key(i)
-                {
+                let across = if passes & REUSE != 0 && class == Effect::Pure {
+                    self.key(i)
+                } else if regions.is_some() && class == Effect::Reads {
+                    self.raw_srv_key(i, region)
+                } else {
+                    None
+                };
+                if let Some(key) = across {
                     if let Some(&first) = known.get(&key) {
                         repl[i as usize] = Some(first);
                         changed = true;
@@ -1388,6 +1779,9 @@ impl Module {
                     read.insert(key, V::Inst(i));
                 }
                 if class == Effect::Writes {
+                    if self.is_global_buffer_write(&effects, i) {
+                        region = self.blocks.len() + i as usize;
+                    }
                     read.clear();
                 }
                 kept.push(i);
@@ -1525,6 +1919,7 @@ impl Module {
         let mut u = Usage::default();
         let reached = self.reached();
         let wide = |ty: Ty| self.types[ty.0 as usize] == TypeDef::Int(64);
+        let low16 = |ty: Ty| matches!(self.types[ty.0 as usize], TypeDef::Half | TypeDef::Int(16));
         // The first field of a handle's annotation: its kind, with the UAV
         // bit; the second: the component type and count.
         let annotation = |h: V| -> Option<(i64, i64)> {
@@ -1553,7 +1948,12 @@ impl Module {
             for &i in blk.phis.iter().chain(&blk.body) {
                 let inst = &self.insts[i as usize];
                 u.int64 |= wide(inst.ty);
-                for_each_operand(&inst.op, |v| u.int64 |= wide(self.type_of(v)));
+                u.low_precision |= low16(inst.ty);
+                for_each_operand(&inst.op, |v| {
+                    let t = self.type_of(v);
+                    u.int64 |= wide(t);
+                    u.low_precision |= low16(t);
+                });
                 let Op::Call(f, args) = &inst.op else {
                     continue;
                 };
@@ -2169,6 +2569,53 @@ mod tests {
             [vec![below, below], vec![top, top]]
         );
         m.write();
+    }
+
+    #[test]
+    fn raw_srv_reuse_requires_dominance_and_an_unbroken_memory_region() {
+        for (uav, write, back_edge, different_offset, same) in [
+            (false, false, false, false, true),
+            (false, true, false, false, false),
+            (false, false, true, false, false),
+            (true, false, false, false, false),
+            (false, false, false, true, false),
+        ] {
+            let Diamond {
+                k: Kit { mut m, b, writes, .. },
+                then,
+                other,
+                join,
+                x,
+                y,
+                c,
+            } = diamond();
+            let i32t = m.int(32);
+            let props = m.named_struct("dx.types.ResourceProperties", vec![i32t, i32t]);
+            let ty = m.func_ty(i32t, vec![i32t, i32t, props]);
+            let annotate = m.function("dx.op.annotateHandle", ty, Some(Attr::ReadNone), false);
+            let ty = m.func_ty(i32t, vec![i32t, i32t, i32t]);
+            let load = m.function("dx.op.rawBufferLoad.i32", ty, Some(Attr::ReadOnly), false);
+            let (op, zero) = (m.i32(216), m.i32(0));
+            let kind = m.i32(if uav { 0x100b } else { 11 });
+            let desc = m.aggregate(props, &[kind, zero]);
+            let h = m.call(b, annotate, vec![op, x, desc]);
+            let op = m.i32(139);
+            let first = m.call(b, load, vec![op, h, x]);
+            if write {
+                m.call(other, writes, vec![x, y]);
+            }
+            if back_edge {
+                let tail = m.new_block();
+                m.terminate(join, Term::CondBr(c, then, tail));
+                m.terminate(tail, Term::Ret);
+                // The next iteration observes this store before reaching join.
+                m.call(then, writes, vec![y, x]);
+            }
+            let second = m.call(join, load, vec![op, h, if different_offset { y } else { x }]);
+            m.call(join, writes, vec![first, second]);
+            m.optimise(DOM_LOADS);
+            assert_eq!(stores(&m, join), [vec![first, if same { first } else { second }]]);
+        }
     }
 
     #[test]

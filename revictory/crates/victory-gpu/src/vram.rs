@@ -861,8 +861,32 @@ pub(crate) fn tick(memory: Option<[u64; 4]>) {
     let known = [targets, blocks, outside, buffers, bvh, measured].into_iter().fold(0u64, u64::saturating_add);
     let percent = |part: u64| (part * 100).checked_div(budget).unwrap_or(0);
     let rest = used.saturating_sub(known);
+    let mut extra = String::new();
+    if since[0] > 0 {
+        use std::fmt::Write;
+        let _ = write!(extra, " | evicted={} ({} MB)", since[0], mb(since[1]));
+    }
+    if used > budget {
+        extra.push_str(" | OVER BUDGET");
+    }
+    tracing::info!(
+        "{}/{} MB ({}%, target {}%) | shared={} MB | tex={} MB, rt={} MB, buf={} MB, other={} MB{extra}",
+        mb(used),
+        mb(budget),
+        percent(used),
+        target_percent(),
+        mb(shared),
+        mb(blocks + outside),
+        mb(targets),
+        mb(buffers + bvh),
+        mb(rest + measured),
+    );
+    if !victory_core::logging::stats_enabled() {
+        return;
+    }
     let rest_parts = rest_split(rest, used, crate::ledger::on().then(|| crate::ledger::totals()[0]));
     tracing::info!(
+        target: victory_core::logging::STATS_TARGET,
         "video memory policy (VICTORY_VRAM_POLICY): budget {} MB, aiming under {} MB ({}%; new textures made up to {}%, VICTORY_VRAM_GAP={}), in use {} MB ({}% of the budget), {} MB of the PC's shared with the card; ours: render targets, depth and textures the card writes {} MB; blocks of textures {} MB ({} of textures, {} given back and resting, {} empty blocks kept of {} {} MB, holes {} MB = {}% of the blocks in use, {} MB of them in blocks under half full); textures the title fills outside blocks {} MB; buffers' copies in the card's memory {} MB, ray tracing arenas {} MB, swap chain and upscaler contexts as measured {} MB; the rest (driver, pipelines, descriptor heaps, the layer's other buffers...) {} MB ({}); in the last {} looks: {} over the budget, {} over the line; {} textures let go {} MB, {} of them {} MB over the line, {} blocks given back to the system, {} budget changes said; textures kept first by residency priority (VICTORY_VRAM_PRIORITY): {} ({} refused)",
         mb(budget),
         mb(line),
@@ -904,6 +928,7 @@ pub(crate) fn tick(memory: Option<[u64; 4]>) {
     let small = crate::draw::HEAP_TEXTURES_SMALL.each_ref().map(|a| a.load(Relaxed));
     let pressed = crate::resource::PRESSED.each_ref().map(|a| a.load(Relaxed));
     tracing::info!(
+        target: victory_core::logging::STATS_TARGET,
         "residency (VICTORY_VRAM_POLICY), since the start: textures whose view was written into a slot again or into many (VICTORY_WAITING_AGAIN): made {} the title fills {} MB, {} targets {} MB (VICTORY_WAITING_AGAIN_WRITES=1, VICTORY_WAITING_AGAIN_TARGETS=1); left waiting for a recorded command that writes them (their copy would hold nothing yet): {} targets slots only read {} MB of title memory, {} targets a slot writes {} MB, of all those {} made later by a pass; blocks of textures repacked (VICTORY_POOL_REPACK): {} copies {} MB moved into fuller blocks, {} sparse blocks so emptied; textures the card had no room for: {} made at a few levels {} MB (VICTORY_FULL_SMALL_KB), {} made due again for their levels once it had room; {} sweeps let go of copies nothing holds for {} MB asked by textures held back (VICTORY_EVICT_FOR_ROOM); {} slots showed the stand-in rather than another texture while the card had no room (VICTORY_FULL_STANDIN); copies made with fewer levels than their view shows for the card's pressure (512 from halfway between the line drained to and the one new textures stop at, or with VICTORY_LEVELS_MIDWAY=0 from the former): {} at most 1,024 texels a side, {} at 512, {} at 256, {} by VICTORY_TEXTURE_MAX",
         again[0],
         mb(again[1]),
@@ -931,7 +956,7 @@ pub(crate) fn tick(memory: Option<[u64; 4]>) {
     // (`VICTORY_VRAM_OTHERS`: what other programs hold of the card, the
     // budget's other side.)
     if let Some(sample) = crate::others::last() {
-        tracing::info!("{}", crate::others::line(&sample, budget, used));
+        tracing::info!(target: victory_core::logging::STATS_TARGET, "{}", crate::others::line(&sample, budget, used));
     }
     // (`VICTORY_VRAM_LEDGER`: what keeps the textures of sparse blocks in
     // them, and every object by what made it, `crate::ledger`.)
@@ -939,6 +964,7 @@ pub(crate) fn tick(memory: Option<[u64; 4]>) {
         let c = crate::resource::BLOCK_CENSUS.each_ref().map(|c| c.load(Relaxed));
         let [local, shared_noted] = crate::ledger::totals();
         tracing::info!(
+            target: victory_core::logging::STATS_TARGET,
             "blocks of textures under half full (VICTORY_VRAM_LEDGER): {} of {} MiB, their textures {} MB held by a slot or a list or copied into (the sweep never lets those go), {} MB used within a second, {} MB idle; {} of those blocks hold nothing held ({} MB of holes the sweep could give back by letting their textures go), the census walked {} ms; emptied under the line (VICTORY_POOL_EVACUATE=1, {}): {} textures {} MB since the start; of the card's memory in use, {} MB is not noted by the ledger (the driver, pipelines, descriptor heaps, swap chain, what the layer makes elsewhere), and of the PC's memory shared with the card {} MB (the command allocators of the host lists among it: what each list's longest recording took, kept while the list lives)",
             c[0],
             u.block >> 20,
@@ -955,14 +981,16 @@ pub(crate) fn tick(memory: Option<[u64; 4]>) {
             mb(shared.saturating_sub(shared_noted)),
         );
         if let Some(line) = crate::ledger::line() {
-            tracing::info!("{line}");
+            tracing::info!(target: victory_core::logging::STATS_TARGET, "{line}");
         }
         let [waits, us, longest] = crate::resource::TEXTURES_WAITED.each_ref().map(|n| n.load(Relaxed));
         tracing::info!(
+            target: victory_core::logging::STATS_TARGET,
             "the table of title textures (the sweep's looks hold it, a texture made or released takes it), since the start: waited for {waits} times, {} ms in all, the longest {longest} us",
             us / 1000
         );
         tracing::info!(
+            target: victory_core::logging::STATS_TARGET,
             "buffers of ours given back as nothing needed them for {} s (VICTORY_TRIM_IDLE={}), since the start: {} MB of the card's memory, {} MB of the PC's; alive now of what views in another format are copied through: {} in {} buffers, of small textures placed at 64 KiB: {}",
             TRIM_AFTER_MS / 1000,
             u8::from(trim_idle()),
@@ -974,6 +1002,7 @@ pub(crate) fn tick(memory: Option<[u64; 4]>) {
         );
         let [idle, idle_bytes, free, free_bytes] = crate::shadow::windows_idle(30_000);
         tracing::info!(
+            target: victory_core::logging::STATS_TARGET,
             "windows of title memory unused for 30 s: {} {} MB, of them {} {} MB held by no list and no slot (let go after VICTORY_WINDOW_IDLE_S={} s while the windows come to more than {} MB); so let go since the start: {}, of them asked for again {} (their buffers made in {} ms in all, the longest {} us, the copy from title memory not counted)",
             idle,
             mb(idle_bytes),
@@ -988,6 +1017,7 @@ pub(crate) fn tick(memory: Option<[u64; 4]>) {
         );
         let [windows, window_bytes, tails, grid] = crate::shadow::window_trim();
         tracing::info!(
+            target: victory_core::logging::STATS_TARGET,
             "windows of title memory outside buffers (the PC's memory the card reads through them): {} alive {} MB; of that, tails (VICTORY_WINDOW_TAILS=1) would leave out about {} MB below the lowest ask of the windows asked for without a length, and a 1 MiB grid (VICTORY_WINDOW_KB=1024) about {} MB outside the asks of the others",
             windows,
             mb(window_bytes),

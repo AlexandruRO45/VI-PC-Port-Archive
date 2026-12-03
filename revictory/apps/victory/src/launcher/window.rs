@@ -15,6 +15,7 @@ use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, REC
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Graphics::GdiPlus::*;
+use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx};
 use windows_sys::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::EM_SETCUEBANNER;
@@ -27,15 +28,18 @@ use windows_sys::Win32::UI::HiDpi::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, ReleaseCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE, VK_RETURN,
 };
-use windows_sys::Win32::UI::Shell::SHCreateMemStream;
+use windows_sys::Win32::UI::Shell::{SHCreateMemStream, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::choices::{
     CAPS, Choices, INPLACE_MODES, PROFILES, THREAD_PROFILES, extra, logical_cpus, thread_counts, threads_for,
 };
+use super::pagefile::{self, PagefileHealth, PagefileInfo};
 use super::{
-    BUSY, CANCELLED_CODE, CacheHealth, Job, Progress, TITLE, cancel, fmt_num, home, keep, kept, probe_cache, start, wide,
+    BUSY, CANCELLED_CODE, CacheHealth, Job, Progress, TITLE, cancel, detected_gpus, fmt_num, home, keep, kept,
+    probe_cache, selected_gpu, start, wide,
 };
+use victory_shader::emit::host::{AdapterInfo, GpuVendor};
 
 /// A job is over: its exit code, and what it was.
 pub(super) const DONE: u32 = WM_APP + 1;
@@ -72,6 +76,9 @@ const ORANGE_HOT: u32 = 0xffb77d;
 const TEAL: u32 = 0x44daca;
 const AMBER: u32 = 0xffc660;
 const CLOSE_HOT: u32 = 0xd9385e;
+const AMD_RED: u32 = 0xff5263;
+const NVIDIA_GREEN: u32 = 0x76d62e;
+const INTEL_BLUE: u32 = 0x5ab0ff;
 
 const TOP_BAR_ARGB: u32 = 0xd8171124;
 const BOTTOM_BAR_ARGB: u32 = 0xe8140d20;
@@ -116,10 +123,12 @@ enum What {
     TabGraphics,
     TabPerformance,
     TabTools,
+    GpuSelect,
     Minimize,
     Close,
     // Home screen
     HomeSummary,
+    HomePagefile,
     // Graphics tab
     Fsr,
     FsrVersion,
@@ -129,6 +138,7 @@ enum What {
     Console,
     Borderless,
     RayTracing,
+    PcQuality,
     // Performance tab
     Fast,
     Stream,
@@ -147,6 +157,7 @@ enum What {
     Warm,
     WarmAll,
     ToolsLogs,
+    ToolsPagefile,
     // Bottom launch dock
     StatusArea,
     Play,
@@ -155,6 +166,7 @@ enum What {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Tab,
+    GpuPill,
     WinBtn,
     HomePill,
     /// A GTA VI flat row with `< Value >` stepping.
@@ -179,42 +191,45 @@ const fn row(what: What, tab: Tab, kind: Kind, label: &'static str, y: i32, help
 }
 
 const fn perf_row(what: What, kind: Kind, label: &'static str, y: i32, help: &'static str) -> Widget {
-    Widget { what, scope: Scope::Tab(Tab::Performance), kind, label, help, at: [42, y, 640, 36] }
+    Widget { what, scope: Scope::Tab(Tab::Performance), kind, label, help, at: [42, y, 640, 34] }
 }
 
 const fn button(what: What, scope: Scope, label: &'static str, at: [i32; 4], help: &'static str) -> Widget {
     Widget { what, scope, kind: Kind::Button, label, help, at }
 }
 
-const WIDGETS: [Widget; 33] = [
+const WIDGETS: [Widget; 37] = [
     // --- Global top bar ---
     Widget { what: What::TabHome, scope: Scope::Global, kind: Kind::Tab, label: "HOME", help: "Launcher home screen.", at: [331, 12, 96, 28] },
     Widget { what: What::TabGraphics, scope: Scope::Global, kind: Kind::Tab, label: "GRAPHICS", help: "Upscaling, frame generation, frame cap, and display options.", at: [429, 12, 116, 28] },
     Widget { what: What::TabPerformance, scope: Scope::Global, kind: Kind::Tab, label: "PERFORMANCE", help: "Renderer optimizations, presets, and launch overrides.", at: [547, 12, 136, 28] },
     Widget { what: What::TabTools, scope: Scope::Global, kind: Kind::Tab, label: "GAME & TOOLS", help: "Game executable location, shader translation, and pipeline warming.", at: [685, 12, 136, 28] },
+    Widget { what: What::GpuSelect, scope: Scope::Global, kind: Kind::GpuPill, label: "GPU", help: "Detected GPU (NVIDIA mode is set automatically; click to switch on multi-GPU PCs). NVIDIA support is work in progress and may have bugs.", at: [838, 13, 218, 26] },
     Widget { what: What::Minimize, scope: Scope::Global, kind: Kind::WinBtn, label: "\u{2014}", help: "Minimize launcher.", at: [1068, 12, 34, 28] },
     Widget { what: What::Close, scope: Scope::Global, kind: Kind::WinBtn, label: "\u{2715}", help: "Save settings and close launcher.", at: [1106, 12, 34, 28] },
     // --- Home tab ---
     Widget { what: What::HomeSummary, scope: Scope::Tab(Tab::Home), kind: Kind::HomePill, label: "Profile", help: "Click to configure Graphics and Performance settings.", at: [266, 456, 620, 40] },
+    Widget { what: What::HomePagefile, scope: Scope::Tab(Tab::Home), kind: Kind::HomePill, label: "Pagefile warning", help: "Windows pagefile is below 32 GB — click for guided or automatic setup.", at: [266, 504, 620, 34] },
     // --- Graphics tab ---
-    row(What::Fsr, Tab::Graphics, Kind::Step, "Upscaler", 104, "AMD's PC upscaler in place of the game's own. Lower profiles free up the graphics card, not the processor."),
-    row(What::FsrVersion, Tab::Graphics, Kind::Step, "FSR version", 146, "FSR 4 where the graphics card has it, or FSR 3.1. Can also be changed in game (F1)."),
-    row(What::Framegen, Tab::Graphics, Kind::Switch, "Frame generation", 188, "A frame made between each two of the game's. Needs the FSR upscaler. Can be switched in game (F1)."),
-    row(What::FramegenVersion, Tab::Graphics, Kind::Step, "Generated by", 230, "FSR 4's frame generation ghosts less; FSR 3.1's is there for cards without it."),
+    row(What::Fsr, Tab::Graphics, Kind::Step, "Upscaler", 104, "PC upscaler in place of the game's own (NVIDIA DLSS or AMD FSR). Lower profiles free up the graphics card, not the processor."),
+    row(What::FsrVersion, Tab::Graphics, Kind::Step, "Upscaler engine", 146, "NVIDIA DLSS (RTX GPUs via Streamline), AMD FSR 4 where supported, or AMD FSR 3.1. FSR versions can also switch in game (F1)."),
+    row(What::Framegen, Tab::Graphics, Kind::Switch, "Frame generation", 188, "Generated frames between the game's real frames (NVIDIA DLSS FG + Reflex, or AMD FSR FG). Needs a PC upscaler. Can be switched in game (F1)."),
+    row(What::FramegenVersion, Tab::Graphics, Kind::Step, "Generated by", 230, "NVIDIA DLSS Frame Generation (2x on RTX 40+, 3x/4x Multi Frame Gen on RTX 50+ with Reflex), or AMD FSR 4 / FSR 3.1."),
     row(What::Cap, Tab::Graphics, Kind::Step, "Frame cap", 320, "The game's frame rate. Can be changed in game (F1), and is kept."),
     row(What::Console, Tab::Graphics, Kind::Step, "Console", 362, "The console the game believes it runs on: it picks its resolution and memory by it."),
     row(What::Borderless, Tab::Graphics, Kind::Switch, "Borderless full screen", 404, "The picture over the whole screen, without a window frame."),
     row(What::RayTracing, Tab::Graphics, Kind::Switch, "Ray-traced lighting", 446, "The game's own ray-traced indirect light: better lit interiors, about a third slower."),
+    row(What::PcQuality, Tab::Graphics, Kind::Switch, "PC High quality preset", 488, "Applies tuned PC High quality levels (shadows, volumetrics, raymarch, water, decals, compute scratch), small-object cull 1.35, and LOD scale 0.85 for higher native FPS."),
     // --- Performance tab ---
-    perf_row(What::Fast, Kind::Switch, "Fast renderer", 90, "The renderer settings measured to save time. Recommended."),
-    perf_row(What::Stream, Kind::Switch, "Larger streaming limits", 128, "The game's streaming limits raised from the console's. Recommended."),
-    perf_row(What::Soft, Kind::Switch, "Software page table", 166, "Streams through a page table of ours: no freezes while driving. Recommended."),
-    perf_row(What::Log, Kind::Switch, "Write a log", 204, "A log of each run in the logs folder."),
-    perf_row(What::GpuOpt, Kind::Switch, "Extra GPU optimizations", 242, "Enables submission-time prep (full), aggressive barrier joining, enhanced target barriers, 256 KiB VRAM buffer placement, and fast legacy-mul shaders (requires Translate + Warm Used)."),
-    perf_row(What::Inplace, Kind::Step, "In-place memory", 280, "Exposes title RAM directly to the GPU (ID3D12Device13) instead of shadow-copying it. Pins up to 4 GiB of RAM up front; no shader rebuild needed."),
-    perf_row(What::Threads, Kind::Step, "Worker threads", 318, "Command-list translator (thin) and host-copy refresh (wide) threads. Auto scales to your CPU core count."),
-    button(What::Safe, Scope::Tab(Tab::Performance), "SAFE SETTINGS", [42, 392, 312, 36], "Turns the newer, faster ways off: the first thing to try when something is wrong."),
-    button(What::Defaults, Scope::Tab(Tab::Performance), "RESTORE DEFAULTS", [370, 392, 312, 36], "Everything as it is recommended. The game's place stays."),
+    perf_row(What::Fast, Kind::Switch, "Fast renderer", 84, "The renderer settings measured to save time. Recommended."),
+    perf_row(What::Stream, Kind::Switch, "Larger streaming limits", 119, "The game's streaming limits raised from the console's. Recommended."),
+    perf_row(What::Soft, Kind::Switch, "Software page table", 154, "Streams through a page table of ours: no freezes while driving. Recommended."),
+    perf_row(What::Log, Kind::Switch, "Write a log", 189, "A log of each run in the logs folder."),
+    perf_row(What::GpuOpt, Kind::Switch, "Extra GPU optimizations", 224, "Enables full GPU optimizations: port 5 CBVs, ReBAR mapped windows, v14 safe fast-math + native FP16, auto indirect clamp, surgical recomp (mode 2), no-RT GI preset when RT is off, and aggressive barrier joining."),
+    perf_row(What::Inplace, Kind::Step, "In-place memory", 259, "Exposes title RAM directly to the GPU (ID3D12Device13) instead of shadow-copying it. Pins up to 4 GiB of RAM up front; no shader rebuild needed."),
+    perf_row(What::Threads, Kind::Step, "Worker threads", 294, "Command-list translator (thin) and host-copy refresh (wide) threads. Auto scales to your CPU core count."),
+    button(What::Safe, Scope::Tab(Tab::Performance), "SAFE SETTINGS", [42, 370, 312, 36], "Turns the newer, faster ways off: the first thing to try when something is wrong."),
+    button(What::Defaults, Scope::Tab(Tab::Performance), "RESTORE DEFAULTS", [370, 370, 312, 36], "Everything as it is recommended for your GPU. The game's place stays."),
     // --- Game & Tools tab ---
     button(What::Browse, Scope::Tab(Tab::Tools), "BROWSE", [572, 106, 110, 40], "Where the game is. Found by itself if this program is in the game's folder."),
     row(What::Prepare, Tab::Tools, Kind::Switch, "Translate and warm before playing", 198, "Does both before every start. Quick when there is nothing new."),
@@ -223,9 +238,10 @@ const WIDGETS: [Widget; 33] = [
     button(What::Warm, Scope::Tab(Tab::Tools), "WARM USED", [260, 336, 204, 42], "Compiles what you have met so far, so it does not stutter next time."),
     button(What::WarmAll, Scope::Tab(Tab::Tools), "WARM ALL", [478, 336, 204, 42], "Compiles everything ever recorded. Long the first time; goes on where it was stopped."),
     button(What::ToolsLogs, Scope::Tab(Tab::Tools), "OPEN LOGS FOLDER", [42, 438, 240, 40], "Opens the folder where run logs and launcher output are kept."),
+    button(What::ToolsPagefile, Scope::Tab(Tab::Tools), "PAGEFILE SETUP", [294, 438, 240, 40], "Checks your Windows pagefile (32 GB+ recommended to prevent 1.5s streaming stutter spikes and out-of-memory crashes) and helps configure it automatically or manually."),
     // --- Global bottom bar ---
     Widget { what: What::StatusArea, scope: Scope::Global, kind: Kind::BottomLink, label: "System status", help: "Click to open Game & Tools or locate the game executable.", at: [28, 572, 850, 64] },
-    button(What::Play, Scope::Global, "PLAY", [896, 578, 228, 52], "Starts the game. This window comes back when it ends."),
+    button(What::Play, Scope::Global, "PLAY", [896, 578, 228, 52], "Starts the game once warm; when showing WARM FIRST, click to translate shaders and warm used pipelines."),
 ];
 
 /// Decoded GDI+ bitmaps kept for the process's life.
@@ -280,6 +296,9 @@ struct State {
     status: String,
     cache: CacheHealth,
     progress: Option<Progress>,
+    gpu: Option<AdapterInfo>,
+    gpus: Vec<AdapterInfo>,
+    pagefile: PagefileInfo,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -308,8 +327,19 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
     let fixed = |names: &[&str], at: usize| (names.iter().map(|n| (*n).to_owned()).collect(), at);
     match what {
         What::Fsr => fixed(&PROFILES.map(|(_, name)| name), c.fsr),
-        What::FsrVersion => fixed(&["FSR 4", "FSR 3.1"], usize::from(!c.fsr4)),
-        What::FramegenVersion => fixed(&["FSR 4", "FSR 3.1"], usize::from(c.framegen_3)),
+        What::FsrVersion => fixed(
+            &["FSR 4", "FSR 3.1", "NVIDIA DLSS"],
+            if c.dlss { 2 } else { usize::from(!c.fsr4) },
+        ),
+        What::FramegenVersion => fixed(
+            &["FSR 4", "FSR 3.1", "DLSS FG (2x)", "DLSS FG (3x)", "DLSS FG (4x)"],
+            match c.dlss_fg {
+                2 => 2,
+                3 => 3,
+                4 => 4,
+                _ => usize::from(c.framegen_3),
+            },
+        ),
         What::Console => fixed(&["Xbox Series X", "Xbox Series S"], usize::from(c.series_s)),
         What::Inplace => fixed(&INPLACE_MODES, usize::from(c.inplace.min(2))),
         What::Threads => {
@@ -345,8 +375,36 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
 fn choose(what: What, at: usize, c: &mut Choices) {
     match what {
         What::Fsr => c.fsr = at.min(PROFILES.len() - 1),
-        What::FsrVersion => c.fsr4 = at == 0,
-        What::FramegenVersion => c.framegen_3 = at == 1,
+        What::FsrVersion => match at {
+            0 => {
+                c.dlss = false;
+                c.fsr4 = true;
+            }
+            1 => {
+                c.dlss = false;
+                c.fsr4 = false;
+            }
+            _ => {
+                c.dlss = true;
+                c.fsr4 = false;
+            }
+        },
+        What::FramegenVersion => match at {
+            0 => {
+                c.dlss_fg = 0;
+                c.framegen_3 = false;
+            }
+            1 => {
+                c.dlss_fg = 0;
+                c.framegen_3 = true;
+            }
+            2..=4 => {
+                c.dlss_fg = at as u8;
+                c.dlss = true;
+                c.fsr4 = false;
+            }
+            _ => {}
+        },
         What::Console => c.series_s = at == 1,
         What::Inplace => c.inplace = at.min(2) as u8,
         What::Threads => c.threads = at.min(THREAD_PROFILES.len() - 1),
@@ -364,6 +422,7 @@ fn switch_of(what: What, c: &mut Choices) -> Option<&mut bool> {
         What::Framegen => &mut c.framegen,
         What::Borderless => &mut c.borderless,
         What::RayTracing => &mut c.ray_tracing,
+        What::PcQuality => &mut c.pc_quality,
         What::Fast => &mut c.fast,
         What::Stream => &mut c.stream,
         What::Soft => &mut c.soft,
@@ -376,16 +435,36 @@ fn switch_of(what: What, c: &mut Choices) -> Option<&mut bool> {
 }
 
 /// Whether it can be used: some need the upscaler, some nothing running
-/// (except `Play`, which acts as `CANCEL` while a build/warm progress job runs).
-fn usable(what: What, c: &Choices, has_progress: bool) -> bool {
+/// (except `Play`, which acts as `CANCEL` while a build/warm progress job runs,
+/// triggers Translate/Warm when cache is cold or stale, and launches once warm).
+fn usable(what: What, c: &Choices, cache: CacheHealth, has_progress: bool) -> bool {
     match what {
         What::Fsr => !c.series_s,
         What::FsrVersion | What::Framegen => !c.series_s && c.fsr != 0,
         What::FramegenVersion => !c.series_s && c.fsr != 0 && c.framegen,
         What::Threads => c.fast,
-        What::Play => !BUSY.load(Ordering::Acquire) || has_progress,
+        What::GpuSelect => !BUSY.load(Ordering::Acquire),
+        What::Play => (!BUSY.load(Ordering::Acquire) && !matches!(cache, CacheHealth::Checking)) || has_progress,
         What::Shaders | What::Warm | What::WarmAll => !BUSY.load(Ordering::Acquire),
         _ => true,
+    }
+}
+
+/// Jobs started when clicking the hero `WARM FIRST` button before the cache is warm.
+fn warm_jobs_for(cache: CacheHealth) -> Vec<Job> {
+    match cache {
+        CacheHealth::Cold => vec![Job::Shaders, Job::Warm],
+        CacheHealth::NeedsWork(c) => {
+            let mut jobs = Vec::new();
+            if !c.shaders_fresh {
+                jobs.push(Job::Shaders);
+            }
+            if !c.shaders_fresh || c.used_missing > 0 {
+                jobs.push(Job::Warm);
+            }
+            jobs
+        }
+        CacheHealth::Checking | CacheHealth::Warm(_) => Vec::new(),
     }
 }
 
@@ -429,7 +508,13 @@ fn short_profile_summary(c: &Choices) -> String {
     if !fsr_on {
         parts.push("NATIVE UPSCALER".into());
     } else {
-        let ver = if c.fsr4 { "FSR 4" } else { "FSR 3.1" };
+        let ver = if c.dlss {
+            "DLSS"
+        } else if c.fsr4 {
+            "FSR 4"
+        } else {
+            "FSR 3.1"
+        };
         let tier = match c.fsr {
             1 => "QUALITY",
             2 => "BALANCED",
@@ -438,7 +523,11 @@ fn short_profile_summary(c: &Choices) -> String {
         parts.push(format!("{ver} {tier}"));
     }
     if c.framegen && fsr_on {
-        parts.push(if c.framegen_3 { "FG 3.1".into() } else { "FRAME GEN".into() });
+        parts.push(match c.dlss_fg {
+            2..=4 => format!("DLSS FG {}X", c.dlss_fg),
+            _ if c.framegen_3 => "FG 3.1".into(),
+            _ => "FRAME GEN".into(),
+        });
     }
     let (caps, cap_i) = values(What::Cap, c);
     if let Some(cap) = caps.get(cap_i) {
@@ -446,6 +535,9 @@ fn short_profile_summary(c: &Choices) -> String {
     }
     if c.ray_tracing {
         parts.push("RT".into());
+    }
+    if c.nvidia {
+        parts.push("NVIDIA".into());
     }
     parts.push(if c.safe() { "SAFE MODE".into() } else { "FAST".into() });
     parts.join("  \u{00b7}  ")
@@ -689,6 +781,15 @@ fn tab_of(what: What) -> Option<Tab> {
     }
 }
 
+fn gpu_accent(gpu: Option<&AdapterInfo>) -> (&'static str, u32) {
+    match gpu.map(|g| g.vendor) {
+        Some(GpuVendor::Nvidia) => ("NVIDIA", NVIDIA_GREEN),
+        Some(GpuVendor::Amd) => ("AMD", AMD_RED),
+        Some(GpuVendor::Intel) => ("INTEL", INTEL_BLUE),
+        _ => ("GPU", SUBTEXT),
+    }
+}
+
 fn draw_top_bar(c: &Canvas, s: &State) {
     c.fill_rect_argb([0, 0, WIDTH, TOP_H], TOP_BAR_ARGB);
     c.line_argb(0, TOP_H, WIDTH, TOP_H, 1.0, HAIRLINE_ARGB);
@@ -697,6 +798,32 @@ fn draw_top_bar(c: &Canvas, s: &State) {
     c.draw_vi_monogram(22.0, 15.0, 22.0, 0xee00_0000 | ROSE);
     c.text("ReVIctory", [62, 12, 78, 28], 15, 700, INK, LINE);
     c.text(concat!("v", env!("CARGO_PKG_VERSION")), [140, 14, 60, 26], 11, 400, FAINT, LINE);
+
+    // Top-right GPU vendor & adapter pill (AMD / NVIDIA) left of window controls.
+    // Clickable when multiple hardware GPUs are present to switch VICTORY_D3D12_ADAPTER.
+    if let Some(gpu) = &s.gpu {
+        let (vendor_lbl, col) = gpu_accent(Some(gpu));
+        let pill_idx = WIDGETS.iter().position(|w| w.what == What::GpuSelect);
+        let hot = pill_idx.is_some() && s.hot == pill_idx;
+        let multi = s.gpus.len() > 1;
+        let pill = [838, 13, 218, 26];
+        let fill_alpha = if hot && multi { 0x3a00_0000 } else { 0x2000_0000 };
+        let stroke_alpha = if hot && multi { 0xb000_0000 } else { 0x5c00_0000 };
+        c.round_argb(pill, 4, fill_alpha | col);
+        c.stroke_round_argb(pill, 4, 1.0, stroke_alpha | col);
+        c.circle_argb(pill[0] + 12, pill[1] + 13, 4, 0xff00_0000 | col);
+        let short = gpu.short_name();
+        let text = if short.is_empty() {
+            vendor_lbl.to_owned()
+        } else {
+            format!("{vendor_lbl}  \u{00b7}  {short}")
+        };
+        let right_pad = if multi { 26 } else { 8 };
+        c.text(&text, [pill[0] + 22, pill[1], pill[2] - 22 - right_pad, pill[3]], 11, 700, col, LINE);
+        if multi {
+            c.text("\u{21c4}", [pill[0] + pill[2] - 24, pill[1], 20, pill[3]], 12, 700, if hot { INK } else { col }, LINE | DT_CENTER);
+        }
+    }
 
     // Top-bar widgets (GTA VI tab strip and window controls).
     for (n, w) in WIDGETS.iter().enumerate() {
@@ -737,6 +864,22 @@ fn draw_home(c: &Canvas, s: &State, a: &Assets) {
     // Subtle top and bottom atmospheric dusk-plum vignettes so chrome and dock blend smoothly.
     c.gradient_v_argb([0, TOP_H, WIDTH, 68], 0x62140c20, 0x00140c20);
     c.gradient_v_argb([0, BOTTOM_Y - 96, WIDTH, 96], 0x00140c20, 0x94140c20);
+
+    // Work-in-progress warning banner when an NVIDIA GPU is active.
+    if s.choices.nvidia || s.gpu.as_ref().is_some_and(|g| g.vendor.is_nvidia()) {
+        let banner = [230, 66, 700, 32];
+        c.round_argb(banner, 4, 0xcc221324);
+        c.stroke_round_argb(banner, 4, 1.0, 0x9000_0000 | AMBER);
+        c.fill_rect_argb([banner[0] + 1, banner[1] + 5, 3, banner[3] - 10], 0xff00_0000 | AMBER);
+        c.text(
+            "NVIDIA GPU SUPPORT IS WORK IN PROGRESS  \u{00b7}  MAY HAVE BUGS OR NOT WORK CORRECTLY",
+            [banner[0] + 14, banner[1], banner[2] - 28, banner[3]],
+            11,
+            700,
+            AMBER,
+            LINE | DT_CENTER,
+        );
+    }
 
     // Centered GTA VI-styled ReVIctory logo over the Vice City waterfront.
     let (draw_w, draw_h) = if a.logo_w > 0 && a.logo_h > 0 {
@@ -779,6 +922,31 @@ fn draw_home(c: &Canvas, s: &State, a: &Assets) {
         };
         c.text(&text, [pill.at[0] + 14, pill.at[1], pill.at[2] - 28, pill.at[3]], 12, 600, if missing_exe { AMBER } else { INK }, LINE | DT_CENTER);
     }
+
+    // Subtle amber warning pill beneath the profile pill when Windows' pagefile is below 32 GB.
+    if Path::new(&s.choices.exe).is_file()
+        && s.pagefile.needs_attention()
+        && let Some((n, pill)) = WIDGETS.iter().enumerate().find(|(_, w)| w.what == What::HomePagefile)
+    {
+        let hot = s.hot == Some(n);
+        let bg = if hot { 0xe4301c28 } else { 0xcc221324 };
+        let border = if hot { 0xdd00_0000 | AMBER } else { 0x9000_0000 | AMBER };
+        c.round_argb(pill.at, 4, bg);
+        c.stroke_round_argb(pill.at, 4, 1.0, border);
+        c.fill_rect_argb([pill.at[0] + 1, pill.at[1] + 5, 3, pill.at[3] - 10], 0xff00_0000 | AMBER);
+        let text = match s.pagefile.health() {
+            PagefileHealth::Low => format!(
+                "LOW PAGEFILE ({})  \u{00b7}  32 GB+ RECOMMENDED  \u{00b7}  CLICK FOR SETUP HELP",
+                s.pagefile.live_gb_text()
+            ),
+            PagefileHealth::PendingReboot => format!(
+                "PAGEFILE SET TO {}  \u{00b7}  RESTART WINDOWS TO APPLY",
+                s.pagefile.configured_text()
+            ),
+            PagefileHealth::Ok => String::new(),
+        };
+        c.text(&text, [pill.at[0] + 14, pill.at[1], pill.at[2] - 28, pill.at[3]], 11, 700, AMBER, LINE | DT_CENTER);
+    }
 }
 
 fn draw_inspector(c: &Canvas, s: &State, active_idx: Option<usize>) {
@@ -810,6 +978,12 @@ fn draw_inspector(c: &Canvas, s: &State, active_idx: Option<usize>) {
             if s.choices.series_s {
                 meta.push(("REQUIRES", "Xbox Series X mode".into(), AMBER));
             } else {
+                if s.choices.dlss {
+                    meta.push(("ENGINE", "NVIDIA DLSS (Streamline 2.14)".into(), NVIDIA_GREEN));
+                    meta.push(("REQUIRES", "NVIDIA RTX 20+ GPU".into(), SUBTEXT));
+                } else {
+                    meta.push(("ENGINE", if s.choices.fsr4 { "AMD FSR 4".into() } else { "AMD FSR 3.1".into() }, SUBTEXT));
+                }
                 meta.push(("IN-GAME SYNC", "Shared with F1 menu".into(), ROSE));
             }
         }
@@ -819,9 +993,16 @@ fn draw_inspector(c: &Canvas, s: &State, active_idx: Option<usize>) {
         What::FramegenVersion => {
             if s.choices.series_s {
                 meta.push(("REQUIRES", "Xbox Series X mode".into(), AMBER));
+            } else if s.choices.dlss_fg >= 2 {
+                meta.push(("ENGINE", format!("NVIDIA DLSS FG ({}x + Reflex)", s.choices.dlss_fg), NVIDIA_GREEN));
+                meta.push(("REQUIRES", "RTX 40/50 + Win HAGS".into(), SUBTEXT));
             } else {
-                meta.push(("REQUIRES", "FSR + Frame generation".into(), SUBTEXT));
+                meta.push(("REQUIRES", "PC upscaler + Frame gen".into(), SUBTEXT));
             }
+        }
+        What::PcQuality => {
+            meta.push(("QUALITY PRESET", if s.choices.pc_quality { "PC High (tuned)".into() } else { "Stock Series X".into() }, if s.choices.pc_quality { TEAL } else { SUBTEXT }));
+            meta.push(("SHADER CACHE", "No rebuild needed".into(), TEAL));
         }
         What::Fast | What::Stream | What::Soft | What::GpuOpt | What::Safe | What::Defaults => {
             let mode = if s.choices.safe() { ("SAFE MODE", AMBER) } else { ("FAST MODE", TEAL) };
@@ -844,7 +1025,25 @@ fn draw_inspector(c: &Canvas, s: &State, active_idx: Option<usize>) {
             meta.push(("SCOPE", "Startup intro only (4K)".into(), TEAL));
             meta.push(("CUTSCENES", "Preserved".into(), SUBTEXT));
         }
-        What::Browse | What::Prepare | What::Shaders | What::Warm | What::WarmAll | What::ToolsLogs => {
+        What::ToolsPagefile => {
+            let pf = &s.pagefile;
+            let (live_col, state_lbl, state_col) = match pf.health() {
+                PagefileHealth::Ok => (TEAL, "OK (32 GB+)", TEAL),
+                PagefileHealth::PendingReboot => (AMBER, "Restart Windows", AMBER),
+                PagefileHealth::Low => (AMBER, "Below 32 GB", AMBER),
+            };
+            meta.push(("STATUS", state_lbl.into(), state_col));
+            meta.push(("ACTIVE PAGEFILE", pf.live_gb_text(), live_col));
+            meta.push(("CONFIGURED", pf.configured_text(), SUBTEXT));
+            meta.push(("INSTALLED RAM", pagefile::fmt_gb(pf.phys_mb), SUBTEXT));
+            meta.push(("RECOMMENDED", "32 \u{2013} 48 GB".into(), TEAL));
+            meta.push(("FREE SPACE", format!("{} on {}", pagefile::fmt_gb(pf.free_mb), pf.drive), SUBTEXT));
+        }
+        What::ToolsLogs => {
+            meta.push(("LOGGING", if s.choices.log { "Enabled (Write a log)".into() } else { "Off (Performance tab)".into() }, if s.choices.log { TEAL } else { AMBER }));
+            meta.push(("FOLDER", "%LOCALAPPDATA%\\revictory\\logs".into(), SUBTEXT));
+        }
+        What::Browse | What::Prepare | What::Shaders | What::Warm | What::WarmAll => {
             let found = Path::new(&s.choices.exe).is_file();
             meta.push(("GAME BINARY", if found { "Located".into() } else { "Not selected".into() }, if found { TEAL } else { AMBER }));
             match s.cache {
@@ -917,12 +1116,26 @@ fn draw_settings_stage(c: &Canvas, s: &State) {
             c.text("DISPLAY & CONSOLE", [42, 290, 640, 22], 13, 700, INK, LINE);
         }
         Tab::Performance => {
-            c.text("RENDERER & STREAMING", [42, 66, 640, 20], 13, 700, INK, LINE);
-            c.text("PRESETS", [42, 368, 640, 20], 13, 700, INK, LINE);
-            c.text("LAUNCH OVERRIDES", [42, 442, 640, 20], 13, 700, INK, LINE);
-            c.round_argb([42, 466, 640, 34], 3, 0xff00_0000 | FIELD_RGB);
-            c.stroke_round_argb([42, 466, 640, 34], 3, 1.0, BORDER_CRISP_ARGB);
-            c.text("Semicolon-separated VICTORY_* variables applied over all other settings.", [42, 504, 640, 20], 11, 400, DIM, LINE);
+            c.text("RENDERER & STREAMING", [42, 62, 640, 20], 13, 700, INK, LINE);
+            c.text("PRESETS", [42, 346, 640, 20], 13, 700, INK, LINE);
+            c.text("LAUNCH OVERRIDES", [42, 424, 640, 20], 13, 700, INK, LINE);
+            c.round_argb([42, 448, 640, 34], 3, 0xff00_0000 | FIELD_RGB);
+            c.stroke_round_argb([42, 448, 640, 34], 3, 1.0, BORDER_CRISP_ARGB);
+            c.text("Semicolon-separated VICTORY_* variables applied over all other settings.", [42, 486, 640, 20], 11, 400, DIM, LINE);
+            if s.choices.nvidia || s.gpu.as_ref().is_some_and(|g| g.vendor.is_nvidia()) {
+                let notice = [42, 514, 640, 32];
+                c.round_argb(notice, 4, 0xcc221324);
+                c.stroke_round_argb(notice, 4, 1.0, 0x9000_0000 | AMBER);
+                c.fill_rect_argb([notice[0] + 1, notice[1] + 5, 3, notice[3] - 10], 0xff00_0000 | AMBER);
+                c.text(
+                    "NVIDIA mode is set automatically. NVIDIA GPU support is work in progress and may have bugs.",
+                    [notice[0] + 12, notice[1], notice[2] - 20, notice[3]],
+                    11,
+                    600,
+                    AMBER,
+                    LINE,
+                );
+            }
         }
         Tab::Tools => {
             c.text("GAME EXECUTABLE", [42, 74, 640, 22], 13, 700, INK, LINE);
@@ -950,7 +1163,7 @@ fn draw_settings_stage(c: &Canvas, s: &State) {
         if w.scope != Scope::Tab(s.tab) {
             continue;
         }
-        let on = usable(w.what, &s.choices, has_progress);
+        let on = usable(w.what, &s.choices, s.cache, has_progress);
         let highlighted = active_idx == Some(n);
         let hot = on && s.hot == Some(n);
         let [x, y, wide, h] = w.at;
@@ -1028,7 +1241,8 @@ fn draw_settings_stage(c: &Canvas, s: &State) {
             Kind::Button => {
                 let needs_action = on
                     && ((w.what == What::Shaders && s.cache.needs_shaders())
-                        || (w.what == What::Warm && s.cache.needs_warm()));
+                        || (w.what == What::Warm && s.cache.needs_warm())
+                        || (w.what == What::ToolsPagefile && s.pagefile.needs_attention()));
                 let (fill, border, fg) = if !on {
                     (0x14ffffff, HAIRLINE_SOFT_ARGB, FAINT)
                 } else if hot {
@@ -1065,6 +1279,10 @@ fn draw_bottom_bar(c: &Canvas, s: &State) {
         (AMBER, "GAME MISSING", AMBER)
     } else if is_error {
         (AMBER, "LAST RUN ERROR", AMBER)
+    } else if matches!(s.cache, CacheHealth::Checking) {
+        (SUBTEXT, "CHECKING CACHE", SUBTEXT)
+    } else if !matches!(s.cache, CacheHealth::Warm(_)) {
+        (AMBER, "CACHE REQUIRED", AMBER)
     } else {
         (TEAL, "READY TO PLAY", INK)
     };
@@ -1125,7 +1343,13 @@ fn draw_bottom_bar(c: &Canvas, s: &State) {
                 CacheHealth::NeedsWork(_) => ("REBUILD CACHE", AMBER, 104),
                 CacheHealth::Warm(_) => ("CACHE WARM", TEAL, 88),
             };
-            let badges: [(&str, u32, i32); 3] = [
+            let (gpu_label, gpu_col) = if s.gpu.is_none() && s.choices.nvidia {
+                ("NVIDIA", NVIDIA_GREEN)
+            } else {
+                gpu_accent(s.gpu.as_ref())
+            };
+            let gpu_badge = (gpu_label, gpu_col, if gpu_label.len() > 4 { 66 } else { 52 });
+            let mut badges: Vec<(&str, u32, i32)> = vec![
                 cache_badge,
                 if s.choices.safe() { ("SAFE MODE", AMBER, 80) } else { ("FAST MODE", TEAL, 80) },
                 if s.choices.prepare {
@@ -1135,7 +1359,13 @@ fn draw_bottom_bar(c: &Canvas, s: &State) {
                 } else {
                     ("LOGS OFF", FAINT, 72)
                 },
+                gpu_badge,
             ];
+            match s.pagefile.health() {
+                PagefileHealth::Low => badges.push(("PAGEFILE <32GB", AMBER, 108)),
+                PagefileHealth::PendingReboot => badges.push(("REBOOT NEEDED", AMBER, 106)),
+                PagefileHealth::Ok => {}
+            }
             for (label, col, bw) in badges {
                 let chip = [cx, row1_y + 1, bw, 20];
                 c.round_argb(chip, 3, 0x2200_0000 | col);
@@ -1167,9 +1397,32 @@ fn draw_bottom_bar(c: &Canvas, s: &State) {
             } else if matches!(s.cache, CacheHealth::Cold | CacheHealth::NeedsWork(_)) {
                 let (msg, col) = cache_summary(s.cache);
                 (format!("{msg}  \u{00b7}  Click here to open Game & Tools"), col)
+            } else if s.pagefile.health() == PagefileHealth::Low {
+                (
+                    format!(
+                        "Windows pagefile is {} (32 GB+ recommended to prevent stutter/crashes)  \u{00b7}  Click here to set up",
+                        s.pagefile.live_gb_text()
+                    ),
+                    AMBER,
+                )
+            } else if s.pagefile.health() == PagefileHealth::PendingReboot {
+                (
+                    format!(
+                        "Pagefile set to {}  \u{00b7}  Restart Windows before playing so it takes effect",
+                        s.pagefile.configured_text()
+                    ),
+                    AMBER,
+                )
             } else {
                 let overrides = extra(&s.choices.extra).len();
-                let mut parts = vec!["FidelityFX 2.4.0 bundled".to_owned(), "In-game F1 sync active".to_owned()];
+                let mut parts = vec![
+                    if s.choices.dlss || s.gpu.as_ref().is_some_and(|g| g.vendor.is_nvidia()) {
+                        "Streamline 2.14 + FidelityFX 2.4 bundled".to_owned()
+                    } else {
+                        "FidelityFX 2.4.0 bundled".to_owned()
+                    },
+                    "In-game F1 sync active".to_owned(),
+                ];
                 if overrides > 0 {
                     parts.push(format!("{overrides} override{}", if overrides == 1 { "" } else { "s" }));
                 } else {
@@ -1184,7 +1437,7 @@ fn draw_bottom_bar(c: &Canvas, s: &State) {
     // Far-right hero PLAY button (or CANCEL while a build/warm job runs).
     if let Some((n, w)) = WIDGETS.iter().enumerate().find(|(_, w)| w.what == What::Play) {
         let has_progress = s.progress.is_some();
-        let on = usable(w.what, &s.choices, has_progress);
+        let on = usable(w.what, &s.choices, s.cache, has_progress);
         let hot = on && s.hot == Some(n);
         if has_progress {
             let (fill, border, fg) = if hot {
@@ -1195,7 +1448,7 @@ fn draw_bottom_bar(c: &Canvas, s: &State) {
             c.round_argb(w.at, 4, fill);
             c.stroke_round_argb(w.at, 4, 1.0, border);
             c.text("CANCEL", w.at, 17, 700, fg, LINE | DT_CENTER);
-        } else if on {
+        } else if on && matches!(s.cache, CacheHealth::Warm(_)) {
             let (l, r) = if hot { (ROSE_HOT, ORANGE_HOT) } else { (ROSE_BRIGHT, ORANGE) };
             c.gradient_h_argb(w.at, 4, 0xff00_0000 | l, 0xff00_0000 | r);
             c.stroke_round_argb(w.at, 4, 1.0, if hot { 0x90ffffff } else { 0x44ffffff });
@@ -1204,10 +1457,23 @@ fn draw_bottom_bar(c: &Canvas, s: &State) {
             let ty = w.at[1] as f32 + (w.at[3] as f32) * 0.5;
             c.triangle_argb([(tx, ty - 7.5), (tx, ty + 7.5), (tx + 12.5, ty)], 0xff00_0000 | INK_DARK);
             c.text("PLAY", [w.at[0] + 20, w.at[1], w.at[2] - 20, w.at[3]], 19, 700, INK_DARK, LINE | DT_CENTER);
-        } else {
+        } else if on {
+            let (fill, border, fg) = if hot {
+                (0xff00_0000 | AMBER, 0xffffffff, INK_DARK)
+            } else {
+                (0x3400_0000 | AMBER, 0xcc00_0000 | AMBER, AMBER)
+            };
+            c.round_argb(w.at, 4, fill);
+            c.stroke_round_argb(w.at, 4, 1.0, border);
+            c.text("WARM FIRST", w.at, 15, 700, fg, LINE | DT_CENTER);
+        } else if busy {
             c.round_argb(w.at, 4, 0xff2b1f3f);
             c.stroke_round_argb(w.at, 4, 1.0, HAIRLINE_ARGB);
             c.text("BUSY...", w.at, 17, 700, FAINT, LINE | DT_CENTER);
+        } else {
+            c.round_argb(w.at, 4, 0xff2b1f3f);
+            c.stroke_round_argb(w.at, 4, 1.0, HAIRLINE_ARGB);
+            c.text("CHECKING...", w.at, 15, 700, SUBTEXT, LINE | DT_CENTER);
         }
     }
 }
@@ -1409,24 +1675,79 @@ fn browse(window: HWND) {
     }
 }
 
-/// The visible widget at `(x, y)` (96-DPI logical coordinates) for `tab`.
-fn under(tab: Tab, x: i32, y: i32) -> Option<usize> {
+/// The visible widget at `(x, y)` (96-DPI logical coordinates) for `s`.
+fn under(s: &State, x: i32, y: i32) -> Option<usize> {
     WIDGETS.iter().position(|w| {
-        (w.scope == Scope::Global || w.scope == Scope::Tab(tab))
+        if w.what == What::HomePagefile && !(s.pagefile.needs_attention() && Path::new(&s.choices.exe).is_file()) {
+            return false;
+        }
+        if w.what == What::GpuSelect && s.gpu.is_none() {
+            return false;
+        }
+        (w.scope == Scope::Global || w.scope == Scope::Tab(s.tab))
             && (w.at[0]..w.at[0] + w.at[2]).contains(&x)
             && (w.at[1]..w.at[1] + w.at[3]).contains(&y)
     })
 }
 
+fn open_pagefile_helper(window: HWND) {
+    let info = with(|s| {
+        s.pagefile = pagefile::probe();
+        s.pagefile.clone()
+    });
+    let Some(info) = info else { return };
+    let msg = pagefile::assist(window, &info);
+    let refreshed = pagefile::probe();
+    with(|s| {
+        s.pagefile = refreshed;
+        if let Some(m) = msg {
+            s.status = m;
+        }
+    });
+    again(window);
+}
+
 fn pressed(window: HWND, n: usize, x: i32, back: bool) {
     let w = &WIDGETS[n];
-    if !with(|s| usable(w.what, &s.choices, s.progress.is_some())).unwrap_or(false) {
+    if !with(|s| usable(w.what, &s.choices, s.cache, s.progress.is_some())).unwrap_or(false) {
         return;
     }
     match w.kind {
         Kind::Tab => {
             if let Some(tab) = tab_of(w.what) {
                 switch_tab(window, tab);
+            }
+            return;
+        }
+        Kind::GpuPill => {
+            let switched = with(|s| {
+                if s.gpus.len() < 2 {
+                    return None;
+                }
+                let cur = s
+                    .gpu
+                    .as_ref()
+                    .and_then(|g| s.gpus.iter().position(|a| a.name == g.name && a.vendor_id == g.vendor_id && a.device_id == g.device_id))
+                    .unwrap_or(0);
+                let len = s.gpus.len();
+                let next_i = if back { (cur + len - 1) % len } else { (cur + 1) % len };
+                let next = s.gpus[next_i].clone();
+                s.gpu = Some(next.clone());
+                s.choices.adapter = next.name.clone();
+                s.choices.apply_vendor_defaults(next.vendor);
+                let vram_gb = (next.vram_mb + 512) / 1024;
+                s.status = if vram_gb > 0 {
+                    format!("Selected GPU: {} ({vram_gb} GB) — vendor defaults applied.", next.name)
+                } else {
+                    format!("Selected GPU: {} — vendor defaults applied.", next.name)
+                };
+                Some(s.choices.clone())
+            })
+            .flatten();
+            if let Some(c) = switched {
+                let _ = keep(&c);
+                refresh_cache(window);
+                again(window);
             }
             return;
         }
@@ -1446,6 +1767,10 @@ fn pressed(window: HWND, n: usize, x: i32, back: bool) {
             return;
         }
         Kind::HomePill => {
+            if w.what == What::HomePagefile {
+                open_pagefile_helper(window);
+                return;
+            }
             let missing = with(|s| !Path::new(&s.choices.exe).is_file()).unwrap_or(false);
             if missing {
                 browse(window);
@@ -1461,6 +1786,8 @@ fn pressed(window: HWND, n: usize, x: i32, back: bool) {
             let missing = with(|s| !Path::new(&s.choices.exe).is_file()).unwrap_or(false);
             if missing {
                 browse(window);
+            } else if with(|s| matches!(s.cache, CacheHealth::Warm(_)) && s.pagefile.needs_attention()).unwrap_or(false) {
+                open_pagefile_helper(window);
             } else {
                 switch_tab(window, Tab::Tools);
             }
@@ -1493,28 +1820,61 @@ fn pressed(window: HWND, n: usize, x: i32, back: bool) {
     again(window);
 }
 
+fn open_logs_folder(window: HWND) {
+    let logs = match home() {
+        Result::Ok(h) => h.join("logs"),
+        Err(e) => {
+            say(window, &format!("Could not locate the logs folder: {e:#}"));
+            return;
+        }
+    };
+    if let Err(e) = std::fs::create_dir_all(&logs) {
+        say(window, &format!("Could not create logs folder {}: {e:#}", logs.display()));
+        return;
+    }
+    let path = logs.to_string_lossy().replace('/', "\\");
+    let path = path.strip_prefix(r"\\?\").unwrap_or(&path);
+    let verb = wide("open");
+    let target = wide(path);
+    // SAFETY: STA COM init + standard Win32 ShellExecuteW on an existing directory.
+    let rc = unsafe {
+        let _ = CoInitializeEx(null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32);
+        ShellExecuteW(window, verb.as_ptr(), target.as_ptr(), null(), null(), SW_SHOWNORMAL) as isize
+    };
+    if rc > 32 {
+        status(window, &format!("Opened logs folder: {path}"));
+        return;
+    }
+    match std::process::Command::new("explorer.exe").arg(path).spawn() {
+        Result::Ok(_) => status(window, &format!("Opened logs folder: {path}")),
+        Err(e) => say(window, &format!("Could not open logs folder ({path}): ShellExecuteW={rc}, explorer={e}")),
+    }
+}
+
 fn act(window: HWND, what: What) {
     let jobs = match what {
         What::Browse => return browse(window),
         What::Defaults => {
-            let exe = chosen(window).exe;
-            show(window, Choices { exe, ..Choices::default() });
+            let cur = chosen(window);
+            let vendor = with(|s| s.gpu.as_ref().map(|g| g.vendor)).flatten();
+            show(window, Choices { exe: cur.exe, adapter: cur.adapter, ..Choices::default_for(vendor) });
             refresh_cache(window);
             return;
         }
         What::Safe => {
             with(|s| {
                 let c = &mut s.choices;
-                (c.fast, c.stream, c.soft, c.gpu_opt, c.inplace) = (false, false, false, false, 0);
+                (c.fast, c.stream, c.soft, c.gpu_opt, c.pc_quality, c.inplace) = (false, false, false, false, false, 0);
             });
             refresh_cache(window);
             return;
         }
         What::ToolsLogs => {
-            if let Result::Ok(home) = home() {
-                let _ = std::fs::create_dir_all(home.join("logs"));
-                let _ = std::process::Command::new("explorer.exe").arg(home.join("logs")).spawn();
-            }
+            open_logs_folder(window);
+            return;
+        }
+        What::ToolsPagefile => {
+            open_pagefile_helper(window);
             return;
         }
         What::Shaders => vec![Job::Shaders],
@@ -1525,8 +1885,15 @@ fn act(window: HWND, what: What) {
             status(window, "Cancelling...");
             return;
         }
-        What::Play if with(|s| s.choices.prepare).unwrap_or(false) => vec![Job::Shaders, Job::Warm, Job::Play],
-        What::Play => vec![Job::Play],
+        What::Play => {
+            let (cache, prepare) = with(|s| (s.cache, s.choices.prepare)).unwrap_or((CacheHealth::Checking, false));
+            match cache {
+                CacheHealth::Checking => return,
+                CacheHealth::Cold | CacheHealth::NeedsWork(_) => warm_jobs_for(cache),
+                CacheHealth::Warm(_) if prepare => vec![Job::Shaders, Job::Warm, Job::Play],
+                CacheHealth::Warm(_) => vec![Job::Play],
+            }
+        }
         _ => return,
     };
     let c = chosen(window);
@@ -1553,7 +1920,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
         WM_ERASEBKGND => 1,
         WM_MOUSEMOVE => {
             let (x, y) = place();
-            let now = with(|s| under(s.tab, x, y)).flatten();
+            let now = with(|s| under(s, x, y)).flatten();
             let changed = with(|s| {
                 let prev = std::mem::replace(&mut s.hot, now);
                 if let Some(i) = now
@@ -1587,10 +1954,10 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             let (x, y) = place();
             // SAFETY: our window.
             unsafe { SetFocus(window) };
-            let hit = with(|s| under(s.tab, x, y)).flatten();
+            let hit = with(|s| under(s, x, y)).flatten();
             if let Some(n) = hit {
                 let back = message == WM_RBUTTONDOWN;
-                if !back || WIDGETS[n].kind == Kind::Step {
+                if !back || matches!(WIDGETS[n].kind, Kind::Step | Kind::GpuPill) {
                     pressed(window, n, x, back);
                 }
             } else if message == WM_LBUTTONDOWN && y < TOP_H {
@@ -1616,12 +1983,15 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 let dpi = DPI.load(Ordering::Relaxed) as i32;
                 let (cx, cy) = (at.x * 96 / dpi, at.y * 96 / dpi);
                 with(|s| {
-                    under(s.tab, cx, cy).is_some_and(|n| {
+                    under(s, cx, cy).is_some_and(|n| {
                         let w = &WIDGETS[n];
                         if w.what == What::StatusArea && s.progress.is_some() {
                             return false;
                         }
-                        usable(w.what, &s.choices, s.progress.is_some())
+                        if w.what == What::GpuSelect && s.gpus.len() < 2 {
+                            return false;
+                        }
+                        usable(w.what, &s.choices, s.cache, s.progress.is_some())
                     })
                 })
                 .unwrap_or(false)
@@ -1717,7 +2087,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
 fn edits(window: HWND) {
     for (id, [x, y, w, h], size, hint) in [
         (EXE, [54, 117, 494, 18], 14, "game_scarlett_master.exe"),
-        (EXTRA, [54, 474, 616, 18], 13, "VICTORY_NAME=value; VICTORY_OTHER=value"),
+        (EXTRA, [54, 456, 616, 18], 13, "VICTORY_NAME=value; VICTORY_OTHER=value"),
     ] {
         // SAFETY: a control in our window, with a font for the process's life.
         unsafe {
@@ -1759,6 +2129,9 @@ pub(super) fn run() -> Result<()> {
         anyhow::ensure!(GdiplusStartup(&mut token, &startup, null_mut()) == Ok, "GDI+ could not be started");
     }
     let first = kept();
+    let gpus = detected_gpus().to_vec();
+    let gpu = selected_gpu(&first.adapter);
+    let pf = pagefile::probe();
     let ready = if first.exe.is_empty() { "Choose the game's executable to begin." } else { "Ready." };
     *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(State {
         choices: first.clone(),
@@ -1768,6 +2141,9 @@ pub(super) fn run() -> Result<()> {
         status: ready.to_owned(),
         cache: CacheHealth::Checking,
         progress: None,
+        gpu,
+        gpus,
+        pagefile: pf,
     });
     let class = wide("ReVIctoryLauncher");
     // SAFETY: a window class and frameless launcher window; messages are handled on this thread.
@@ -1822,7 +2198,35 @@ mod tests {
 
     #[test]
     fn nothing_lies_over_anything_else_or_outside() {
+        let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        let low_pf = PagefileInfo {
+            live_mb: 8_192,
+            phys_mb: 32_768,
+            configured_initial_mb: 0,
+            configured_max_mb: 0,
+            system_managed: true,
+            drive: "C:".into(),
+            free_mb: 120_000,
+        };
         for tab in Tab::ALL {
+            let state = State {
+                choices: Choices { exe: exe.clone(), ..Choices::default() },
+                tab,
+                hot: None,
+                selected: None,
+                status: "Ready.".into(),
+                cache: CacheHealth::Checking,
+                progress: None,
+                gpu: Some(AdapterInfo {
+                    vendor: GpuVendor::Nvidia,
+                    vendor_id: 0x10de,
+                    device_id: 0x2783,
+                    name: "NVIDIA GeForce RTX 4070 SUPER".into(),
+                    vram_mb: 12288,
+                }),
+                gpus: Vec::new(),
+                pagefile: low_pf.clone(),
+            };
             let visible: Vec<(usize, &Widget)> = WIDGETS
                 .iter()
                 .enumerate()
@@ -1838,7 +2242,7 @@ mod tests {
                         || b.at[1] + b.at[3] <= y;
                     assert!(apart, "{tab:?}: {:?} and {:?}", a.what, b.what);
                 }
-                assert_eq!(under(tab, x + w / 2, y + h / 2), Some(n), "{tab:?} {:?}", a.what);
+                assert_eq!(under(&state, x + w / 2, y + h / 2), Some(n), "{tab:?} {:?}", a.what);
             }
         }
     }
@@ -1867,6 +2271,47 @@ mod tests {
     }
 
     #[test]
+    fn play_requires_warm_cache_unless_cancelling() {
+        let c = Choices::default();
+        let warm = CacheHealth::Warm(crate::launcher::CacheCounts {
+            shaders_fresh: true,
+            shaders_any: true,
+            shaders_count: 15_000,
+            used_total: 2_100,
+            used_missing: 0,
+            known_total: 84_000,
+            known_missing: 81_900,
+        });
+        let warm_only = CacheHealth::NeedsWork(crate::launcher::CacheCounts {
+            shaders_fresh: true,
+            shaders_any: true,
+            shaders_count: 15_000,
+            used_total: 2_100,
+            used_missing: 120,
+            known_total: 84_000,
+            known_missing: 82_020,
+        });
+        let stale_both = CacheHealth::NeedsWork(crate::launcher::CacheCounts {
+            shaders_fresh: false,
+            shaders_any: true,
+            shaders_count: 0,
+            used_total: 2_100,
+            used_missing: 2_100,
+            known_total: 84_000,
+            known_missing: 84_000,
+        });
+        assert!(!usable(What::Play, &c, CacheHealth::Checking, false));
+        assert!(usable(What::Play, &c, CacheHealth::Cold, false));
+        assert!(usable(What::Play, &c, warm_only, false));
+        assert!(usable(What::Play, &c, warm, false));
+        assert!(usable(What::Play, &c, CacheHealth::Checking, true));
+        assert_eq!(warm_jobs_for(CacheHealth::Cold), vec![Job::Shaders, Job::Warm]);
+        assert_eq!(warm_jobs_for(stale_both), vec![Job::Shaders, Job::Warm]);
+        assert_eq!(warm_jobs_for(warm_only), vec![Job::Warm]);
+        assert!(warm_jobs_for(warm).is_empty());
+    }
+
+    #[test]
     fn embedded_assets_decode_and_tabs_render() {
         let mut token = 0;
         let startup = GdiplusStartupInput { GdiplusVersion: 1, ..Default::default() };
@@ -1889,6 +2334,40 @@ mod tests {
             ..Choices::default()
         };
 
+        let amd_gpu = Some(AdapterInfo {
+            vendor: GpuVendor::Amd,
+            vendor_id: 0x1002,
+            device_id: 0,
+            name: "AMD Radeon RX 9070 XT".into(),
+            vram_mb: 16384,
+        });
+        let nv_gpu = Some(AdapterInfo {
+            vendor: GpuVendor::Nvidia,
+            vendor_id: 0x10de,
+            device_id: 0,
+            name: "NVIDIA GeForce RTX 4070".into(),
+            vram_mb: 12288,
+        });
+
+        let pf_ok = PagefileInfo {
+            live_mb: 32_768,
+            phys_mb: 32_768,
+            configured_initial_mb: 32_768,
+            configured_max_mb: 49_152,
+            system_managed: false,
+            drive: "C:".into(),
+            free_mb: 120_000,
+        };
+        let pf_low = PagefileInfo {
+            live_mb: 8_192,
+            phys_mb: 32_768,
+            configured_initial_mb: 0,
+            configured_max_mb: 0,
+            system_managed: true,
+            drive: "C:".into(),
+            free_mb: 120_000,
+        };
+
         for tab in Tab::ALL {
             let state = State {
                 choices: sample.clone(),
@@ -1906,6 +2385,9 @@ mod tests {
                     known_missing: 81_900,
                 }),
                 progress: None,
+                gpu: amd_gpu.clone(),
+                gpus: vec![amd_gpu.clone().unwrap(), nv_gpu.clone().unwrap()],
+                pagefile: pf_ok.clone(),
             };
             // SAFETY: render into a 32-bit DIB section via our exact `draw()` path.
             unsafe {
@@ -1952,13 +2434,13 @@ mod tests {
             }
         }
 
-        // Also exercise the stale-cache alert and live progress bar + CANCEL button paths.
-        for extra_state in [
+        // Also exercise the stale-cache alert, low-pagefile alert + inspector, NVIDIA GPU badge/inspector, and live progress bar + CANCEL button paths.
+        for (extra_i, extra_state) in [
             State {
                 choices: sample.clone(),
                 tab: Tab::Tools,
                 hot: None,
-                selected: first_inspectable(Tab::Tools),
+                selected: WIDGETS.iter().position(|w| w.what == What::ToolsPagefile),
                 status: "Ready.".into(),
                 cache: CacheHealth::NeedsWork(crate::launcher::CacheCounts {
                     shaders_fresh: false,
@@ -1970,6 +2452,95 @@ mod tests {
                     known_missing: 84_000,
                 }),
                 progress: None,
+                gpu: amd_gpu.clone(),
+                gpus: Vec::new(),
+                pagefile: pf_low.clone(),
+            },
+            State {
+                choices: Choices {
+                    exe: std::env::current_exe().unwrap().to_string_lossy().into_owned(),
+                    ..sample.clone()
+                },
+                tab: Tab::Home,
+                hot: None,
+                selected: None,
+                status: "Ready.".into(),
+                cache: CacheHealth::Warm(crate::launcher::CacheCounts {
+                    shaders_fresh: true,
+                    shaders_any: true,
+                    shaders_count: 15_000,
+                    used_total: 2_100,
+                    used_missing: 0,
+                    known_total: 84_000,
+                    known_missing: 81_900,
+                }),
+                progress: None,
+                gpu: amd_gpu,
+                gpus: Vec::new(),
+                pagefile: pf_low,
+            },
+            State {
+                choices: Choices {
+                    exe: sample.exe.clone(),
+                    ..Choices::default_for(Some(GpuVendor::Nvidia))
+                },
+                tab: Tab::Home,
+                hot: None,
+                selected: None,
+                status: "Ready.".into(),
+                cache: CacheHealth::Cold,
+                progress: None,
+                gpu: nv_gpu.clone(),
+                gpus: vec![nv_gpu.clone().unwrap()],
+                pagefile: pf_ok.clone(),
+            },
+            State {
+                choices: Choices {
+                    exe: sample.exe.clone(),
+                    ..Choices::default_for(Some(GpuVendor::Nvidia))
+                },
+                tab: Tab::Performance,
+                hot: None,
+                selected: first_inspectable(Tab::Performance),
+                status: "Ready.".into(),
+                cache: CacheHealth::Warm(crate::launcher::CacheCounts {
+                    shaders_fresh: true,
+                    shaders_any: true,
+                    shaders_count: 15_000,
+                    used_total: 2_100,
+                    used_missing: 0,
+                    known_total: 84_000,
+                    known_missing: 81_900,
+                }),
+                progress: None,
+                gpu: nv_gpu.clone(),
+                gpus: vec![nv_gpu.clone().unwrap()],
+                pagefile: pf_ok.clone(),
+            },
+            State {
+                choices: Choices {
+                    exe: sample.exe.clone(),
+                    fsr: 1,
+                    framegen: true,
+                    ..Choices::default_for(Some(GpuVendor::Nvidia))
+                },
+                tab: Tab::Graphics,
+                hot: None,
+                selected: WIDGETS.iter().position(|w| w.what == What::FramegenVersion),
+                status: "Ready.".into(),
+                cache: CacheHealth::Warm(crate::launcher::CacheCounts {
+                    shaders_fresh: true,
+                    shaders_any: true,
+                    shaders_count: 15_000,
+                    used_total: 2_100,
+                    used_missing: 0,
+                    known_total: 84_000,
+                    known_missing: 81_900,
+                }),
+                progress: None,
+                gpu: nv_gpu.clone(),
+                gpus: vec![nv_gpu.clone().unwrap()],
+                pagefile: pf_ok.clone(),
             },
             State {
                 choices: sample,
@@ -1986,8 +2557,14 @@ mod tests {
                     total: 2_000,
                     detail: "1,280 / 2,000  \u{00b7}  420 cached, 860 compiled  \u{00b7}  14s".into(),
                 }),
+                gpu: nv_gpu,
+                gpus: Vec::new(),
+                pagefile: pf_ok,
             },
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             // SAFETY: headless 32-bit DIB render of the extra UI states.
             unsafe {
                 let screen = GetDC(null_mut());
@@ -2017,6 +2594,12 @@ mod tests {
                 draw(&canvas, &extra_state);
                 GdipDeleteGraphics(graphics);
                 GdiFlush();
+                if let Some(dir) = &dump_dir {
+                    let _ = std::fs::create_dir_all(dir);
+                    let len = (WIDTH * HEIGHT * 4) as usize;
+                    let raw = std::slice::from_raw_parts(bits as *const u8, len);
+                    let _ = std::fs::write(dir.join(format!("extra_{extra_i}.bgra")), raw);
+                }
                 SelectObject(dc, old);
                 DeleteObject(dib);
                 DeleteDC(dc);

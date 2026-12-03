@@ -625,7 +625,7 @@ pub(crate) fn entries() -> &'static [Entry] {
         Entry {
             group: "Frame generation",
             label: "Frame generation",
-            description: "AMD FSR frame generation: a frame made between each two of the game's, from the PC upscaler's depth and motion vectors. Live once the run started with it (FFX's swap chain); otherwise from the next start. The game's HUD is kept out of interpolation (VICTORY_FRAMEGEN_HUDLESS). Remembered for the next runs.",
+            description: "AMD FSR or NVIDIA DLSS frame generation: generated frames between each two of the game's, from the PC upscaler's depth and motion vectors. Live once the run started with it (FFX or Streamline swap chain); otherwise from the next start. The game's HUD is kept out of interpolation (VICTORY_FRAMEGEN_HUDLESS). Remembered for the next runs.",
             kind: Kind::Bool(&FRAMEGEN),
             apply: Some(framegen_changed),
         },

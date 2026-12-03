@@ -571,7 +571,10 @@ pub(crate) fn sync_heaps() {
                             .and_then(|b| b.try_into().ok())
                             .map_or(0, u32::from_le_bytes)
                     };
-                    if check && !crate::port_descriptors::was_taken_in_check(&taken_in_check, index) {
+                    if check
+                        && !crate::port_descriptors::was_taken_in_check(&taken_in_check, index)
+                        && !(word(0) == VIEW_TAG && (word(2) >> KIND_SHIFT) == CONSTANT)
+                    {
                         // Renderer port #2's fallback: what no mark told of.
                         crate::port_descriptors::missed(index, start + u64::from(index) * step, !samplers && word(0) == VIEW_TAG, host.copied_tabled(index, frame));
                     }
@@ -1371,6 +1374,17 @@ fn constant_of(i: u32, generation: u32) -> View {
     let code = (payload >> CONSTANT_ADDRESS_BITS) as u32;
     let size = if code >> 14 == 0 { code } else { (code & 0x3fff) << 8 };
     View::Constant(payload & ((1 << CONSTANT_ADDRESS_BITS) - 1), size)
+}
+
+/// Fast-path inline decode of a constant buffer view's byte size from its 3
+/// record words without touching `VIEWS` (`None` if not an inline CBV record).
+pub(crate) fn inline_constant_size([tag, i, generation]: [u32; 3]) -> Option<u32> {
+    if tag != VIEW_TAG || (generation >> KIND_SHIFT) != CONSTANT {
+        return None;
+    }
+    let payload = payload(i, generation);
+    let code = (payload >> CONSTANT_ADDRESS_BITS) as u32;
+    Some(if code >> 14 == 0 { code } else { (code & 0x3fff) << 8 })
 }
 
 /// A placed view's shape and its address.

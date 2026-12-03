@@ -306,7 +306,7 @@ impl Worker {
         }
     }
 
-    fn work(self) {
+    fn work(mut self) {
         let mut value = 0;
         loop {
             let mut jobs = Vec::new();
@@ -324,19 +324,19 @@ impl Worker {
                 }
             }
             value += 1;
-            if let Err(e) = self.copy(&jobs, value) {
-                tracing::warn!(error = %e, "uploads ahead did not run");
+            match self.copy(&jobs, value) {
+                Ok(()) => finish(jobs),
+                Err(e) => {
+                    tracing::warn!(error = %e, textures = jobs.len(), fence = value, "uploads ahead did not run");
+                    abort_jobs(jobs);
+                }
             }
-            finish(jobs);
         }
     }
 
-    fn copy(&self, jobs: &[Arc<Job>], value: u64) -> windows::core::Result<()> {
-        for job in jobs {
-            job.staging.refresh();
-        }
-        // SAFETY: this worker's allocator and list, whose last submission has
-        // run; the jobs hold what the list names until after the wait.
+    fn record_batch(&self, jobs: &[Arc<Job>]) -> windows::core::Result<ID3D12CommandList> {
+        // SAFETY: this worker owns the allocator and list, and its previous
+        // batch has completed.
         unsafe {
             self.allocator.Reset()?;
             self.list.Reset(&self.allocator, None)?;
@@ -344,13 +344,67 @@ impl Worker {
                 job.record(&self.list);
             }
             self.list.Close()?;
-            self.queue.ExecuteCommandLists(&[Some(self.list.cast()?)]);
+            self.list.cast()
+        }
+    }
+
+    fn copy(&mut self, jobs: &[Arc<Job>], value: u64) -> windows::core::Result<()> {
+        for job in jobs {
+            job.staging.refresh();
+        }
+        let list = self.record_batch(jobs).or_else(|error| {
+            // Nothing was submitted yet; a list that failed Close cannot be reset.
+            let host = crate::host::host().ok_or_else(|| error.clone())?;
+            // SAFETY: querying the existing device before retrying on it.
+            unsafe { host.device.GetDeviceRemovedReason()? };
+            tracing::warn!(%error, "retrying background texture upload with a new copy list");
+            *self = Self::new(&host.device, self.queue.clone())?;
+            self.record_batch(jobs)
+        })?;
+        // SAFETY: the jobs hold the copy resources until this worker confirms
+        // its fence.
+        unsafe {
+            self.queue.ExecuteCommandLists(&[Some(list)]);
             self.queue.Signal(&self.fence, value)?;
             // (Without an event: this waits.)
             self.fence.SetEventOnCompletion(value, windows::Win32::Foundation::HANDLE::default())?;
+            verify_copy_fence(value, self.fence.GetCompletedValue())?;
         }
         Ok(())
     }
+}
+
+fn verify_copy_fence(expected: u64, completed: u64) -> windows::core::Result<()> {
+    if completed == u64::MAX {
+        return Err(windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED.into());
+    }
+    if completed < expected {
+        return Err(windows::core::Error::new(
+            windows::Win32::Foundation::E_FAIL,
+            format!("copy fence reached {completed}, expected {expected}"),
+        ));
+    }
+    Ok(())
+}
+
+/// Drops failed background upload jobs without publishing unuploaded textures.
+fn abort_jobs(jobs: Vec<Arc<Job>>) {
+    for job in &jobs {
+        job.copy.ahead.store(NONE, Relaxed);
+        BYTES.fetch_sub(job.staging.read as u64, Relaxed);
+    }
+    {
+        let mut way = ON_THEIR_WAY.lock().unwrap_or_else(|e| e.into_inner());
+        way.retain(|(serial, _)| !jobs.iter().any(|job| job.copy.serial == *serial));
+        LANDED.notify_all();
+    }
+    let count = jobs.len() as u64;
+    for job in jobs {
+        let _ = job.then.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+    let mut out = OUT.0.lock().unwrap_or_else(|e| e.into_inner());
+    *out = out.saturating_sub(count);
+    OUT.1.notify_all();
 }
 
 impl Job {
@@ -435,6 +489,14 @@ pub(crate) fn fresh() -> AtomicU8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_completed_copy_fence_can_publish_textures() {
+        assert!(verify_copy_fence(17, 16).is_err());
+        assert!(verify_copy_fence(17, u64::MAX).is_err());
+        assert!(verify_copy_fence(17, 17).is_ok());
+        assert!(verify_copy_fence(17, 18).is_ok());
+    }
 
     #[test]
     fn the_submissions_of_a_frame_share_one_wait() {

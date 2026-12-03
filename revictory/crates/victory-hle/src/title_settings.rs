@@ -179,8 +179,12 @@ pub extern "system" fn update_hook(manager: *mut u8) {
         UPDATE_THREAD.store(thread, Relaxed);
         tracing::info!(thread, "title settings: the game's settings update runs (its first call seen)");
     }
-    // The Cheats tab's waiting clicks: this is the game's update thread.
-    crate::title_cheats::update_point();
+    // The Cheats tab's waiting clicks and automated benchmark ops: this is the game's update thread.
+    #[cfg(target_arch = "x86_64")]
+    {
+        crate::title_cheats::update_point();
+        crate::bench::update_point();
+    }
     if !victory_gpu::overlay::feed::title_settings_pending() {
         return;
     }

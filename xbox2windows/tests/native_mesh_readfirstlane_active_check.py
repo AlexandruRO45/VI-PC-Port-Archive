@@ -142,6 +142,10 @@ def controls(compiler, sdk, work):
         for name, arm, close, refusal in (
             ("saveexec-exec-write", [READ_FIRST, RESTORE_EXEC], [RESTORE_SAVED], "then arm depends on EXEC"),
             ("saveexec-cmpx", [_vopc(0xd2, 20, 11), READ_FIRST], [RESTORE_SAVED], "then arm depends on EXEC"),
+            # Both mask operations are valid in a SAVEEXEC region with exact EXEC.
+            # A varying readfirstlane still cannot use a barrier in that region.
+            ("saveexec-mask-copy", [0x87987e6a, READ_FIRST], [RESTORE_SAVED], REFUSAL),  # s_and_b64 s[24:25], vcc, exec
+            ("saveexec-mask-select", [0xbf088014, 0x8598807e, READ_FIRST], [RESTORE_SAVED], REFUSAL),
             ("saveexec-overwrite", [0x7e3c0506], [RESTORE_SAVED],  # v_readfirstlane_b32 s30, v6
              "then arm overwrites the saved EXEC"),
             ("saveexec-else", [READ_FIRST], [0x8afe7e1e, 0x7e020280, RESTORE_SAVED], REFUSAL),  # else: v1 = 0

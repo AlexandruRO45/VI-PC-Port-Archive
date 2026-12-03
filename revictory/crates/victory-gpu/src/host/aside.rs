@@ -52,11 +52,6 @@ impl Coming {
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(what));
         self.1.notify_all();
     }
-
-    /// What was found, if it was by now.
-    fn now(&self) -> Option<Arc<Vec<Refresh>>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
-    }
 }
 
 /// Whether what the pass finds goes to the first list of a frame that picks
@@ -75,10 +70,9 @@ fn key(r: &Refresh) -> Key {
 /// was given of them.
 #[derive(Default)]
 struct Sweeps {
-    /// The heap, the pass begun last and the one before it.
+    /// The heap and the pass begun last.
     heap: usize,
     newest: Option<Arc<Coming>>,
-    before: Option<Arc<Coming>>,
     /// The frame (by the presents so far) and what its lists were given.
     frame: Option<u64>,
     placed: std::collections::HashSet<Key, std::hash::BuildHasherDefault<AddressHash>>,
@@ -90,16 +84,14 @@ impl Sweeps {
         if self.heap != heap {
             *self = Sweeps { heap, ..Default::default() };
         }
-        self.before = self.newest.replace(coming.clone());
+        self.newest = Some(coming.clone());
     }
 
-    /// The pass a frame's first list takes: the newest if it has ended, or
-    /// the one the list itself began, or the one before; else the newest has
-    /// to be waited for.
+    /// The pass a frame's first list takes: always the newest pass begun for
+    /// the heap (waiting for it if still running rather than falling back to
+    /// the previous frame's stale pass), or the list's own pass.
     fn pass(&self, own: Option<&Arc<Coming>>) -> Option<Arc<Coming>> {
-        let ended = |c: &&Arc<Coming>| c.now().is_some();
-        let newest = self.newest.as_ref().filter(ended);
-        newest.or(own).or(self.before.as_ref().filter(ended)).or(self.newest.as_ref()).cloned()
+        self.newest.as_ref().or(own).cloned()
     }
 
     /// A list that picks views of `heap` is submitted in `frame`; `own`: the
@@ -407,11 +399,12 @@ mod tests {
         assert!(same(sweeps.turn(1, 7, None), &one, true));
         assert!(sweeps.turn(1, 7, None).is_none());
         assert!(same(sweeps.turn(1, 7, Some(&one)), &one, false));
-        // Frame 2: the pass is still running. What ended before it does...
+        // Frame 2: the newest pass is still running; wait for it rather than
+        // falling back to Frame 1's stale pass.
         let two = pass(None);
         sweeps.begun(7, &two);
-        assert!(same(sweeps.turn(2, 7, None), &one, true));
-        // ...but a list that began it is given that one, as before.
+        assert!(same(sweeps.turn(2, 7, None), &two, true));
+        // A list that began it is also given `two`.
         assert!(same(sweeps.turn(3, 7, Some(&two)), &two, true));
         // It has ended: the newest, whoever began it.
         two.found(Vec::new());
@@ -426,9 +419,10 @@ mod tests {
         let first = pass(None);
         sweeps.begun(7, &first);
         assert!(same(sweeps.turn(1, 7, None), &first, true));
-        // A pass over another heap: the old ones are none of its.
-        sweeps.begun(9, &pass(None));
-        assert!(sweeps.before.is_none());
+        // A pass over another heap replaces the tracked heap and resets frame state.
+        let nine = pass(None);
+        sweeps.begun(9, &nine);
+        assert!(same(sweeps.turn(1, 9, None), &nine, true));
     }
 
     /// A slot handed back is there once, as the write it was handed as, and

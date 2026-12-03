@@ -961,11 +961,45 @@ pub(crate) fn stamp_of(page: usize) -> Option<u64> {
     if !ANY.load(Ordering::Acquire) {
         return None;
     }
+    if bits_first() && (STAMPED.word(page / 64) & (1u64 << (page % 64))) == 0 {
+        return None;
+    }
     STAMPS
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .get(&page)
         .copied()
+}
+
+/// Checks whether every stamped soft-table page in `[first, last)` satisfies
+/// `f(page, stamp)`. Uses the lock-free `STAMPED` bitmap to skip untouched
+/// words without acquiring `STAMPS.read()`.
+pub(crate) fn stamps_each(first: usize, last: usize, mut f: impl FnMut(usize, u64) -> bool) -> bool {
+    if first >= last || !ANY.load(Ordering::Acquire) {
+        return true;
+    }
+    if bits_first() {
+        let mut any_stamped = false;
+        for word in first / 64..last.div_ceil(64) {
+            let low = first.saturating_sub(word * 64).min(64);
+            let high = last.saturating_sub(word * 64).min(64);
+            let mask = if low >= high { 0 } else { (u64::MAX >> (64 - (high - low))) << low };
+            if STAMPED.word(word) & mask != 0 {
+                any_stamped = true;
+                break;
+            }
+        }
+        if !any_stamped {
+            return true;
+        }
+    }
+    let stamps = STAMPS.read().unwrap_or_else(|e| e.into_inner());
+    for (&page, &stamp) in stamps.range(first..last) {
+        if !f(page, stamp) {
+            return false;
+        }
+    }
+    true
 }
 
 /// The other views of the table's pages in `[start, end)` are made read-only
@@ -1074,16 +1108,37 @@ fn look_again() {
     if waiting.is_empty() {
         return;
     }
+    let active: Vec<usize> = waiting
+        .iter()
+        .map(|w| w.0)
+        .filter(|&page| SOFT.get(page))
+        .collect();
+    if active.is_empty() {
+        settle(&waiting, |_| false);
+        return;
+    }
+    let ranges: Vec<(usize, usize)> = active
+        .iter()
+        .map(|&page| (page * PAGE, (page + 1) * PAGE))
+        .collect();
+    let answered = crate::watch::guard_soft_aliases_ranges(&ranges);
     let (mut done, mut guarded_by_another, mut still) = (Vec::new(), Vec::new(), Vec::new());
-    for &(page, _) in waiting.iter().filter(|w| SOFT.get(w.0)) {
+    let mut ai = 0usize;
+    for &page in &active {
         let at = page * PAGE;
-        let answered = crate::watch::guard_soft_aliases(at, at + PAGE);
-        if answered.is_empty() {
+        while ai < answered.len() && answered[ai].0 < at {
+            ai += 1;
+        }
+        let start_ai = ai;
+        while ai < answered.len() && answered[ai].0 == at {
+            ai += 1;
+        }
+        if start_ai == ai {
             guarded_by_another.push(page);
             continue;
         }
         done.push(page);
-        if answered.iter().any(|a| !a.2) {
+        if answered[start_ai..ai].iter().any(|a| !a.2) {
             still.push(page);
         }
     }

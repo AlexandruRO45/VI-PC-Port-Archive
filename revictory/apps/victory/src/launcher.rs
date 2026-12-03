@@ -5,6 +5,7 @@
 //! `scripts/play.ps1` gives it.
 
 mod choices;
+mod pagefile;
 mod window;
 
 use std::collections::BTreeMap;
@@ -243,7 +244,7 @@ fn probe_cache_sync(c: &Choices) -> Result<CacheHealth> {
         .context("no CACHE_STATUS line")
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Job {
     Shaders,
     Warm,
@@ -332,6 +333,49 @@ fn fidelityfx(home: &Path) -> Result<PathBuf> {
     Ok(own)
 }
 
+/// NVIDIA's Streamline SDK 2.14.1 + NGX DLSS / DLSS-G DLLs (as in
+/// `bin/streamline`), embedded so the standalone executable can run DLSS Super
+/// Resolution and DLSS Frame Generation out of the box on NVIDIA RTX GPUs.
+const STREAMLINE: [(&str, &[u8]); 8] = [
+    ("sl.interposer.dll", include_bytes!("../../../bin/streamline/sl.interposer.dll")),
+    ("sl.common.dll", include_bytes!("../../../bin/streamline/sl.common.dll")),
+    ("sl.dlss.dll", include_bytes!("../../../bin/streamline/sl.dlss.dll")),
+    ("sl.dlss_g.dll", include_bytes!("../../../bin/streamline/sl.dlss_g.dll")),
+    ("sl.pcl.dll", include_bytes!("../../../bin/streamline/sl.pcl.dll")),
+    ("sl.reflex.dll", include_bytes!("../../../bin/streamline/sl.reflex.dll")),
+    ("nvngx_dlss.dll", include_bytes!("../../../bin/streamline/nvngx_dlss.dll")),
+    ("nvngx_dlssg.dll", include_bytes!("../../../bin/streamline/nvngx_dlssg.dll")),
+];
+
+/// The folder of NVIDIA's Streamline DLLs: one named in the environment,
+/// `streamline/` next to `victory.exe`, `bin/streamline` in a repo checkout,
+/// or our own copies written to `%LOCALAPPDATA%\revictory\streamline`.
+fn streamline(home: &Path) -> Result<PathBuf> {
+    if let Some(named) = std::env::var_os("VICTORY_STREAMLINE_DIR").filter(|v| !v.is_empty()) {
+        return Ok(named.into());
+    }
+    let beside = here().join("streamline");
+    if beside.join(STREAMLINE[0].0).is_file() {
+        return Ok(beside);
+    }
+    let repo = PathBuf::from("bin").join("streamline");
+    if repo.join(STREAMLINE[0].0).is_file() {
+        return Ok(std::path::absolute(&repo).unwrap_or(repo));
+    }
+    let own = home.join("streamline");
+    std::fs::create_dir_all(&own)?;
+    for (name, bytes) in STREAMLINE {
+        let path = own.join(name);
+        if std::fs::read(&path).is_ok_and(|there| there == bytes) {
+            continue;
+        }
+        let fresh = own.join(format!("{name}.new"));
+        std::fs::write(&fresh, bytes).with_context(|| format!("writing {}", fresh.display()))?;
+        std::fs::rename(&fresh, &path).with_context(|| format!("writing {}", path.display()))?;
+    }
+    Ok(own)
+}
+
 /// Whether a `victory.toml` in `dir` names the FidelityFX folder (it is left
 /// to it then).
 fn toml_names_fidelityfx(dir: &Path) -> bool {
@@ -339,10 +383,23 @@ fn toml_names_fidelityfx(dir: &Path) -> bool {
         .is_ok_and(|text| text.lines().any(|l| l.trim_start().starts_with("fidelityfx_dir")))
 }
 
+/// Whether a `victory.toml` in `dir` names the Streamline folder.
+fn toml_names_streamline(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join("victory.toml"))
+        .is_ok_and(|text| text.lines().any(|l| l.trim_start().starts_with("streamline_dir")))
+}
+
 /// Environment for a child job: inherits non-`VICTORY_*` variables plus path
 /// variables, then applies the chosen launch settings.
 fn job_env(job: Job, c: &Choices, dir: &Path, home: &Path, here: &Path, stamp: u64) -> Result<BTreeMap<String, (String, String)>> {
-    const PATHS: [&str; 4] = ["VICTORY_CONFIG", "VICTORY_CACHE_DIR", "VICTORY_DATA_DIR", "VICTORY_FIDELITYFX_DIR"];
+    const PATHS: [&str; 6] = [
+        "VICTORY_CONFIG",
+        "VICTORY_CACHE_DIR",
+        "VICTORY_DATA_DIR",
+        "VICTORY_FIDELITYFX_DIR",
+        "VICTORY_STREAMLINE_DIR",
+        "VICTORY_D3D12_ADAPTER",
+    ];
     let mut env = BTreeMap::new();
     for (k, v) in std::env::vars_os() {
         let name = k.to_string_lossy().into_owned();
@@ -361,6 +418,17 @@ fn job_env(job: Job, c: &Choices, dir: &Path, home: &Path, here: &Path, stamp: u
     }
     if !toml_names_fidelityfx(here) {
         put("VICTORY_FIDELITYFX_DIR", fidelityfx(home)?.to_string_lossy().into_owned());
+    }
+    if !toml_names_streamline(here) {
+        put("VICTORY_STREAMLINE_DIR", streamline(home)?.to_string_lossy().into_owned());
+    }
+    // Headless shader translation and pipeline warming never present frames or
+    // run DLSS; disabling Streamline/NGX init avoids 3+ seconds of wasted DLL
+    // loading per worker and prevents Streamline internal samplers from
+    // perturbing NVIDIA's static sampler ordering.
+    if job != Job::Play {
+        put("VICTORY_DLSS", "0".to_owned());
+        put("VICTORY_DLSS_FRAMEGEN", "0".to_owned());
     }
     if c.log && job == Job::Play {
         put("VICTORY_LOG_FILE", home.join("logs").join(format!("play-{stamp}.log")).to_string_lossy().into_owned());
@@ -692,9 +760,57 @@ fn keep(c: &Choices) -> Result<()> {
     Ok(())
 }
 
+/// Cached list of all unique hardware GPUs detected via DXGI (sorted by VRAM
+/// descending, so discrete GPUs appear ahead of integrated graphics).
+pub(super) fn detected_gpus() -> &'static [victory_shader::emit::host::AdapterInfo] {
+    static GPUS: std::sync::OnceLock<Vec<victory_shader::emit::host::AdapterInfo>> =
+        std::sync::OnceLock::new();
+    GPUS.get_or_init(victory_shader::emit::host::probe_all_adapters)
+}
+
+/// Cached preferred hardware GPU adapter probed via DXGI (used for auto-enabling
+/// NVIDIA compatibility mode and displaying the AMD/NVIDIA badge in the launcher).
+pub(super) fn detected_gpu() -> Option<&'static victory_shader::emit::host::AdapterInfo> {
+    static GPU: std::sync::OnceLock<Option<victory_shader::emit::host::AdapterInfo>> =
+        std::sync::OnceLock::new();
+    GPU.get_or_init(victory_shader::emit::host::probe_preferred_adapter).as_ref()
+}
+
+/// Resolves the active GPU adapter from a saved/selected adapter name (or
+/// `VICTORY_D3D12_ADAPTER`), falling back to `detected_gpu()`.
+pub(super) fn selected_gpu(adapter: &str) -> Option<victory_shader::emit::host::AdapterInfo> {
+    let want = adapter.trim();
+    if !want.is_empty() {
+        let gpus = detected_gpus();
+        if let Some(found) = gpus.iter().find(|g| g.name.eq_ignore_ascii_case(want)) {
+            return Some(found.clone());
+        }
+        let lower = want.to_ascii_lowercase();
+        if let Some(found) = gpus.iter().find(|g| g.name.to_ascii_lowercase().contains(&lower)) {
+            return Some(found.clone());
+        }
+    }
+    detected_gpu().cloned().or_else(|| detected_gpus().first().cloned())
+}
+
 /// What was kept; the game next to us where none was chosen or it is gone.
 fn kept() -> Choices {
-    let mut c = Choices::read(&read("launcher.txt"), &read("overlay.txt"));
+    let own = read("launcher.txt");
+    let saved_adapter = choices::lines(&own).get("adapter").cloned().unwrap_or_default();
+    let active_gpu = selected_gpu(&saved_adapter);
+    let vendor = active_gpu.as_ref().map(|g| g.vendor);
+    let mut c = Choices::read_for(&own, &read("overlay.txt"), vendor);
+    // If the saved adapter is no longer installed (e.g. a second GPU was
+    // removed), clear `c.adapter` so we never pass a stale VICTORY_D3D12_ADAPTER
+    // that fails D3D12CreateDevice, and sync vendor-specific flags cleanly.
+    if !c.adapter.trim().is_empty()
+        && !detected_gpus().iter().any(|g| g.name.eq_ignore_ascii_case(c.adapter.trim()))
+    {
+        c.adapter.clear();
+        if let Some(gpu) = active_gpu {
+            c.apply_vendor_defaults(gpu.vendor);
+        }
+    }
     let beside = here().join(TITLE);
     if beside.is_file() {
         c.exe = beside.to_string_lossy().into_owned();

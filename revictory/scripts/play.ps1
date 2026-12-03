@@ -13,6 +13,11 @@
 #               upscaling; the menu's Stats tab (F1) shows it under Upscaler.
 # -Fsr4K        the same profiles; -FsrVersion 3 (the default: FSR 3.1) or 4 (FSR 4.1.2 where AMD's SDK offers it
 #               for the card, FSR 3.1 otherwise). -Fsr3 <profile> is -Fsr4K <profile> -FsrVersion 3.
+# -Dlss         NVIDIA DLSS Super Resolution (quality/balanced/performance -> 4K) via Streamline SDK DLLs in
+#               bin\streamline (or VICTORY_STREAMLINE_DIR / [paths].streamline_dir). Falls back to FSR 3.1 if
+#               not on an NVIDIA RTX GPU.
+# -DlssFrameGen NVIDIA DLSS Frame Generation (+ Reflex, requires RTX 40/50 + Windows HAGS). Use -DlssFgMult 2|3|4
+#               for 2x (RTX 40+) or 3x/4x Multi Frame Generation (RTX 50+). Implies -Dlss quality if no profile given.
 # -FrameGen     with -Fsr3/-Fsr4K: AMD's FSR frame generation, a frame made between each two of the title's
 #               (VICTORY_FSR_FRAMEGEN=1; README.md, "Frame generation"). Needs amd_fidelityfx_framegeneration_dx12.dll
 #               next to the upscaler's DLL, from the same AMD FSR SDK 2.4.0 (Kits\FidelityFX\signedbin); without
@@ -136,7 +141,10 @@ param(
     [ValidateSet('quality', 'balanced', 'performance')][string]$Fsr4K,
     [ValidateSet('quality', 'balanced', 'performance')][string]$Fsr3,
     [ValidateSet('3', '3.1', '4')][string]$FsrVersion = '3',
+    [ValidateSet('quality', 'balanced', 'performance')][string]$Dlss,
     [switch]$FrameGen,
+    [switch]$DlssFrameGen,
+    [ValidateSet('2', '3', '4')][string]$DlssFgMult = '2',
     [switch]$Borderless,
     [switch]$SkipIntro,
     [ValidateSet('series-x', 'series-s')][string]$Console,
@@ -150,6 +158,11 @@ param(
     [switch]$NoSoftPages,
     [switch]$Memory,
     [switch]$GpuOpt,
+    [switch]$NoGpuOpt,
+    [switch]$Nvidia,
+    [switch]$NoNvidia,
+    [switch]$PcQuality,
+    [switch]$NoPcQuality,
     [switch]$Log,
     [switch]$StreamLog,
     [switch]$Warm,
@@ -165,10 +178,30 @@ if (-not $Safe) {
     if (-not $NoFast) { $Fast = $true }
     if (-not $NoStream) { $Stream = $true }
     if (-not $NoSoftPages) { $SoftPages = $true }
+    if (-not $NoGpuOpt) { $GpuOpt = $true }
+    if (-not $NoPcQuality) { $PcQuality = $true }
 }
 if ($NoFast) { $Fast = $false }
 if ($NoStream) { $Stream = $false }
 if ($NoSoftPages) { $SoftPages = $false }
+if ($NoGpuOpt) { $GpuOpt = $false }
+if ($NoPcQuality) { $PcQuality = $false }
+# Auto-detect NVIDIA GPU unless -Nvidia or -NoNvidia was explicitly passed.
+if (-not $Nvidia -and -not $NoNvidia) {
+    try {
+        $gpus = @(Get-CimInstance -ClassName Win32_VideoController -ErrorAction Stop | Where-Object { $_.PNPDeviceID -like 'PCI\VEN_*' })
+        $pick = $null
+        if ($env:VICTORY_D3D12_ADAPTER) {
+            $want = $env:VICTORY_D3D12_ADAPTER.Trim()
+            $pick = $gpus | Where-Object { $_.Name -like "*$want*" } | Select-Object -First 1
+        }
+        if (-not $pick) {
+            $pick = $gpus | Sort-Object -Property @{ Expression = { if ($_.PNPDeviceID -match 'VEN_(10DE|1002)') { 1 } else { 0 } }; Descending = $true }, @{ Expression = { [uint64]$_.AdapterRAM }; Descending = $true } | Select-Object -First 1
+        }
+        if ($pick -and $pick.PNPDeviceID -match 'VEN_10DE') { $Nvidia = $true }
+    } catch {}
+}
+if ($NoNvidia) { $Nvidia = $false }
 if (-not $Warm -and -not $Shaders -and -not $Exe) { Write-Host "-Exe <path of your own copy's executable> is needed (or -Warm, -Shaders)."; exit 1 }
 $settings = @{
     VICTORY_TEXTURE_NO_WAIT = '1'; VICTORY_RELAY = '2'; VICTORY_WIDE_BACK = '1'; VICTORY_CARD_REHASH_RUNS = '1'
@@ -196,14 +229,35 @@ if ($Safe) {
     $settings.VICTORY_THIN = '1'; $settings.VICTORY_JOIN_PARTS = '8'; $settings.VICTORY_UPLOAD_AHEAD = '1'
 }
 if ($RayTracing) { $settings.VICTORY_BVH_BUILDER = '1' }
+if ($PcQuality) {
+    $settings.VICTORY_TITLE_QUALITY = 'directionalShadowQuality=1,localShadowQuality=1,volumetricsQuality=2,volumetricsRaymarchQuality=0,waterQuality=2,decalQuality=1,computeScratchQuality=1'
+    $settings.VICTORY_SMALL_CULL = '1.35'; $settings.VICTORY_LOD_SCALE = '0.85'
+}
 if ($Fsr3) {
     if ($Fsr4K -and $Fsr4K -ne $Fsr3) { Write-Host "-Fsr3 ${Fsr3} and -Fsr4K ${Fsr4K}: give one profile."; exit 1 }
     $Fsr4K = $Fsr3; $FsrVersion = '3'
 }
+if ($Dlss) {
+    if ($Fsr4K -and $Fsr4K -ne $Dlss) { Write-Host "-Dlss ${Dlss} and -Fsr4K ${Fsr4K}: give one profile."; exit 1 }
+    $Fsr4K = $Dlss
+    $settings.VICTORY_DLSS = '1'
+} elseif ($DlssFrameGen) {
+    if (-not $Fsr4K) { $Fsr4K = 'quality' }
+    $settings.VICTORY_DLSS = '1'
+} else {
+    $settings.VICTORY_DLSS = '0'
+}
 if ($Fsr4K) { $settings.VICTORY_FSR_4K = $Fsr4K.ToLowerInvariant(); $settings.VICTORY_FSR_VERSION = $FsrVersion }
-if ($FrameGen) {
-    if (-not $Fsr4K) { Write-Host "-FrameGen needs -Fsr3 or -Fsr4K: frame generation takes the PC upscaler's depth and motion vectors."; exit 1 }
-    $settings.VICTORY_FSR_FRAMEGEN = '1'
+if ($DlssFrameGen) {
+    $settings.VICTORY_DLSS_FRAMEGEN = '1'
+    $settings.VICTORY_FSR_FRAMEGEN = '0'
+    $settings.VICTORY_DLSS_FG_MULT = $DlssFgMult
+} else {
+    $settings.VICTORY_DLSS_FRAMEGEN = '0'
+    if ($FrameGen) {
+        if (-not $Fsr4K) { Write-Host "-FrameGen needs -Fsr3 or -Fsr4K: frame generation takes the PC upscaler's depth and motion vectors."; exit 1 }
+        $settings.VICTORY_FSR_FRAMEGEN = '1'
+    }
 }
 if ($Borderless) { $settings.VICTORY_BORDERLESS = '1' }
 if ($SkipIntro) { $settings.VICTORY_SKIP_BINK = 'intro' }
@@ -249,6 +303,29 @@ if ($GpuOpt) {
     $settings.VICTORY_JOIN_BARRIERS_MORE = '1'; $settings.VICTORY_JOIN_CLAMP_BARRIERS = '1'
     $settings.VICTORY_TARGET_BARRIERS = '1'; $settings.VICTORY_CARD_BUFFERS_MIN_KB = '256'
     $settings.VICTORY_LEGACY_MUL = 'data'; $settings.VICTORY_SUBMIT_PREP = 'full'
+    $settings.VICTORY_PORT_CBV = '1'; $settings.VICTORY_WINDOWS_BAR_MB = '1024'
+    $settings.VICTORY_SHADER_OPT = '255'; $settings.VICTORY_FAST_MATH = '1'
+    $settings.VICTORY_NATIVE_FP16 = '1'; $settings.VICTORY_MESH_SPLIT = '0'
+    $settings.VICTORY_JOIN_BORROW = '1'
+    $settings.VICTORY_POOL_BLOCK_MB = '16'; $settings.VICTORY_RIPE_BLOCKS = '4'
+    $settings.VICTORY_CARD_AWAKE = '0'; $settings.VICTORY_RECOMP = '2'
+    if (-not $RayTracing) { $settings.VICTORY_RT_PRESET = 'nort' }
+}
+if ($Nvidia) {
+    $settings.VICTORY_NVIDIA = '1'; $settings.VICTORY_MESH_SPLIT = '1'
+    $settings.VICTORY_PORT_CBV = '0'; $settings.VICTORY_PORT_CONSTANTS = '0'
+    $settings.VICTORY_SUBMIT_PREP = '0'
+    $settings.VICTORY_RELAY_COPY = '0'
+    $settings.VICTORY_TITLE_CBV_ALIGN = 'all'; $settings.VICTORY_TITLE_RING_PAGES = '96'
+    $settings.VICTORY_CARD_BUFFERS_MIN_KB = '64'
+    $settings.VICTORY_CARD_BUFFERS_MB = '1536'; $settings.VICTORY_CARD_WINDOWS_MB = '0'
+    $settings.VICTORY_RIPE_BLOCKS = '0'; $settings.VICTORY_SYNC_FINE = '1'
+    $settings.VICTORY_WC_NO_BACK = '1'; $settings.VICTORY_WC_NO_BACK_MIN_KB = '1024'
+    $settings.VICTORY_NONCOHERENT_NO_BACK = '1'
+    $settings.VICTORY_LEAVE_OUT = '02384a60fda6f2d0,731a39171b568298'
+    $settings.VICTORY_FRAMEGEN_VERSION = '3'
+} else {
+    $settings.VICTORY_NVIDIA = '0'
 }
 if ($Log) {
     $name = 'play-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + $(if ($Cbv) { '-cbv' } elseif ($Fast) { '-fast' } else { '' }) + $(if ($SoftPages) { '-softpages' } else { '' }) + '.log'
@@ -271,7 +348,7 @@ Write-Host "victory.exe: $victory"
 if (-not (Test-Path $victory)) { Write-Host "No $victory. Build it first (README.md)."; exit 1 }
 if (-not $Warm -and -not $Shaders -and -not (Test-Path $Exe)) { Write-Host "No $Exe."; exit 1 }
 # (Other settings left over in this window go; where your files are stays.)
-$paths = 'VICTORY_CONFIG', 'VICTORY_GAME_DIR', 'VICTORY_CACHE_DIR', 'VICTORY_DATA_DIR', 'VICTORY_FIDELITYFX_DIR'
+$paths = 'VICTORY_CONFIG', 'VICTORY_GAME_DIR', 'VICTORY_CACHE_DIR', 'VICTORY_DATA_DIR', 'VICTORY_FIDELITYFX_DIR', 'VICTORY_STREAMLINE_DIR', 'VICTORY_D3D12_ADAPTER'
 $inherited = @(Get-ChildItem Env:VICTORY_* | Where-Object { $_.Name -notin $paths })
 foreach ($entry in $inherited) { Remove-Item "Env:$($entry.Name)" }
 foreach ($k in $settings.Keys) { Set-Item "Env:$k" $settings[$k] }
@@ -283,6 +360,12 @@ $config = if ($env:VICTORY_CONFIG) { $env:VICTORY_CONFIG } else { Join-Path $PSS
 $ffxNamed = (Test-Path $config) -and (Select-String -Path $config -Pattern '^\s*fidelityfx_dir\s*=' -Quiet)
 if (-not $env:VICTORY_FIDELITYFX_DIR -and -not $ffxNamed -and (Test-Path $ffx)) {
     $env:VICTORY_FIDELITYFX_DIR = (Resolve-Path $ffx).Path
+}
+# The NVIDIA Streamline DLLs (DLSS Super Resolution, DLSS Frame Generation + Reflex): bin\streamline
+$sl = Join-Path $PSScriptRoot '..\bin\streamline'
+$slNamed = (Test-Path $config) -and (Select-String -Path $config -Pattern '^\s*streamline_dir\s*=' -Quiet)
+if (-not $env:VICTORY_STREAMLINE_DIR -and -not $slNamed -and (Test-Path $sl)) {
+    $env:VICTORY_STREAMLINE_DIR = (Resolve-Path $sl).Path
 }
 $discarded = $inherited | Where-Object {
     $_.Name -notin $More.Keys -and -not $_.Value.Equals([Environment]::GetEnvironmentVariable($_.Name))
@@ -322,8 +405,8 @@ try {
             $line = "victory.exe exited with $hex ($how); it was $victory"
             Write-Host $line
             if ($Log) {
-                $stamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.ffffff'Z'")
-                Add-Content -Path $settings.VICTORY_LOG_FILE -Value "$stamp  INFO play.ps1: $line" -Encoding utf8
+                $stamp = (Get-Date).ToString('HH:mm:ss.fff')
+                Add-Content -Path $settings.VICTORY_LOG_FILE -Value "$stamp INFO  [play] $line" -Encoding utf8
             }
         }
     }

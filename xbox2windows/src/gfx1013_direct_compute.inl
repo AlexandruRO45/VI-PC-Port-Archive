@@ -1153,6 +1153,8 @@ struct DirectCompute {
                 valid = ir.value("and i1 " + valid + ", " + cmp("ule", within, to_string(stride - offset - 4*n)));
                 start = ir.binary("add", start, within);
             }
+            if (pixel_stage && !graphics_predicate.empty())
+                start = select(graphics_predicate, start, "0");
             auto result = load_buffer(h, start, true, n);
             for (unsigned j=0; j<n; ++j) {
                 auto word = ir.value("extractvalue %dx.types.ResRet.i32 " + result + ", " + to_string(j));
@@ -1160,13 +1162,15 @@ struct DirectCompute {
             }
             return;
         }
+        const bool masked_read = !store && pixel_stage && !graphics_predicate.empty() &&
+                                 s.at(base).type == Symbol::Type::descriptor;
         if (!store && raw && s.at(base).type == Symbol::Type::root_address) {
             const auto &low = s.at(base);
             if (!raw_root_descriptor(s, base) || !(i.a & 0x1000) || (i.b >> 24) != 128)
                 refuse(i.pc, "unsupported raw root buffer descriptor or offset");
             h = root_buffer_handle(low.value, 4*n);
         } else {
-            h = resource(i, s, base, kind, raw ? 4 : n * (half ? 2 : 4));
+            h = resource(i, s, base, kind, raw && !masked_read ? 4 : n * (half ? 2 : 4));
         }
         auto addr = (i.a & (raw ? 0x1000 : 0x2000)) ? read(256 + (i.b & 255)) : "0";
         if (raw) {
@@ -1174,6 +1178,9 @@ struct DirectCompute {
             addr = ir.binary("and", ir.binary("add", addr, operand32(i, i.b >> 24)), "4294967292");
         }
         if (!store) {
+            // Inactive lanes may carry offsets outside the view. Use its
+            // first element, whose minimum size is recorded in the binding.
+            if (masked_read) addr = select(graphics_predicate, addr, "0");
             auto ret = load_buffer(h, addr, raw, n);
             for (unsigned k = 0; k < n; ++k)
                 vector_write(data + k, ir.value("extractvalue %dx.types.ResRet.i32 " + ret + ", " + to_string(k)));

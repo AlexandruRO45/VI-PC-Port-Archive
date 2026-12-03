@@ -38,6 +38,28 @@ mod valu;
 
 type Why = &'static str;
 
+/// Pixel quad-read guard mode (`VICTORY_QUAD_GUARD`):
+/// - `None` (default): off;
+/// - `Some("1")`: guard DPP pixel quad reads (`quad_perm`);
+/// - `Some("2")`: guard DPP pixel quad reads plus pixel `ds_swizzle` quad reads.
+pub fn quad_guard_key() -> Option<&'static str> {
+    static MODE: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("VICTORY_QUAD_GUARD").ok().as_deref().map(str::trim) {
+        Some("1") => Some("1"),
+        Some("2") => Some("2"),
+        _ => None,
+    })
+}
+
+/// Whether guarded DPP pixel quad reads are enabled (`VICTORY_QUAD_GUARD=1` or `2`).
+pub fn quad_guard_on() -> bool {
+    quad_guard_key().is_some()
+}
+
+fn quad_guard_swizzle_on() -> bool {
+    quad_guard_key() == Some("2")
+}
+
 /// How an interpolation evaluates an input channel.
 #[derive(Debug, Clone, Copy)]
 enum Eval {
@@ -419,6 +441,10 @@ struct Lower<'a> {
     lane_fail: HashMap<Value, Why>,
     vals: HashMap<Value, Val>,
     floats: HashMap<Value, V>,
+    /// Cached native SM 6.2 `half` values `[low16, high16]` per SSA `Value`
+    /// (`VICTORY_NATIVE_FP16=1`), avoiding pack/unpack/convert round-trips
+    /// between consecutive FP16 operations.
+    f16_vals: HashMap<Value, [Option<V>; 2]>,
     /// DXIL block per IR block (unreachable: none).
     block: Vec<Option<usize>>,
     cur: usize,
@@ -583,10 +609,15 @@ const MESH_QUARTER: u32 = 32;
 /// Whether mesh programs whose outputs pass the host's 32 KiB at 128 vertices
 /// are split over host groups ([`MESH_SPLIT`]; `VICTORY_MESH_SPLIT=0`: they
 /// are declared past the cap, which D3D12 does not allow and AMD's driver
-/// takes). Part of the translation: the shader cache keys on it.
-fn mesh_split_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_MESH_SPLIT").is_none_or(|v| v != "0"))
+/// takes). Under NVIDIA compatibility mode ([`nvidia_mode`]), splitting is
+/// always kept on because NVIDIA rejects mesh shaders over 32 KiB output.
+/// Part of the translation: the shader cache keys on it.
+pub fn mesh_split_on() -> bool {
+    if nvidia_mode() {
+        return true;
+    }
+    static ENV_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENV_ON.get_or_init(|| std::env::var_os("VICTORY_MESH_SPLIT").is_none_or(|v| v != "0"))
 }
 
 /// Lane masks read as numbers (`s_bcnt1`, `s_ff1`, `v_mbcnt`, scalar
@@ -1795,11 +1826,59 @@ pub fn host_settings() -> [u32; 4] {
 }
 
 static HOST_RDNA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HOST_NVIDIA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HOST_NATIVE_FP16: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// Tells the translator that the host's shaders run on AMD RDNA hardware
 /// ([`super::rdna_float`]).
 pub fn set_host_rdna(on: bool) {
     HOST_RDNA.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Tells the translator that the host GPU is an NVIDIA adapter (`0x10de`).
+pub fn set_host_nvidia(on: bool) {
+    HOST_NVIDIA.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the host GPU was detected as NVIDIA (`0x10de`).
+pub fn host_nvidia() -> bool {
+    HOST_NVIDIA.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Resolves `VICTORY_NVIDIA` (`"1"` = force on, `"0"` = force off, unset /
+/// `"auto"` = follow `detected_nvidia`). Pure helper for testing.
+pub fn parse_nvidia_mode(env: Option<&str>, detected_nvidia: bool) -> bool {
+    match env.map(str::trim) {
+        Some("1") | Some("on") | Some("true") => true,
+        Some("0") | Some("off") | Some("false") => false,
+        _ => detected_nvidia,
+    }
+}
+
+/// Whether NVIDIA compatibility fixes are active (`VICTORY_NVIDIA=1`, or
+/// auto-enabled when an NVIDIA adapter is detected unless `VICTORY_NVIDIA=0`).
+pub fn nvidia_mode() -> bool {
+    static OVERRIDE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    let forced = *OVERRIDE.get_or_init(|| {
+        std::env::var("VICTORY_NVIDIA").ok().and_then(|v| match v.trim() {
+            "1" | "on" | "true" => Some(true),
+            "0" | "off" | "false" => Some(false),
+            _ => None,
+        })
+    });
+    forced.unwrap_or_else(host_nvidia)
+}
+
+/// Tells the translator whether the host device supports SM 6.2 native 16-bit
+/// shader ops (`D3D12_FEATURE_D3D12_OPTIONS4::Native16BitShaderOpsSupported`).
+pub fn set_host_native_fp16(supported: bool) {
+    HOST_NATIVE_FP16.store(supported, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the host device supports native SM 6.2 16-bit shader ops (defaults
+/// to `true` when no device was probed yet).
+pub fn host_native_fp16() -> bool {
+    HOST_NATIVE_FP16.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 #[cfg(test)]
@@ -2141,7 +2220,7 @@ impl<'a> Lower<'a> {
             // `v_readlane`, `v_writelane`, `ds_(b)permute`, masks as numbers or lane-constant
             // masks), nor when LDS may be shared within the console wave without barriers (a
             // group over 32 threads with LDS): those still need 64-lane waves.
-            if wave == 64 && host_max_wave() == 32 && (console_lanes || one_wave && s.lds_dwords > 0) {
+            if wave == 64 && (host_max_wave() == 32 || super::wave32_relax()) && (console_lanes || one_wave && s.lds_dwords > 0) {
                 let crosses = insts().any(|i| {
                     let n = i.name();
                     n.starts_with("v_mbcnt")
@@ -2362,6 +2441,7 @@ impl<'a> Lower<'a> {
             lane_fail: HashMap::new(),
             vals: HashMap::new(),
             floats: HashMap::new(),
+            f16_vals: HashMap::new(),
             block: vec![None; p.blocks.len()],
             cur: 0,
             bools: HashMap::new(),
@@ -4033,6 +4113,14 @@ impl<'a> Lower<'a> {
         (h, byte)
     }
 
+    /// Wave-uniform variant of [`Self::memory`] for scalar (`smem`) root memory
+    /// loads whose address lives in SGPRs (`nonuniform = false`, no waterfall).
+    fn memory_uniform(&mut self, lo: V, hi: V, guard: Option<V>) -> (V, V) {
+        let (copy, base, byte, _) = self.memory_lookup(lo, hi, guard, false);
+        let h = self.memory_handle_uniform(base, copy);
+        (h, byte)
+    }
+
     /// Reads `count` dwords from `handle` at `start_byte + base_off + offset`,
     /// four at a time.
     pub(super) fn raw_load_words(
@@ -4103,6 +4191,14 @@ impl<'a> Lower<'a> {
     /// shortcut: an access of several dwords is taken not to cross the end
     /// of a host copy (the builder's records lie on their size).
     fn root_memory(&mut self, src: &Source, off: V, guard: Option<V>, store: bool) -> Option<(V, V)> {
+        self.root_memory_ex(src, off, guard, store, false)
+    }
+
+    fn root_memory_uniform(&mut self, src: &Source, off: V, guard: Option<V>) -> Option<(V, V)> {
+        self.root_memory_ex(src, off, guard, false, true)
+    }
+
+    fn root_memory_ex(&mut self, src: &Source, off: V, guard: Option<V>, store: bool, uniform: bool) -> Option<(V, V)> {
         let (lo, hi) = self.root_address(src)?;
         let c = self.cur;
         let i32t = self.s.t.i32;
@@ -4125,7 +4221,11 @@ impl<'a> Lower<'a> {
             sum = self.s.m.select(c, near, sum, zero);
             hi = self.s.m.select(c, near, hi, zero);
         }
-        let (h, byte) = self.memory(sum, hi, guard, store);
+        let (h, byte) = if uniform && !store {
+            self.memory_uniform(sum, hi, guard)
+        } else {
+            self.memory(sum, hi, guard, store)
+        };
         self.root_copy = Some(h);
         Some((h, byte))
     }
@@ -4905,6 +5005,100 @@ impl<'a> Lower<'a> {
         )
     }
 
+    /// Whether SM 6.2 native 16-bit `half` codegen is active for this shader.
+    pub(super) fn native_f16_on(&self) -> bool {
+        super::native_fp16() && !f16_nearest_on()
+    }
+
+    /// Reinterprets the low 16 bits of an `i32` as a native SM 6.2 `half`.
+    pub(super) fn i32_low16_to_half(&mut self, low16: V) -> V {
+        let f16t = self.s.f16_ty();
+        let i16t = self.s.i16_ty();
+        let c = self.cur;
+        let bits = self.s.m.cast(c, Cast::Trunc, low16, i16t);
+        self.s.m.cast(c, Cast::Bitcast, bits, f16t)
+    }
+
+    /// Zero-extends the 16-bit representation of a native `half` into `i32`.
+    pub(super) fn half_to_i32_low16(&mut self, h: V) -> V {
+        let i16t = self.s.i16_ty();
+        let i32t = self.s.t.i32;
+        let c = self.cur;
+        let bits = self.s.m.cast(c, Cast::Bitcast, h, i16t);
+        self.s.m.cast(c, Cast::ZExt, bits, i32t)
+    }
+
+    pub(super) fn unary_f16(&mut self, op: u32, x: V) -> V {
+        let f16t = self.s.f16_ty();
+        self.s.op(self.cur, "unary.f16", Attr::ReadNone, f16t, op, &[x])
+    }
+
+    pub(super) fn binary_f16(&mut self, op: u32, a: V, b: V) -> V {
+        let f16t = self.s.f16_ty();
+        self.s.op(self.cur, "binary.f16", Attr::ReadNone, f16t, op, &[a, b])
+    }
+
+    /// Native `half` FMax/FMin: single DXIL op on AMD RDNA (`rdna::MAX_MIN`),
+    /// with `-0 < +0` ordering preserved on non-RDNA / WARP.
+    pub(super) fn max_min_f16(&mut self, max: bool, a: V, b: V) -> V {
+        let r = self.binary_f16(if max { 35 } else { 36 }, a, b);
+        if host_rdna() & super::rdna::MAX_MIN != 0 {
+            return r;
+        }
+        let c = self.cur;
+        let i16t = self.s.i16_ty();
+        let f16t = self.s.f16_ty();
+        let ia = self.s.m.cast(c, Cast::Bitcast, a, i16t);
+        let ib = self.s.m.cast(c, Cast::Bitcast, b, i16t);
+        let either = self.s.m.bin(c, Bin::Or, ia, ib);
+        let mag = self.s.m.int_const(i16t, 0x7FFF);
+        let either = self.s.m.bin(c, Bin::And, either, mag);
+        let zero = self.s.m.int_const(i16t, 0);
+        let zeros = self.s.m.cmp(c, pred::EQ, either, zero);
+        let pick = if max {
+            self.s.m.bin(c, Bin::And, ia, ib)
+        } else {
+            self.s.m.bin(c, Bin::Or, ia, ib)
+        };
+        let pick = self.s.m.cast(c, Cast::Bitcast, pick, f16t);
+        self.s.m.select(c, zeros, pick, r)
+    }
+
+    pub(super) fn fmad_f16(&mut self, a: V, b: V, c: V) -> V {
+        let f16t = self.s.f16_ty();
+        self.s.op(self.cur, "tertiary.f16", Attr::ReadNone, f16t, 46, &[a, b, c])
+    }
+
+    /// Extracts half `high` of `op` as a native SM 6.2 `half`, reusing
+    /// [`Self::halves`] when available to eliminate unpack/bitcast round-trips.
+    pub(super) fn half_of_operand(&mut self, inst: &Inst, op: &Operand, high: bool) -> Result<V, Why> {
+        let reg = match *op {
+            Operand::Vector { reg, .. } => Some(Reg::V(reg)),
+            Operand::Scalar { code, .. } => Some(Reg::S(code)),
+            Operand::Const(c @ 240..=248) => {
+                self.s.f16_ty();
+                let bits = if high { 0 } else { inline_f16(c) as u16 };
+                return Ok(self.s.m.f16(bits));
+            }
+            _ => None,
+        };
+        if let Some(r) = reg
+            && let Some(val) = inst.read(r)
+            && let Some(Some(h)) = self.f16_vals.get(&val).map(|pair| pair[usize::from(high)])
+        {
+            return Ok(h);
+        }
+        let x = self.f16_operand(inst, op)?;
+        let c = self.cur;
+        let low = if high {
+            let k16 = self.s.m.i32(16);
+            self.s.m.bin(c, Bin::LShr, x, k16)
+        } else {
+            x
+        };
+        Ok(self.i32_low16_to_half(low))
+    }
+
     /// `f` as an f16 in the low bits, rounded toward zero: the nearest-even
     /// conversion, one step back toward zero where it rounded away (which
     /// also turns an overflow to infinity into the largest finite half).
@@ -4914,6 +5108,12 @@ impl<'a> Lower<'a> {
         let h = self
             .s
             .op(c, "legacyF32ToF16", Attr::ReadNone, i32t, 130, &[f]);
+        // On AMD RDNA (`host_rdna() != 0`), `dx.op.legacyF32ToF16` lowers
+        // directly to hardware RTZ conversion (`v_cvt_f16_f32` / `v_cvt_pkrtz`),
+        // so the 7-instruction round-back adjustment is redundant.
+        if host_rdna() != 0 {
+            return h;
+        }
         let back = self
             .s
             .op(c, "legacyF16ToF32", Attr::ReadNone, self.s.t.f32, 131, &[h]);
@@ -6078,6 +6278,26 @@ impl<'a> Lower<'a> {
         quad && self.s.pixel
     }
 
+    /// Reads a pixel quad lane, returning zero if that lane did not run this
+    /// block. A second quad read of `x` XORed with a fixed marker checks
+    /// whether the neighbour held a value produced in this branch
+    /// (`VICTORY_QUAD_GUARD`).
+    fn quad_read_guarded(&mut self, x: V, lanes: [u8; 4]) -> V {
+        let r = self.quad_read(x, lanes);
+        if !self.s.pixel || !quad_guard_on() || lanes == [0, 1, 2, 3] {
+            return r;
+        }
+        let c = self.cur;
+        let magic = self.s.m.i32(0x5AC3_1F27);
+        let marked = self.s.m.bin(c, Bin::Xor, x, magic);
+        let other = self.quad_read(marked, lanes);
+        let c = self.cur;
+        let expect = self.s.m.bin(c, Bin::Xor, r, magic);
+        let ran = self.s.m.cmp(c, pred::EQ, other, expect);
+        let zero = self.s.m.i32(0);
+        self.s.m.select(c, ran, r, zero)
+    }
+
     /// `x` of the lane of this lane's quad that `lanes` names for each of
     /// the quad's four, by the host's quad operations.
     fn quad_read(&mut self, x: V, lanes: [u8; 4]) -> V {
@@ -6519,7 +6739,11 @@ impl<'a> Lower<'a> {
                 } else {
                     [0, 1, 2, 3].map(|i| ((i & offset | offset >> 5 & 3) ^ offset >> 10 & 3) as u8 & 3)
                 };
-                self.quad_read(x, lanes)
+                if quad_guard_swizzle_on() {
+                    self.quad_read_guarded(x, lanes)
+                } else {
+                    self.quad_read(x, lanes)
+                }
             } else {
                 self.read_lane(x, src)
             };
@@ -7770,6 +7994,16 @@ impl<'a> Lower<'a> {
             Some(_) => None,
         };
         if let Some(stride) = picked {
+            // When `constants_raw() && raw_views() != 0` (renderer port 5), both
+            // raw buffer slots and CBV twin slots are read identically via a
+            // raw SRV handle `(11, 0)` — skip the `SLOT_STRIDES` branch & duplicate load.
+            if super::shader::constants_raw() && super::shader::raw_views() != 0 {
+                let h = self.handle(site, src, false, (11, 0))?;
+                for (k, x) in self.raw_dwords(h, addr, count).into_iter().enumerate() {
+                    self.write(inst, Reg::S(code + k as u8), x, None);
+                }
+                return Ok(());
+            }
             let zero = self.s.m.i32(0);
             let is_buffer = self.s.m.cmp(self.cur, pred::NE, stride, zero);
             let at = self.begin_guarded(Some(is_buffer));
@@ -7838,7 +8072,7 @@ impl<'a> Lower<'a> {
                 && matches!(soffset, Operand::Scalar { code: NULL, .. })
                 && super::builder_bounds();
             let mut root = false;
-            let h = match self.root_memory(src, addr, None, false) {
+            let h = match self.root_memory_uniform(src, addr, None) {
                 Some((h, byte)) => {
                     addr = byte;
                     root = true;
@@ -10815,14 +11049,17 @@ impl<'a> Lower<'a> {
             let Some(Operand::Vector { reg, .. }) = *data else {
                 return Err("a buffer result");
             };
-            for k in 0..count {
-                let four = self.s.m.i32(4 * k);
-                let a = self.s.m.bin(c, Bin::Add, byte, four);
-                let x = match raw {
-                    Some(_) => self.raw_dwords(h, a, 1)[0],
-                    None => self.cbuffer_dword(h, a),
-                };
-                self.write(inst, Reg::V(reg + k as u8), x, guard);
+            if raw.is_some() {
+                for (k, x) in self.raw_dwords(h, byte, count).into_iter().enumerate() {
+                    self.write(inst, Reg::V(reg + k as u8), x, guard);
+                }
+            } else {
+                for k in 0..count {
+                    let four = self.s.m.i32(4 * k);
+                    let a = self.s.m.bin(c, Bin::Add, byte, four);
+                    let x = self.cbuffer_dword(h, a);
+                    self.write(inst, Reg::V(reg + k as u8), x, guard);
+                }
             }
             return Ok(());
         }

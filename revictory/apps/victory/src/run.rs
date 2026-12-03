@@ -42,7 +42,8 @@ fn check_cpu_features() -> Result<()> {
 /// Patches `prepared` for the PC FSR upscaler at 4K with `preset` and loads
 /// AMD's DLL (and frame generation's, if asked for); the image cache folder
 /// of the patched image. `from_menu`: the profile is the menu's choice, so
-/// the version is too unless VICTORY_FSR_VERSION is set.
+/// Applies the Series X 4K profile to `prepared` and selects either NVIDIA
+/// DLSS (when `VICTORY_DLSS=1`) or the PC FidelityFX FSR upscaler.
 #[cfg(windows)]
 fn use_fsr(
     prepared: &mut victory_loader::PreparedImage,
@@ -53,8 +54,30 @@ fn use_fsr(
 ) -> Result<std::path::PathBuf> {
     anyhow::ensure!(
         matches!(console, Console::SeriesX),
-        "FSR 4K requires Series X mode"
+        "4K PC upscaling (FSR / DLSS) requires Series X mode"
     );
+    fsr_4k::prepare_fsr_4k(prepared, preset)?;
+    if victory_hle::modules::fidelityfx::dlss_requested() {
+        match victory_hle::modules::fidelityfx::use_dlss(cfg.streamline_dir.as_deref(), preset.mode()) {
+            Ok(()) => {
+                // SAFETY: Windows supports setting the environment across threads.
+                // No title code has run or queried DXGI yet.
+                unsafe { std::env::set_var("VICTORY_DISPLAY_MODE", "3840x2160") };
+                return cfg.cache_subdir(&format!("images/fsr-{}-4k-sdr", preset.name()));
+            }
+            Err(e) => {
+                if let Some(dir) = cfg.fidelityfx_dir.as_deref() {
+                    tracing::warn!(
+                        error = %e,
+                        fallback = %dir.display(),
+                        "NVIDIA DLSS could not initialize; falling back to PC AMD FSR 3.1"
+                    );
+                } else {
+                    return Err(anyhow::Error::msg(e).context("initializing NVIDIA DLSS"));
+                }
+            }
+        }
+    }
     let dir = cfg.fidelityfx_dir.as_deref().context(
         "FSR 4K requires amd_fidelityfx_upscaler_dx12.dll. Set VICTORY_FIDELITYFX_DIR or [paths].fidelityfx_dir to its folder.",
     )?;
@@ -66,7 +89,6 @@ fn use_fsr(
         // No title code has run yet.
         unsafe { std::env::set_var("VICTORY_FSR_VERSION", version.trim()) };
     }
-    fsr_4k::prepare_fsr_4k(prepared, preset)?;
     // Select the provider before the first lookup builds the import registry.
     victory_hle::modules::fidelityfx::use_host_dir(dir)
         .map_err(anyhow::Error::msg)
@@ -101,13 +123,18 @@ pub fn run(
     // A title that relaunched itself: the old process must be gone first.
     victory_hle::modules::lifecycle::wait_for_previous();
     let cfg = victory_core::Config::load()?;
+    victory_hle::modules::fidelityfx::configure_streamline_dir(cfg.streamline_dir.as_deref());
     let mut fsr = fsr_4k::FsrPreset::requested()?;
     // Without VICTORY_FSR_4K at launch: what the overlay's menu chose for the
-    // next start, if anything (Game settings, "PC FSR upscaler").
+    // next start, if anything (Game settings, "PC FSR upscaler"). If
+    // VICTORY_DLSS=1 was passed directly without a profile, default to Quality.
     let from_menu = fsr.is_none() && std::env::var_os("VICTORY_FSR_4K").is_none() && {
         fsr = fsr_4k::FsrPreset::saved();
         fsr.is_some()
     };
+    if fsr.is_none() && victory_hle::modules::fidelityfx::dlss_requested() {
+        fsr = Some(fsr_4k::FsrPreset::Quality);
+    }
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
     let mut prepared = victory_loader::prepare(&original)?;
     let hash = prepared.original_hash.to_hex();
@@ -247,32 +274,68 @@ pub fn run(
         // SAFETY: the image stays mapped, and nothing of it has run yet.
         unsafe { victory_loader::write_sites::apply_asked(&image_name, image.base(), size) };
     }
-    // Renderer port #2 (VICTORY_PORT_DESCRIPTORS=1): the title's stores of
-    // descriptor records tell the layer their slots.
+    // Surgical recompilation (VICTORY_RECOMP=1, or VICTORY_RECOMP_TABLES /
+    // VICTORY_RECOMP_RING / VICTORY_RECOMP_READBACK): replaces hot
+    // descriptor-table fillers, constant-ring allocators, and Heap 0/2
+    // resource alloc/free whole in compiled Rust.
     #[cfg(windows)]
-    if execute && victory_hle::port_descriptors::on() {
-        use victory_loader::descriptor_sites::{Hooked, SITES, apply};
+    let recomp_applied = if execute {
         let size = image.info().size_of_image as usize;
-        // SAFETY: the image stays mapped, nothing of it has run yet, and the
-        // marks are a static.
-        let done = unsafe { apply(image.base(), size, victory_hle::port_descriptors::marks_address(), &SITES) };
-        let patched = done.iter().filter(|d| **d == Hooked::Done).count();
-        println!("renderer port 2: {patched} of {} descriptor record stores of the title patched", SITES.len());
-        tracing::info!(patched, of = SITES.len(), "renderer port 2: descriptor record stores of the title patched");
-        // All or nothing: a store left alone (another build) writes records
-        // no mark tells of, and only the slow check would find them. With
-        // fewer than all the port stays off (the patched stores mark nothing
-        // while no heap is adopted) and the heaps are read as without it.
-        let patched = if patched == SITES.len() {
-            patched
+        let marks = if victory_hle::port_descriptors::on() {
+            victory_hle::port_descriptors::marks_address()
         } else {
-            if patched > 0 {
-                println!("renderer port 2: off, as not every store was patched (another build of the title?)");
-                tracing::warn!(patched, of = SITES.len(), "renderer port 2: off, as not every store was patched");
-            }
             0
         };
-        victory_hle::port_descriptors::hooked(image.base(), size, patched);
+        let cbv_min_align = victory_loader::constant_ring::asked_entry_min_align();
+        let mem_cbs = victory_loader::recomp::mem::Callbacks {
+            on_alloc: victory_hle::recomp_mem::on_alloc as *const () as usize,
+            on_free: victory_hle::recomp_mem::on_free as *const () as usize,
+        };
+        // SAFETY: the image stays mapped, nothing of it has run yet, and
+        // `marks` / `mem_cbs` point to `'static` items.
+        let applied = unsafe {
+            victory_loader::recomp::apply_asked(image.base(), size, marks, cbv_min_align, mem_cbs)
+        };
+        victory_hle::recomp_mem::set_mode(applied.readback_mode);
+        if applied.tables_active || applied.ring_replaced > 0 || applied.mem_active {
+            victory_hle::recomp_mem::register_periodic_log(victory_loader::recomp::log_periodic);
+        }
+        applied
+    } else {
+        victory_loader::recomp::Applied::default()
+    };
+    // Renderer port #2 (VICTORY_PORT_DESCRIPTORS=1): the title's stores of
+    // descriptor records tell the layer their slots. When surgical recomp
+    // replaced the table fillers whole, skip the six per-record trampolines
+    // and mark port #2 active directly.
+    #[cfg(windows)]
+    if execute && victory_hle::port_descriptors::on() {
+        let size = image.info().size_of_image as usize;
+        if recomp_applied.tables_active {
+            victory_hle::port_descriptors::hooked(image.base(), size, victory_loader::descriptor_sites::SITES.len());
+        } else {
+            use victory_loader::descriptor_sites::{Hooked, SITES, apply};
+            // SAFETY: the image stays mapped, nothing of it has run yet, and the
+            // marks are a static.
+            let done = unsafe { apply(image.base(), size, victory_hle::port_descriptors::marks_address(), &SITES) };
+            let patched = done.iter().filter(|d| **d == Hooked::Done).count();
+            println!("renderer port 2: {patched} of {} descriptor record stores of the title patched", SITES.len());
+            tracing::info!(patched, of = SITES.len(), "renderer port 2: descriptor record stores of the title patched");
+            // All or nothing: a store left alone (another build) writes records
+            // no mark tells of, and only the slow check would find them. With
+            // fewer than all the port stays off (the patched stores mark nothing
+            // while no heap is adopted) and the heaps are read as without it.
+            let patched = if patched == SITES.len() {
+                patched
+            } else {
+                if patched > 0 {
+                    println!("renderer port 2: off, as not every store was patched (another build of the title?)");
+                    tracing::warn!(patched, of = SITES.len(), "renderer port 2: off, as not every store was patched");
+                }
+                0
+            };
+            victory_hle::port_descriptors::hooked(image.base(), size, patched);
+        }
     }
     // The frame rate (VICTORY_FRAME_INTERVAL_MS, off without it): our frame
     // clock ticks at that interval (victory-gpu), and the title is given
@@ -314,7 +377,13 @@ pub fn run(
     if execute {
         let size = image.info().size_of_image as usize;
         // SAFETY: the image stays mapped and nothing of it has run yet.
-        unsafe { victory_loader::constant_ring::apply_asked(image.base(), size) };
+        unsafe {
+            if recomp_applied.ring_entries_owned {
+                victory_loader::constant_ring::apply_asked_without_entries(image.base(), size);
+            } else {
+                victory_loader::constant_ring::apply_asked(image.base(), size);
+            }
+        }
     }
     // The title's texture level pump retires what is done before it issues
     // more (VICTORY_TITLE_PUMP_RETIRE; off without it), or calls code of ours
@@ -393,6 +462,9 @@ pub fn run(
         unsafe { victory_loader::glass_ssr::apply_asked(image.base(), size) };
         // Opt-in PC ray-tracing GI preset tuning (VICTORY_RT_PRESET=balanced|performance).
         unsafe { victory_loader::rt_preset::apply_asked(image.base(), size) };
+        // Opt-in persistent LOD and culling overrides (VICTORY_LOD_SCALE,
+        // VICTORY_SMALL_CULL, VICTORY_VEHICLE_LOD_BIAS; each off without it).
+        unsafe { victory_loader::detail::apply_asked(image.base(), size) };
     }
     if !execute {
         println!("not executing (pass --execute to start the title)");
@@ -428,6 +500,8 @@ pub fn run(
         .join()
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
     victory_hle::known_pipelines::flush();
+    #[cfg(windows)]
+    victory_loader::recomp::log_summary();
     println!("title exited with {code}");
     Ok(())
 }
