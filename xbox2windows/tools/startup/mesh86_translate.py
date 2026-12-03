@@ -20,6 +20,7 @@ two seconds until stopped, like ``gfx2hlsl.py --watch``.
 import argparse
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -77,7 +78,7 @@ def _sdk() -> Path:
     return _dxc().parent
 
 
-def _compile(cache: Path, key: int, profile: str, source: Path, destination: Path) -> None:
+def _compile(cache: Path, key: int, profile: str, source: Path, destination: Path) -> str:
     compiler_cache = cache / 'native'
     compiler_cache.mkdir(parents=True, exist_ok=True)
     command = [str(_compiler()), str(_sdk()), str(compiler_cache), profile, str(source), str(destination)]
@@ -87,6 +88,7 @@ def _compile(cache: Path, key: int, profile: str, source: Path, destination: Pat
         reason = lines[-1] if lines else 'no diagnostic'
         stage = 'mesh' if profile != 'gfx1013-mesh86-ps' else 'pixel'
         raise Unsupported(f'slot 86 {stage} translation refused: {reason}')
+    return result.stdout
 
 
 def _dump(dxc: Path, stages: list[Path]) -> list[str]:
@@ -130,8 +132,44 @@ def _heap_window(dumps: list[str]) -> tuple[int, int]:
     return first, count
 
 
-def _publish(cache: Path, key: int, mesh: Path, pixel: Path | None, flags: int) -> str:
+def _mesh_plan(report: str) -> dict | None:
+    """The binding plan reported by compile_dxil for a PS-less mesh stage."""
+    constants, views = [], []
+    for line in report.splitlines():
+        fields = line.split()
+        if not fields:
+            continue
+        if fields[0] == 'requires_root_constants':
+            values = dict(field.split('=', 1) for field in fields[1:] if '=' in field)
+            constants.append({'root_parameter': int(values['root']), 'count': int(values['count'])})
+        elif fields[0] == 'requires_srv' and len(fields) >= 6:
+            values = dict(field.split('=', 1) for field in fields[1:] if '=' in field)
+            views.append({'shader_register': int(fields[1][1:]),
+                          'root_parameter': int(values['root']), 'byte_offset': int(values['offset']),
+                          'required_bytes': int(values['size']), 'kind': int(values['kind']),
+                          'image_dimension': int(values['dim'])})
+        elif fields[0] == 'requires_srv_stride':
+            raise Unsupported('the PS-less mesh SRV table profile does not bind stride SRVs')
+    if not views:
+        return None
+    views.sort(key=lambda entry: entry['shader_register'])
+    if [entry['shader_register'] for entry in views] != list(range(len(views))):
+        raise Unsupported('the PS-less mesh SRV table profile needs contiguous t0..tN-1 bindings')
+    return {'constants': constants, 'views': views}
+
+
+def _publish(cache: Path, key: int, mesh: Path, pixel: Path | None, flags: int,
+             mesh_report: str | None = None) -> str:
     dxc = _dxc()
+    srv_error = None
+    if pixel is None and mesh_report:
+        try:
+            plan = _mesh_plan(mesh_report)
+            if plan:
+                mesh86_cache.publish(cache, key, mesh, None, mesh_srv_dxc=dxc, mesh_srv_plan=plan)
+                return 'PS-less mesh SRV table profile'
+        except (ValueError, Unsupported) as error:
+            srv_error = error
     if flags & RESOURCE_HEAP:
         stages = [mesh] + ([pixel] if pixel else [])
         dumps = _dump(dxc, stages)
@@ -142,6 +180,9 @@ def _publish(cache: Path, key: int, mesh: Path, pixel: Path | None, flags: int) 
             try:
                 first, count = _heap_window(dumps)
             except ValueError as window_error:
+                if srv_error is not None:
+                    raise Unsupported(f'slot 86 heap proof refused: {window_error}; '
+                                      f'mesh SRV table proof: {srv_error}; Texture1D map proof: {map_error}') from None
                 raise Unsupported(f'slot 86 heap proof refused: {window_error}; '
                                   f'Texture1D map proof: {map_error}') from None
             try:
@@ -154,6 +195,9 @@ def _publish(cache: Path, key: int, mesh: Path, pixel: Path | None, flags: int) 
     try:
         mesh86_cache.publish(cache, key, mesh, pixel, constants_dxc=dxc)
     except ValueError as error:
+        if srv_error is not None:
+            raise Unsupported(f'slot 86 root-constants proof refused: {error}; '
+                              f'mesh SRV table proof: {srv_error}') from None
         raise Unsupported(f'slot 86 root-constants proof refused: {error}') from None
     return 'root-constants profile'
 
@@ -173,13 +217,27 @@ def translate_request(cache: Path, key: int) -> str:
     with tempfile.TemporaryDirectory(prefix='.mesh86-translate-', dir=cache) as temporary:
         work = Path(temporary)
         mesh_path = work / 'ms.cso'
-        _compile(cache, key, mesh_profile, cache / f'req_{key:016x}.m86', mesh_path)
+        mesh_report = _compile(cache, key, mesh_profile, cache / f'req_{key:016x}.m86', mesh_path)
         pixel_path = None
         if pixel:
             pixel_path = work / 'ps.cso'
             _compile(cache, key, 'gfx1013-mesh86-ps', cache / f'req_{key:016x}.ps86', pixel_path)
-        profile = _publish(cache, key, mesh_path, pixel_path, flags)
+        profile = _publish(cache, key, mesh_path, pixel_path, flags, mesh_report)
     return f'published slot 86 mesh {profile}'
+
+
+def request_complete(cache: Path, key: int) -> bool:
+    """Whether a paired request has its ready manifest and every expected stage."""
+    cache = Path(cache)
+    try:
+        ready = cache / f'{key:016x}.mesh86.txt'
+        pixel_source = cache / f'req_{key:016x}.ps86'
+        stages = [cache / f'{key:016x}.ms.cso']
+        if pixel_source.is_file() and pixel_source.stat().st_size:
+            stages.append(cache / f'{key:016x}.ps.cso')
+        return ready.is_file() and all(stage.is_file() and stage.stat().st_size for stage in stages)
+    except OSError:
+        return False
 
 
 def pending_keys(cache: Path, skip_failed: bool = False) -> list[int]:
@@ -193,13 +251,8 @@ def pending_keys(cache: Path, skip_failed: bool = False) -> list[int]:
         except ValueError:
             continue
         try:
-            ready = cache / f'{key:016x}.mesh86.txt'
             fail = cache / f'{key:016x}.fail'
-            pixel_source = cache / f'req_{key:016x}.ps86'
-            stages = [cache / f'{key:016x}.ms.cso']
-            if pixel_source.is_file() and pixel_source.stat().st_size:
-                stages.append(cache / f'{key:016x}.ps.cso')
-            if ready.is_file() and all(stage.is_file() and stage.stat().st_size for stage in stages):
+            if request_complete(cache, key):
                 continue
             if skip_failed and fail.is_file() and fail.stat().st_mtime >= marker.stat().st_mtime:
                 continue

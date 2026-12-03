@@ -188,6 +188,7 @@
   "race.runsOnWindowsTip": "所有版本都算作 {v} 版本，但仅限 Linux 的版本以及报告显示在 {v} 上运行不佳的版本除外。再次点击显示全部。",
   "race.emptyRunsOn": "这里还没有版本拥有 {n} 份显示它在 {what} 上运行良好的报告。",
   "race.showAll": "显示全部版本",
+  "race.more": "在 Lab 查看全部 {n} 个上榜版本",
 
   "ms.groundwork.label": "基础工作",
   "ms.groundwork.desc": "加载器、系统库、着色器转译和图形层，在可执行文件出现之前就已搭建。",

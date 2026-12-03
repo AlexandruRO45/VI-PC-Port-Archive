@@ -309,6 +309,9 @@ static std::optional<std::string> compile_one(x2w::ShaderDxilCompiler& compiler,
             }
             if (shader.mesh_texture_heap_slot_map)
                 report<<"requires_mesh_texture1d_heap_slot_map t0,space1 stride=16 null=record0 slot_n=record_n_plus_1\n";
+            if (shader.mesh_descriptor_word_table != ~0u)
+                report<<"requires_mesh_descriptor_words root="<<shader.mesh_descriptor_word_table<<" t"
+                      <<"0,space2 entries=1024 words=8\n";
             if (shader.mesh_texture_heap_d16)
                 report<<"requires_mesh_texture1d_float_exact_srv\n";
             if (const auto &tokens=shader.mesh_heap_tokens)

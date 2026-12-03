@@ -834,6 +834,108 @@ def check_indirect_pipeline_refusals(failures: list[str]) -> None:
             failures.append("a malformed pipeline refusal produced a section")
 
 
+def check_direct_draw_census(failures: list[str]) -> None:
+    first = (
+        "x2w-d3d12 direct-draw refusal 1: key=0123456789abcdef "
+        "reason=no_pipeline_bound calls=2 first_seen_frame=3"
+    )
+    later = first.replace("calls=2", "calls=4")
+    manifest = (
+        "x2w-d3d12 direct-draw refusal 2: key=fedcba9876543210 "
+        "reason=manifest_absent calls=1 first_seen_frame=7"
+    )
+    unknown = (
+        "x2w-d3d12 direct-draw refusal 3: key=aaaaaaaaaaaaaaaa "
+        "reason=new_private_reason calls=2 first_seen_frame=9"
+    )
+    summary = "x2w-d3d12 direct-draw refusals: total 7; distinct keys 3, distinct pairs 3 (overflow calls 0)"
+    key_lines = (
+        "x2w-d3d12 direct-draw key-total 1: key=0123456789abcdef calls=4",
+        "x2w-d3d12 direct-draw key-total 2: key=fedcba9876543210 calls=1",
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "stderr.txt"
+        log.write_text("\n".join((first, later, manifest, unknown, summary, *key_lines)), encoding="utf-8")
+        report = triage_run.triage_run(log)
+        for snippet in (
+            "- Direct draws not drawn: `7` (3 keys, 3 pairs)",
+            "### Direct Draw Refusals",
+            "Census total `7`; distinct keys `3`, distinct pairs `3`, overflow calls `0`.",
+            "| 4 | no_pipeline_bound | 0123456789abcdef | 3 |",
+            "| 1 | manifest_absent | fedcba9876543210 | 7 |",
+            "| 2 | other (text omitted) | aaaaaaaaaaaaaaaa | 9 |",
+            "#### Direct Draw Refusal Keys",
+        ):
+            if snippet not in report:
+                failures.append(f"missing direct draw census line: {snippet!r}")
+        if "new_private_reason" in report:
+            failures.append("direct draw census copied an unlisted reason")
+
+        shareable = triage_run.triage_run(log, shareable=True)
+        if "0123456789abcdef" in shareable or "| 4 | no_pipeline_bound |" not in shareable:
+            failures.append("shareable direct draw census kept a key or lost its reason")
+
+        malformed = summary.replace("total 7", "total 7x")
+        log.write_text("\n".join((first, malformed)), encoding="utf-8")
+        malformed_report = triage_run.triage_run(log)
+        if "Direct draws not drawn" in malformed_report:
+            failures.append("malformed direct draw census produced a total")
+
+
+def check_paired_path_report(failures: list[str]) -> None:
+    run_a = "\n".join((
+        "x2w-render totals: resets 1, translated draws 10 (not drawn 3), pipelines translated 1 / missing 0",
+        "x2w-render indirect: forwarded: draw 2; refused graphics-pipeline: 0; compute-pipeline: dispatch 3; "
+        "placeholder-signature: other 4; other: 0",
+        "x2w-render compute dispatches: translated 5, refused 6, no translation 1, not modelled 0, builder gate refused 0",
+        "x2w-d3d12 direct-draw refusals: total 3; distinct keys 1, distinct pairs 1 (overflow calls 0)",
+        "x2w-d3d12 direct-draw refusal 1: key=0123456789abcdef reason=manifest_absent calls=3 first_seen_frame=2",
+    ))
+    run_b = "\n".join((
+        "x2w-render totals: resets 1, translated draws 14 (not drawn 2), pipelines translated 1 / missing 0",
+        "x2w-render indirect: forwarded: draw 5; refused graphics-pipeline: 0; compute-pipeline: dispatch 1; "
+        "placeholder-signature: other 2; other: 0",
+        "x2w-render compute dispatches: translated 8, refused 4, no translation 0, not modelled 0, builder gate refused 0",
+        "x2w-d3d12 direct-draw refusals: total 2; distinct keys 2, distinct pairs 2 (overflow calls 0)",
+        "x2w-d3d12 direct-draw refusal 1: key=0123456789abcdef reason=manifest_absent calls=1 first_seen_frame=4",
+        "x2w-d3d12 direct-draw refusal 2: key=fedcba9876543210 reason=no_pipeline_bound calls=1 first_seen_frame=5",
+    ))
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "a").mkdir()
+        (root / "b").mkdir()
+        (root / "a" / "stderr.txt").write_text(run_a, encoding="utf-8")
+        (root / "b" / "stderr.txt").write_text(run_b, encoding="utf-8")
+        report = triage_run.triage_run_pair(root / "a", root / "b", max_items=16, shareable=True)
+        for snippet in (
+            "## Paired Path Comparison",
+            "| Direct draws not drawn | 3 | 2 | -1 |",
+            "| Translated draw calls (direct + indirect) | 10 | 14 | 4 |",
+            "| ExecuteIndirect forwarded draw | 2 | 5 | 3 |",
+            "| ExecuteIndirect placeholder-signature | 4 | 2 | -2 |",
+            "| ExecuteIndirect compute-pipeline refusal | 3 | 1 | -2 |",
+            "| Compute dispatches translated | 5 | 8 | 3 |",
+            "| manifest_absent | 3 | 1 | -2 |",
+            "| no_pipeline_bound | 0 | 1 | 1 |",
+        ):
+            if snippet not in report:
+                failures.append(f"missing paired path line: {snippet!r}")
+        if str(root) in report:
+            failures.append("paired path report copied an input path")
+
+
+def check_direct_draw_allowlist(failures: list[str]) -> None:
+    source = (REPO_ROOT / "src" / "startup_stubs" / "d3d12_draw.inl").read_text(encoding="utf-8")
+    calls = re.findall(r"note_draw_refusal\((.*?)\);", source, re.S)
+    found = {code for call in calls for code in re.findall(r'"([a-z][a-z0-9_]{1,63})"', call)}
+    missing = sorted(found - triage_run.DIRECT_DRAW_REASONS)
+    stale = sorted(triage_run.DIRECT_DRAW_REASONS - found)
+    if missing:
+        failures.append("direct draw reasons missing from allowlist: " + ", ".join(missing))
+    if stale:
+        failures.append("stale direct draw reasons still allowlisted: " + ", ".join(stale))
+
+
 def check_gpu_memory_budget(failures: list[str]) -> None:
     def sample(local, texture, commit=""):
         return (
@@ -927,6 +1029,9 @@ def main() -> int:
     check_allowlist_covers_source_reasons(failures)
     check_indirect_outcomes(failures)
     check_indirect_pipeline_refusals(failures)
+    check_direct_draw_census(failures)
+    check_paired_path_report(failures)
+    check_direct_draw_allowlist(failures)
     check_gpu_memory_budget(failures)
     check_run_endpoint(failures)
     check_every_shader_reason_entry_is_reachable(failures)

@@ -44,7 +44,7 @@ from the translated mesh stage's buffer loads. A descriptor whose usable range
 is shorter than that span is refused, and each table offset resolves its own
 record rather than aliasing the first descriptor. The profile's view entries
 are checked for the root parameter and direct/table kind, but their order is not
-used. The request-key revision is `x2w-startup-mesh-57-4`; an older pair or a
+used. The request-key revision is `x2w-startup-mesh-57-5`; an older pair or a
 version 1 manifest is not loaded.
 
 The `startup_mesh57_runtime_{warp,hardware}` fixture creates the guest root
@@ -72,6 +72,43 @@ same pair beside a profile whose native refusal is not the R1 shape, also with
 the opt-in set; that refusal must stay a refusal instead of falling back. Run
 `ctest --preset dev --no-tests=error -R '^startup_mesh57_runtime_(warp|hardware)$' -V`
 to reproduce the gate control.
+
+## Descriptor word table through slot 57
+
+A slot 57 mesh program can read guest V# fields numerically instead of using the whole
+descriptor as an image handle. Native lowering turns each such read into a bounds-checked
+`Buffer<uint>` load at `t0,space2`. The runtime builds a 1024-entry table of eight DWORDs per
+entry from the title's bound view heap. A token SRV contributes its dimensional fields and
+guest address. A raw V# is copied unchanged. A missing or non-SRV entry stays zero.
+
+The host root has the guest constant block, the optional table-buffer reads and one
+`R32_UINT` buffer SRV covering all 8192 DWORDs. The runtime creates that SRV directly in the
+same shader-visible descriptor heap used for the draw, then binds its GPU handle to the
+descriptor-table parameter stored when the slot 57 pipeline was prepared. A missing root
+parameter, stale guest-table key, absent upload or null GPU handle is a recorded refusal.
+
+`startup_mesh57_runtime_{warp,hardware}` writes a raw V# at guest view-heap slot 1. Its mesh
+exports the fixed triangle from clip `(0, 15/16)`, `(0, 0)` and `(1, 0)`; red carries the
+low projected width bits and green is 64 only when V# word 5 is nonzero. The test requires
+`dispatchmesh 1` and the exact `0xc04000ff` texel at `(2,2)`, while the surrounding negative
+controls must keep the target clear and report no forwarded mesh call. A pixel mismatch now
+prints the first differing coordinate and both process streams.
+
+The fixture also contains `descriptor-srv-write-probe`, a mesh-independent capability control
+that writes two raw buffer SRVs for adjacent 512-byte buffers in a shader-visible guest heap.
+It then creates the same 32 by 32 R8G8B8A8 render target and RTV that follow in the two-table
+fixture. Markers identify the begin, first SRV, second SRV and RTV completion. A WARP `2173`
+is a measured capability skip only when the first marker is present and the success marker is
+absent. A zero exit requires the complete success transcript. Every other result is a general
+failure. The probe advances the second descriptor by the device's measured handle increment.
+The fixture previously hard-coded `cpu + 32`, which assumes a 32-byte resource descriptor.
+The hosted WARP 10.0.26100.33648 run accepted the probe at the measured increment but removed
+the device when `two-views` used the hard-coded offset. The two-views fixture now creates the
+second SRV at the driver's physical increment and copies its 32-byte token to the logical
+32-byte slot read by the mesh program. The probe gates only the two-table case and does not
+gate descriptor words, which use the raw V# above. WARP 10.0.26100.10068 and an AMD Radeon RX
+9060 XT driver 32.0.32029.2010 both complete the probe, then pass the two-table case and
+descriptor words with exact pixels.
 
 Mesh pipelines no longer receive the vertex rectangle-list selector at the
 start of their `cbuffer`. That word shifted the two mesh root constants by one

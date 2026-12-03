@@ -1,4 +1,50 @@
 // Included after both the native graphics compiler and the desktop stream validator.
+// Materialize the guest V# words a mesh stage reads numerically. A token names a desktop SRV: its
+// captured description and resource supply the dimensional fields the guest reads. Raw title bytes
+// are already a guest descriptor and enter the table unchanged.
+bool mesh57_descriptor_entry(const UINT (&slot)[8], std::array<UINT,8>& words)
+{
+    words = {};
+    if (slot[0] != view_token_magic) {
+        std::memcpy(words.data(), slot, sizeof(slot));
+        return true;
+    }
+    ViewRecord record{};
+    if (!token_view(slot, record) || record.slot != 18 ||
+        record.desc_bytes < sizeof(D3D12_SHADER_RESOURCE_VIEW_DESC))
+        return true; // not a texture SRV: the table entry stays zero
+    D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+    std::memcpy(&view, record.desc, sizeof(view));
+    const bool one = view.ViewDimension == D3D12_SRV_DIMENSION_TEXTURE1D;
+    const bool two = view.ViewDimension == D3D12_SRV_DIMENSION_TEXTURE2D;
+    const bool array = view.ViewDimension == D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+    if (!one && !two && !array) return true;
+    Wrapper* owner = record.resource ? as_wrapper(reinterpret_cast<const void*>(record.resource)) : nullptr;
+    ID3D12Resource* resource = owner ? sampled_address_texture(owner) : nullptr;
+    if (!resource) return true;
+    const auto desc = resource->GetDesc();
+    if (desc.Dimension != (one ? D3D12_RESOURCE_DIMENSION_TEXTURE1D : D3D12_RESOURCE_DIMENSION_TEXTURE2D))
+        return true;
+    const UINT base = one ? view.Texture1D.MostDetailedMip : array ? view.Texture2DArray.MostDetailedMip :
+        view.Texture2D.MostDetailedMip;
+    const UINT levels = one ? view.Texture1D.MipLevels : array ? view.Texture2DArray.MipLevels :
+        view.Texture2D.MipLevels;
+    if (base >= desc.MipLevels || !levels) return true;
+    const UINT width = static_cast<UINT>((std::max)(UINT64{1}, desc.Width >> base)) - 1;
+    const UINT height = (std::max)(1u, desc.Height >> base) - 1;
+    const UINT last = (std::min)(levels, UINT{desc.MipLevels} - base) - 1;
+    words[1] = (width & 3) << 30;
+    words[2] = (width >> 2) | (height << 14);
+    words[3] = (last & 15) << 16;
+    // Guest base address words. The desktop resource is resolved through its title-memory address;
+    // the numeric consumer only reads the dimensional words today, but the table keeps the pair so
+    // a word-5 read observes the same nonzero descriptor the title wrote.
+    const auto address = reinterpret_cast<u64>(owner->own().title_memory);
+    words[4] = static_cast<UINT>(address);
+    words[5] = static_cast<UINT>(address >> 32);
+    return true;
+}
+
 // Resolve every SRV before recording barriers or a descriptor table. A guest root address
 // has no descriptor length; use the remaining proven GPU allocation, including for indexed reads.
 const char* bind_mesh57_buffers(Wrapper* self, Pass& pass, ID3D12GraphicsCommandList* list, ID3D12Resource* arguments)
@@ -7,9 +53,41 @@ const char* bind_mesh57_buffers(Wrapper* self, Pass& pass, ID3D12GraphicsCommand
     if (!info) return "missing MS creation metadata";
     const auto& reads = info->mesh57_reads;
     const auto& spans = info->mesh57_pixel_spans;
-    if (reads.empty() && spans.empty()) {
+    const bool descriptor_words = info->mesh57_descriptor_word_table != UINT_MAX;
+    if (descriptor_words != (pass.indirect_graphics.mesh57_descriptor_word_parameter != UINT_MAX) ||
+        (descriptor_words && pass.indirect_graphics.mesh57_descriptor_word_guest != info->mesh57_descriptor_word_table))
+        return "MS descriptor word root binding is missing or stale";
+    if (reads.empty() && spans.empty() && !descriptor_words) {
         list->SetGraphicsRootSignature(pass.indirect_graphics.root);
         return nullptr;
+    }
+    const UINT descriptor_word_parameter = pass.indirect_graphics.mesh57_descriptor_word_parameter;
+    x2w_upload::Allocation word_range{};
+    D3D12_SHADER_RESOURCE_VIEW_DESC word_srv{};
+    D3D12_GPU_DESCRIPTOR_HANDLE word_gpu{};
+    if (descriptor_words) {
+        constexpr UINT entries = 1024, words_per_entry = 8;
+        constexpr UINT bytes = entries * words_per_entry * sizeof(UINT);
+        auto* data = static_cast<UINT*>(list_allocate_upload(self, bytes, D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT));
+        if (!data) return "MS descriptor word table allocation failed";
+        std::memset(data, 0, bytes);
+        for (UINT slot_index = 0; slot_index < entries; ++slot_index) {
+            const auto at = pass.title_view_heap.record(UINT64{slot_index} * 32, 32);
+            if (!at || !x2w_local::readable(reinterpret_cast<const void*>(at), 32)) continue;
+            UINT slot[8]{};
+            if (!copy_title_bytes(slot, reinterpret_cast<const void*>(at), sizeof(slot)))
+                return "MS descriptor word table slot is unreadable";
+            std::array<UINT, words_per_entry> words{};
+            if (!mesh57_descriptor_entry(slot, words)) return "MS descriptor word table slot is not a descriptor";
+            std::memcpy(data + slot_index * words_per_entry, words.data(), sizeof(words));
+        }
+        word_range = list_upload_range(self, reinterpret_cast<u64>(data), bytes);
+        if (!word_range.resource || !word_range.gpu)
+            return "MS descriptor word table has no GPU-backed upload";
+        word_srv.Format = DXGI_FORMAT_R32_UINT;
+        word_srv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+        word_srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        word_srv.Buffer = {word_range.offset / 4, entries * words_per_entry, 0, D3D12_BUFFER_SRV_FLAG_NONE};
     }
     std::array<IndirectBufferView,32> views{};
     if (reads.size() > views.size()) return "too many MS buffer reads";
@@ -159,17 +237,19 @@ const char* bind_mesh57_buffers(Wrapper* self, Pass& pass, ID3D12GraphicsCommand
     constexpr UINT capacity = 256;
     const auto increment = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     DrawSamplerHeap heap;
-    UINT start;
+    UINT start = 0;
     {
         x2w_startup::ExclusiveNoteLock guard(allocator_lock);
         const auto recording = list_recordings.find(self);
         if (!self->own().list_open || recording == list_recordings.end() || !recording->second)
             return "MS descriptor table requires an open recording";
         auto& allocator = *recording->second;
+        const bool need_heap = !reads.empty() || !spans.empty() || descriptor_words;
+        const UINT required = static_cast<UINT>(reads.size()) + (descriptor_words ? 1u : 0u);
         const bool changed = index != allocator.mesh_heap_index ||
             (typed.resource && (allocator.mesh_heap_buffer != typed.resource || allocator.mesh_heap_begin != typed.offset ||
                                 allocator.mesh_heap_size != typed.bytes));
-        if (!spans.empty() || allocator.mesh_view_pages.empty() || changed || reads.size() > capacity - allocator.mesh_view_cursor) {
+        if (need_heap && (!spans.empty() || allocator.mesh_view_pages.empty() || changed || required > capacity - allocator.mesh_view_cursor)) {
             const D3D12_DESCRIPTOR_HEAP_DESC desc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, capacity + prefix,
                                                  D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
             if (FAILED(device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&heap)))) return "MS descriptor heap allocation failed";
@@ -189,21 +269,23 @@ const char* bind_mesh57_buffers(Wrapper* self, Pass& pass, ID3D12GraphicsCommand
                 selected.ptr += SIZE_T{index} * increment;
                 device->CreateShaderResourceView(typed.resource,&srv,selected);
             }
-        } else {
+        } else if (need_heap) {
             heap = allocator.mesh_view_pages.back();
         }
-        start = allocator.mesh_view_cursor + prefix;
-        allocator.mesh_view_cursor = spans.empty() ? allocator.mesh_view_cursor + static_cast<UINT>(reads.size()) : capacity;
+        if (need_heap) {
+            start = allocator.mesh_view_cursor + prefix;
+            allocator.mesh_view_cursor = spans.empty() ? allocator.mesh_view_cursor + required : capacity;
+        }
     }
-    for (auto& texture : textures) {
+    if (heap) for (auto& texture : textures) {
         auto dst=heap->GetCPUDescriptorHandleForHeapStart();
         dst.ptr+=SIZE_T{texture.slot}*increment;
         device->CreateShaderResourceView(texture.resource.Get(),&texture.view,dst);
         if (texture.resource) require_state(self, texture.resource.Get(), sampled_state(self, texture.resource.Get()));
     }
-    auto handle = heap->GetCPUDescriptorHandleForHeapStart();
+    auto handle = heap ? heap->GetCPUDescriptorHandleForHeapStart() : D3D12_CPU_DESCRIPTOR_HANDLE{};
     handle.ptr += SIZE_T{start} * increment;
-    for (size_t i = 0; i < reads.size(); ++i) {
+    if (heap) for (size_t i = 0; i < reads.size(); ++i) {
         const auto& view = views[i];
         if (!retain_with_recording(self, x2w_startup::ComPtr<ID3D12Resource>(view.resource)))
             return "MS buffer could not be retained with its recording";
@@ -213,15 +295,31 @@ const char* bind_mesh57_buffers(Wrapper* self, Pass& pass, ID3D12GraphicsCommand
         device->CreateShaderResourceView(view.resource, &srv, handle);
         handle.ptr += increment;
     }
+    if (descriptor_words) {
+        if (!heap) return "MS descriptor word table has no shader-visible heap";
+        auto word_cpu = heap->GetCPUDescriptorHandleForHeapStart();
+        word_cpu.ptr += SIZE_T{start + reads.size()} * increment;
+        device->CreateShaderResourceView(word_range.resource, &word_srv, word_cpu);
+        word_gpu = heap->GetGPUDescriptorHandleForHeapStart();
+        word_gpu.ptr += UINT64{start + reads.size()} * increment;
+    }
     for (size_t i = 0; i < reads.size(); ++i)
         if (!views[i].upload) require_state(self, views[i].resource, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     if (typed.resource && !typed.upload) require_state(self, typed.resource, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    auto* native_heap = heap.Get();
-    list->SetDescriptorHeaps(1, &native_heap);
+    std::array<ID3D12DescriptorHeap*, 2> heaps{};
+    UINT heap_count = 0;
+    if (heap) heaps[heap_count++] = heap.Get();
+    if (heap_count) list->SetDescriptorHeaps(heap_count, heaps.data());
     list->SetGraphicsRootSignature(pass.indirect_graphics.root);
-    auto gpu = heap->GetGPUDescriptorHandleForHeapStart();
-    gpu.ptr += UINT64{start} * increment;
-    if (!reads.empty()) list->SetGraphicsRootDescriptorTable(1, gpu);
+    if (heap) {
+        auto gpu = heap->GetGPUDescriptorHandleForHeapStart();
+        gpu.ptr += UINT64{start} * increment;
+        if (!reads.empty()) list->SetGraphicsRootDescriptorTable(1, gpu);
+    }
+    if (descriptor_word_parameter != UINT_MAX) {
+        if (!word_gpu.ptr) return "MS descriptor word table has no GPU descriptor handle";
+        list->SetGraphicsRootDescriptorTable(descriptor_word_parameter, word_gpu);
+    }
     return nullptr;
 }
 // Slot-57 profile lookups that reached the cache, and the ones that opened the file (fixtures read both).
@@ -459,7 +557,7 @@ void prepare_native_mesh57(Wrapper* pipeline)
         }
         root_blob = it->second;
     }
-    constexpr char revision[] = "x2w-startup-mesh-57-4";
+    constexpr char revision[] = "x2w-startup-mesh-57-5";
     const u64 key = fnv_part(root_blob, fnv_part(ps_bytes, fnv_part(ms_bytes, fnv_bytes(revision, sizeof(revision) - 1))));
     const auto normalized = x2w_startup::normalize_mesh57_descriptor(info->desc);
     const auto variant = fnv_part(info->state_b, fnv_part(info->state_a, fnv_part(normalized, key)));
@@ -593,15 +691,27 @@ void prepare_native_mesh57(Wrapper* pipeline)
         std::vector<x2w::PixelHeapSpan> spans;
         std::vector<D3D12_STATIC_SAMPLER_DESC> samplers;
         UINT heap_word = UINT_MAX;
+        UINT descriptor_word_table = UINT_MAX;
         std::vector<unsigned char> ms_code, ps_code;
         const auto prepare_native = [&] {
             auto native = mapped ? x2w::translate_mesh_program(ms, mesh_layout, guest_desc->Desc_1_1)
                                  : x2w::translate_mesh_program(ms, mesh_layout);
+            descriptor_word_table = native.mesh_descriptor_word_table;
             const bool mapped_constants = mapped && native.constants.size() == 1 &&
                 native.constants[0].root_parameter == mapping.root_parameter && native.constants[0].count == mapping.count &&
                 native.constants[0].first_sgpr == mapping.sgpr;
-            if ((mapped ? !mapped_constants : !native.constants.empty()) || (!buffers && !native.bindings.empty()) || !native.samplers.empty() || native.sampler_heap ||
-                (direct_heap ? native.mesh_heap_reads.empty() : !native.mesh_heap_reads.empty()))
+            const bool descriptor_words = native.mesh_descriptor_word_table != ~0u;
+            if (descriptor_words) {
+                if (!mapped || !direct_heap)
+                    throw std::runtime_error("MS descriptor words require a directly indexed reviewed heap");
+                if (native.mesh_descriptor_word_table >= guest_desc->Desc_1_1.NumParameters ||
+                    guest_desc->Desc_1_1.pParameters[native.mesh_descriptor_word_table].ParameterType !=
+                        D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE)
+                    throw std::runtime_error("MS descriptor word table is not a guest descriptor table");
+            }
+            if ((mapped ? !mapped_constants : !native.constants.empty()) || (!buffers && !native.bindings.empty()) ||
+                (buffers && native.bindings.empty() && !descriptor_words) || !native.samplers.empty() || native.sampler_heap ||
+                (direct_heap ? native.mesh_heap_reads.empty() && !descriptor_words : !native.mesh_heap_reads.empty()))
                 throw std::runtime_error("MS needs root or heap bindings");
             // MeshStageLayout::heap_tokens is off here: the token views and cbuffer b1 are not bound yet.
             if (native.mesh_heap_tokens)
@@ -612,7 +722,7 @@ void prepare_native_mesh57(Wrapper* pipeline)
                     throw std::runtime_error("unsupported MS resource heap index contract");
                 heap_word = guard.dword;
             }
-            if (buffers) {
+            if (buffers && !native.bindings.empty()) {
                 if (native.bindings.empty() || native.bindings.size() > 32)
                     throw std::runtime_error("unsupported MS buffer binding count");
                 for (auto b : native.bindings) {
@@ -691,7 +801,7 @@ void prepare_native_mesh57(Wrapper* pipeline)
             prepare_native();
         } catch (const x2w::UnsupportedComputeShader& error) {
             if (depth_only || !is_mesh57_group_index_refusal(error) || !allow_published_mesh57_pair()) throw;
-            if (!buffers || direct_heap)
+            if (!buffers || direct_heap || descriptor_word_table != UINT_MAX)
                 throw std::runtime_error("published MS57 pair does not describe this profile");
             native_refusal = error.what();
             published = true;
@@ -739,18 +849,39 @@ void prepare_native_mesh57(Wrapper* pipeline)
         char why[256]{};
         auto& state = pipeline->own();
         x2w_startup::ComPtr<ID3D12RootSignature> host;
+        UINT descriptor_word_parameter = UINT_MAX;
         if (mapped) {
-            D3D12_ROOT_PARAMETER params[2]{};
+            D3D12_ROOT_PARAMETER1 params[3]{};
             auto& block = params[0];
             block.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-            block.Constants.Num32BitValues = (mapping.count + 3) & ~3u;
-            D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, static_cast<UINT>(reads.size())};
-            params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-            params[1].DescriptorTable = {1, &range};
-            D3D12_ROOT_SIGNATURE_DESC host_desc{reads.empty() ? 1u : 2u, params, static_cast<UINT>(samplers.size()), samplers.data()};
-            if (direct_heap) host_desc.Flags = D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED;
+            block.Constants = {0, 0, (mapping.count + 3) & ~3u};
+            D3D12_DESCRIPTOR_RANGE1 range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, static_cast<UINT>(reads.size()), 0, 0,
+                D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_STATIC_KEEPING_BUFFER_BOUNDS_CHECKS, 0};
+            D3D12_DESCRIPTOR_RANGE1 word_range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 2,
+                D3D12_DESCRIPTOR_RANGE_FLAG_NONE, 0};
+            UINT count = 1;
+            if (!reads.empty()) {
+                params[count].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+                params[count].ShaderVisibility = D3D12_SHADER_VISIBILITY_MESH;
+                params[count++].DescriptorTable = {1, &range};
+            }
+            if (descriptor_word_table != ~0u) {
+                params[count].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+                params[count].ShaderVisibility = D3D12_SHADER_VISIBILITY_MESH;
+                params[count].DescriptorTable = {1, &word_range};
+                descriptor_word_parameter = count;
+                ++count;
+            }
+            D3D12_VERSIONED_ROOT_SIGNATURE_DESC host_desc{};
+            host_desc.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
+            // A descriptor-word-only stage reads the table through its descriptor table; the
+            // resource-heap flag would then be declared but unused and DXIL validation refuses it.
+            const bool host_heap = direct_heap && (heap_word != UINT_MAX || descriptor_word_table == UINT_MAX);
+            host_desc.Desc_1_1 = {count, params, static_cast<UINT>(samplers.size()), samplers.data(),
+                host_heap ? D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED :
+                            D3D12_ROOT_SIGNATURE_FLAG_NONE};
             x2w_startup::ComPtr<ID3DBlob> blob;
-            if (FAILED(D3D12SerializeRootSignature(&host_desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr)) ||
+            if (FAILED(D3D12SerializeVersionedRootSignature(&host_desc, &blob, nullptr)) || !blob ||
                 FAILED(device_of(the_device)->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(),
                                                                    IID_PPV_ARGS(&host))))
                 throw std::runtime_error("failed to create MS b0 constant root");
@@ -769,9 +900,12 @@ void prepare_native_mesh57(Wrapper* pipeline)
                 throw std::runtime_error("could not retain MS constant root");
             }
             state.indirect_graphics.constant_guest = mapping.root_parameter;
+            state.indirect_graphics.mesh57_descriptor_word_parameter = descriptor_word_parameter;
+            state.indirect_graphics.mesh57_descriptor_word_guest = descriptor_word_table;
             info->mesh57_pixel_spans = std::move(spans);
             info->mesh57_reads = std::move(reads);
             info->mesh57_heap_word = heap_word;
+            info->mesh57_descriptor_word_table = descriptor_word_table;
         }
         note_mesh57_outcome(Mesh57Outcome::ready);
         log("x2w-render native slot57 mesh %016llx ready", key);

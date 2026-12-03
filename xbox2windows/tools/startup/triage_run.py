@@ -312,6 +312,52 @@ INDIRECT_OUTCOMES = (
 )
 INDIRECT_KINDS = ("other", "dispatch", "draw", "drawindexed", "dispatchmesh")
 RE_INDIRECT_COUNT = re.compile(r"[0-9]{1,19}\Z")
+# Fixed codes passed to note_draw_refusal() in src/startup_stubs/d3d12_draw.inl. Only an exact
+# match is copied; a malformed or future code is grouped as "other (text omitted)".
+DIRECT_DRAW_REASONS = frozenset({
+    "d16_view_not_ready",
+    "fixed_vertex_stream_refused",
+    "formatted_buffer_not_ready",
+    "manifest_absent",
+    "manifest_refused",
+    "native_graphics_refused",
+    "no_pipeline_bound",
+    "no_recording_list",
+    "no_target_translation",
+    "physical_table_root_refused",
+    "physical_table_view_refused",
+    "pipeline_not_decoded",
+    "pipeline_state_unavailable",
+    "raw_uav_shape_unsupported",
+    "render_targets_not_bound",
+    "resource_binding_refused",
+    "sampler_heap_unavailable",
+    "topology_not_translated",
+})
+RE_DIRECT_DRAW_SUMMARY = re.compile(
+    r"x2w-d3d12 direct-draw refusals: total ([0-9]{1,20}); distinct keys ([0-9]{1,10}), "
+    r"distinct pairs ([0-9]{1,10}) \(overflow calls ([0-9]{1,20})\)\Z"
+)
+RE_DIRECT_DRAW_PAIR = re.compile(
+    r"x2w-d3d12 direct-draw refusal [0-9]{1,4}: key=([0-9a-fA-F]{16}) "
+    r"reason=([a-z0-9_]{1,63}) calls=([0-9]{1,20})(?: first_seen_frame=(-?[0-9]{1,19}))?\Z"
+)
+RE_DIRECT_DRAW_KEY = re.compile(
+    r"x2w-d3d12 direct-draw key-total [0-9]{1,4}: key=([0-9a-fA-F]{16}) calls=([0-9]{1,20})\Z"
+)
+RE_DIRECT_DRAW_OVERFLOW = re.compile(
+    r"x2w-d3d12 direct-draw key-overflow: keys ([0-9]{1,10}) calls ([0-9]{1,20}) "
+    r"unstored-calls ([0-9]{1,20})\Z"
+)
+RE_DIRECT_DRAW_UNKEYED = re.compile(
+    r"x2w-d3d12 direct-draw no-pipeline-key: calls ([0-9]{1,20})\Z"
+)
+# The cumulative render heartbeat. Additional fields may follow this prefix, so only the two
+# draw fields used by the paired report are matched.
+RE_RENDER_TOTALS = re.compile(
+    r"x2w-render totals: .*?\btranslated draws (?P<translated>[0-9]{1,19}) "
+    r"\(not drawn (?P<not_drawn>[0-9]{1,19})\)"
+)
 # Per-pipeline ExecuteIndirect refusals (indirect_pipeline_refusal_census in d3d12_xs_device.cpp).
 RE_PIPELINE_REFUSAL = re.compile(
     r"x2w-d3d12 indirect-pipeline refusal [0-9]{1,4}: key=([0-9a-fA-F]{16}) "
@@ -694,6 +740,12 @@ def summarize_lines(lines: Iterable[str]) -> dict[str, Any]:
     d3d12_unhandled: Counter[str] = Counter()
     slot133_outcomes: Counter[str] = Counter()
     indirect_peaks: Counter[tuple[str, str]] | None = None
+    direct_draw_summary: tuple[int, int, int, int] | None = None
+    direct_draw_pairs: dict[tuple[str, str], tuple[int, int | None]] = {}
+    direct_draw_keys: dict[str, int] = {}
+    direct_draw_overflow: tuple[int, int, int] | None = None
+    direct_draw_unkeyed = 0
+    render_totals: dict[str, int] | None = None
     pipeline_pairs: dict[tuple[str, str, str], int] = {}
     pipeline_keys: dict[str, int] = {}
     pipeline_overflow: tuple[int, int, int] | None = None
@@ -726,6 +778,13 @@ def summarize_lines(lines: Iterable[str]) -> dict[str, Any]:
                     indirect_peaks = Counter()
                 # The runtime emits cumulative snapshots. Counter union takes each bucket's maximum.
                 indirect_peaks |= Counter(snapshot)
+            continue
+
+        totals_match = RE_RENDER_TOTALS.search(line)
+        if totals_match:
+            snapshot = {name: int(value) for name, value in totals_match.groupdict().items()}
+            if render_totals is None or snapshot["translated"] >= render_totals["translated"]:
+                render_totals = snapshot
             continue
 
         # Compute Dispatch refusals and cumulative totals. The runtime emits cumulative snapshots;
@@ -783,6 +842,41 @@ def summarize_lines(lines: Iterable[str]) -> dict[str, Any]:
 
         # 4. x2w-d3d12 unhandled/trapped/skipped slots & device removed
         if "x2w-d3d12" in line:
+            direct_summary = RE_DIRECT_DRAW_SUMMARY.fullmatch(line)
+            if direct_summary:
+                snapshot = tuple(int(value) for value in direct_summary.groups())
+                if direct_draw_summary is None or snapshot[0] >= direct_draw_summary[0]:
+                    direct_draw_summary = snapshot
+                continue
+            direct_pair = RE_DIRECT_DRAW_PAIR.fullmatch(line)
+            if direct_pair:
+                key, reason = direct_pair.group(1), direct_pair.group(2)
+                if reason not in DIRECT_DRAW_REASONS:
+                    reason = OTHER
+                calls = int(direct_pair.group(3))
+                first_frame = int(direct_pair.group(4)) if direct_pair.group(4) is not None else None
+                pair = (reason, key)
+                previous = direct_draw_pairs.get(pair)
+                if previous is None or calls > previous[0]:
+                    direct_draw_pairs[pair] = (calls, first_frame)
+                elif first_frame is not None and (previous[1] is None or first_frame < previous[1]):
+                    direct_draw_pairs[pair] = (previous[0], first_frame)
+                continue
+            direct_key = RE_DIRECT_DRAW_KEY.fullmatch(line)
+            if direct_key:
+                key, calls = direct_key.group(1), int(direct_key.group(2))
+                direct_draw_keys[key] = max(direct_draw_keys.get(key, 0), calls)
+                continue
+            direct_overflow = RE_DIRECT_DRAW_OVERFLOW.fullmatch(line)
+            if direct_overflow:
+                snapshot = tuple(int(value) for value in direct_overflow.groups())
+                if direct_draw_overflow is None or snapshot[1] >= direct_draw_overflow[1]:
+                    direct_draw_overflow = snapshot
+                continue
+            direct_unkeyed = RE_DIRECT_DRAW_UNKEYED.fullmatch(line)
+            if direct_unkeyed:
+                direct_draw_unkeyed = max(direct_draw_unkeyed, int(direct_unkeyed.group(1)))
+                continue
             refusal = RE_PIPELINE_REFUSAL.fullmatch(line)
             if refusal:
                 bucket, reason, key, calls = refusal.group(2), refusal.group(3), refusal.group(1), int(refusal.group(4))
@@ -899,6 +993,12 @@ def summarize_lines(lines: Iterable[str]) -> dict[str, Any]:
         "d3d12_unhandled": d3d12_unhandled,
         "slot133_outcomes": slot133_outcomes,
         "indirect_peaks": indirect_peaks,
+        "direct_draw_summary": direct_draw_summary,
+        "direct_draw_pairs": direct_draw_pairs,
+        "direct_draw_keys": direct_draw_keys,
+        "direct_draw_overflow": direct_draw_overflow,
+        "direct_draw_unkeyed": direct_draw_unkeyed,
+        "render_totals": render_totals,
         "pipeline_pairs": pipeline_pairs,
         "pipeline_keys": pipeline_keys,
         "pipeline_overflow": pipeline_overflow,
@@ -997,6 +1097,168 @@ def format_endpoint(endpoint: RunEndpoint) -> list[str]:
     return out
 
 
+def _direct_draw_refusal_section(summary: dict[str, Any], max_items: int, shareable: bool) -> list[str]:
+    """Counts from direct DrawInstanced and DrawIndexedInstanced calls that drew nothing."""
+    census = summary["direct_draw_summary"]
+    pairs: dict[tuple[str, str], tuple[int, int | None]] = summary["direct_draw_pairs"]
+    keys: dict[str, int] = summary["direct_draw_keys"]
+    overflow: tuple[int, int, int] | None = summary["direct_draw_overflow"]
+    unkeyed = int(summary["direct_draw_unkeyed"])
+    if not pairs and not keys and overflow is None and not unkeyed and (census is None or census[0] == 0):
+        return []
+
+    out = [
+        "### Direct Draw Refusals",
+        "",
+        "Latest cumulative count per pipeline key and fixed cause. A repeated report does not add.",
+        "",
+    ]
+    if census is not None:
+        out.append(
+            f"Census total `{census[0]}`; distinct keys `{census[1]}`, distinct pairs `{census[2]}`, "
+            f"overflow calls `{census[3]}`."
+        )
+        out.append("")
+    if shareable:
+        totals: Counter[str] = Counter()
+        for (reason, _key), (calls, _frame) in pairs.items():
+            totals[reason] += calls
+        rows = [[calls, reason] for reason, calls in totals.most_common()]
+        out.extend(_format_table(["Calls", "Reason"], rows, len(rows), sum(totals.values()), max_items))
+    else:
+        rows = [[calls, reason, key, "n/a" if frame is None else frame]
+                for (reason, key), (calls, frame) in pairs.items()]
+        rows.sort(key=lambda row: (-int(row[0]), str(row[1]), str(row[2])))
+        out.extend(_format_table(
+            ["Calls", "Reason", "Key", "First frame"], rows, len(rows),
+            sum(int(row[0]) for row in rows), max_items,
+        ))
+        if keys:
+            out.extend([
+                "#### Direct Draw Refusal Keys",
+                "",
+                "Top pipeline keys by refused direct calls. Keys outside that set are the overflow line.",
+                "",
+            ])
+            key_rows = [[calls, key] for key, calls in keys.items()]
+            key_rows.sort(key=lambda row: (-int(row[0]), str(row[1])))
+            out.extend(_format_table(["Calls", "Key"], key_rows, len(key_rows), sum(keys.values()), max_items))
+    if overflow is not None:
+        out.extend([
+            f"Key overflow: `{overflow[0]}` keys, `{overflow[1]}` calls, `{overflow[2]}` unstored calls.",
+            "",
+        ])
+    if unkeyed:
+        out.extend([f"No pipeline key: `{unkeyed}` calls.", ""])
+    return out
+
+
+def _reason_totals(pairs: dict[tuple[str, str], tuple[int, int | None]]) -> Counter[str]:
+    totals: Counter[str] = Counter()
+    for (reason, _key), (calls, _frame) in pairs.items():
+        totals[reason] += calls
+    return totals
+
+
+def _path_metric_values(summary: dict[str, Any]) -> dict[str, int | None]:
+    direct = summary["direct_draw_summary"]
+    indirect: Counter[tuple[str, str]] | None = summary["indirect_peaks"]
+    compute: dict[str, int] | None = summary["compute_totals"]
+    render: dict[str, int] | None = summary["render_totals"]
+
+    def indirect_calls(outcome: str, *kinds: str) -> int | None:
+        if indirect is None:
+            return None
+        selected_kinds = kinds or INDIRECT_KINDS
+        return sum(indirect[outcome, kind] for kind in selected_kinds)
+
+    return {
+        "Direct draws not drawn": None if direct is None else direct[0],
+        "Translated draw calls (direct + indirect)": None if render is None else render["translated"],
+        "Draw calls not drawn (direct + indirect)": None if render is None else render["not_drawn"],
+        "ExecuteIndirect forwarded draw": indirect_calls("forwarded", "draw"),
+        "ExecuteIndirect forwarded drawindexed": indirect_calls("forwarded", "drawindexed"),
+        "ExecuteIndirect placeholder-signature": indirect_calls("placeholder-signature"),
+        "ExecuteIndirect compute-pipeline refusal": indirect_calls("compute-pipeline"),
+        "Compute dispatches translated": None if compute is None else compute["translated"],
+        "Compute dispatches refused": None if compute is None else compute["refused"],
+    }
+
+
+def format_path_comparison(run_a: dict[str, Any], run_b: dict[str, Any], max_items: int) -> str:
+    """Render behavior-neutral A/B counters for draw and compute path attribution."""
+    metrics_a = _path_metric_values(run_a)
+    metrics_b = _path_metric_values(run_b)
+    out = [
+        "## Paired Path Comparison",
+        "",
+        "Cumulative maxima from each run. Delta is B minus A; `n/a` means the run did not report the counter.",
+        "",
+        "| Measure | Run A | Run B | Delta (B-A) |",
+        "| --- | ---: | ---: | ---: |",
+    ]
+    for measure in metrics_a:
+        a, b = metrics_a[measure], metrics_b[measure]
+        delta = b - a if a is not None and b is not None else None
+        out.append(f"| {measure} | {'n/a' if a is None else a} | {'n/a' if b is None else b} | "
+                   f"{'n/a' if delta is None else delta} |")
+    out.append("")
+
+    direct_a = _reason_totals(run_a["direct_draw_pairs"])
+    direct_b = _reason_totals(run_b["direct_draw_pairs"])
+    if direct_a or direct_b:
+        out.extend([
+            "### Direct Draw Causes",
+            "",
+            "Calls are summed across pipeline keys and keep every fixed reason.",
+            "",
+            "| Reason | Run A | Run B | Delta (B-A) |",
+            "| --- | ---: | ---: | ---: |",
+        ])
+        rows = [(reason, direct_a[reason], direct_b[reason]) for reason in set(direct_a) | set(direct_b)]
+        rows.sort(key=lambda row: (-(row[1] + row[2]), row[0]))
+        for reason, a, b in rows[:max_items]:
+            out.append(f"| {reason} | {a} | {b} | {b - a} |")
+        if len(rows) > max_items:
+            out.extend(["", f"_{len(rows) - max_items} more reasons omitted by `--max-items`._"])
+        out.append("")
+
+    indirect_a: Counter[tuple[str, str]] | None = run_a["indirect_peaks"]
+    indirect_b: Counter[tuple[str, str]] | None = run_b["indirect_peaks"]
+    if indirect_a is not None or indirect_b is not None:
+        out.extend([
+            "### ExecuteIndirect Causes",
+            "",
+            "Calls by outcome and signature kind. Forwarded rows are recorded desktop work.",
+            "",
+            "| Outcome | Kind | Run A | Run B | Delta (B-A) |",
+            "| --- | --- | ---: | ---: | ---: |",
+        ])
+        keys = set(indirect_a or ()) | set(indirect_b or ())
+        def indirect_value(snapshot: Counter[tuple[str, str]] | None, outcome: str, kind: str) -> int | None:
+            if snapshot is None:
+                return None
+            return snapshot[outcome, kind]
+
+        rows = [(outcome, kind, indirect_value(indirect_a, outcome, kind), indirect_value(indirect_b, outcome, kind))
+                for outcome, kind in keys]
+        rows.sort(key=lambda row: (-((row[2] or 0) + (row[3] or 0)), row[0], row[1]))
+        for outcome, kind, a, b in rows[:max_items]:
+            delta = b - a if a is not None and b is not None else None
+            out.append(f"| {outcome} | {kind} | {'n/a' if a is None else a} | {'n/a' if b is None else b} | "
+                       f"{'n/a' if delta is None else delta} |")
+        if len(rows) > max_items:
+            out.extend(["", f"_{len(rows) - max_items} more outcome/kind rows omitted by `--max-items`._"])
+        out.append("")
+
+    out.extend([
+        "The table reports path attribution, not a frame-time comparison. Both runs must start from "
+        "the same pre-translated cache so neither side is filling it while the other is sampled.",
+        "",
+    ])
+    return "\n".join(out)
+
+
 def _pipeline_refusal_section(summary: dict[str, Any], max_items: int, shareable: bool) -> list[str]:
     """Per-pipeline ExecuteIndirect refusals. Shareable output keeps counts and drops keys."""
     pairs: dict[tuple[str, str, str], int] = summary["pipeline_pairs"]
@@ -1079,6 +1341,12 @@ def format_markdown(
             f"- `X2W_SHADER_CACHE` `.fail` shaders: `{sum(shader_failures.values())}` "
             f"({len(shader_failures)} unique reasons)"
         )
+    direct_census = summary["direct_draw_summary"]
+    if direct_census is not None and direct_census[0]:
+        out.append(
+            f"- Direct draws not drawn: `{direct_census[0]}` "
+            f"({direct_census[1]} keys, {direct_census[2]} pairs)"
+        )
     out.append("")
 
     # 1. slot70 refusals
@@ -1130,6 +1398,7 @@ def format_markdown(
         rows = [[outcome, *(indirect[outcome, kind] for kind in INDIRECT_KINDS)] for outcome in INDIRECT_OUTCOMES]
         out.extend(_format_table(["Outcome", *INDIRECT_KINDS], rows, len(rows), 0, len(rows)))
 
+    out.extend(_direct_draw_refusal_section(summary, max_items, shareable))
     out.extend(_pipeline_refusal_section(summary, max_items, shareable))
 
     # 2c. Compute Dispatch refusals by allowlisted reason, plus cumulative totals.
@@ -1254,13 +1523,8 @@ def format_markdown(
     return "\n".join(out)
 
 
-def triage_run(
-    logdir: Path,
-    shader_cache: Path | None = None,
-    max_items: int = 16,
-    shareable: bool = False,
-) -> str:
-    """Scan logdir (and optional shader_cache) and return an allowlisted Markdown summary."""
+def _scan_run(logdir: Path) -> tuple[dict[str, Any], int]:
+    """Read one run's allowlisted counters without rendering or copying raw paths."""
     log_files = iter_log_files(logdir)
 
     # run.ps1 / debug_launch.py capture stderr.txt while X2W_TRAP_LOG appends the same lines to trap.log:
@@ -1289,23 +1553,79 @@ def triage_run(
             except OSError:
                 continue
 
-    summary = summarize_lines(_line_stream())
+    return summarize_lines(_line_stream()), len(log_files)
+
+
+def triage_run(
+    logdir: Path,
+    shader_cache: Path | None = None,
+    max_items: int = 16,
+    shareable: bool = False,
+) -> str:
+    """Scan logdir (and optional shader_cache) and return an allowlisted Markdown summary."""
+    summary, files_scanned = _scan_run(logdir)
     shader_failures = summarize_shader_cache(shader_cache)
     return format_markdown(
         summary=summary,
         shader_failures=shader_failures,
-        files_scanned=len(log_files),
+        files_scanned=files_scanned,
         shader_cache_provided=shader_cache is not None,
         max_items=max(1, max_items),
         shareable=shareable,
     )
 
 
+def triage_run_pair(
+    logdir_a: Path,
+    logdir_b: Path,
+    shader_cache: Path | None = None,
+    max_items: int = 16,
+    shareable: bool = False,
+) -> str:
+    """Render two startup runs and a behavior-neutral path comparison."""
+    summary_a, files_a = _scan_run(logdir_a)
+    summary_b, files_b = _scan_run(logdir_b)
+    shader_failures = summarize_shader_cache(shader_cache)
+    report_a = format_markdown(
+        summary=summary_a,
+        shader_failures=shader_failures,
+        files_scanned=files_a,
+        shader_cache_provided=shader_cache is not None,
+        max_items=max(1, max_items),
+        shareable=shareable,
+    )
+    report_b = format_markdown(
+        summary=summary_b,
+        shader_failures=shader_failures,
+        files_scanned=files_b,
+        shader_cache_provided=shader_cache is not None,
+        max_items=max(1, max_items),
+        shareable=shareable,
+    )
+    return "\n".join((
+        "## Run A",
+        "",
+        report_a,
+        "",
+        "## Run B",
+        "",
+        report_b,
+        "",
+        format_path_comparison(summary_a, summary_b, max(1, max_items)),
+    ))
+
+
+def _validate_log_target(path: Path, label: str) -> None:
+    if not path.exists():
+        raise FileNotFoundError(f"{label} path not found: {path}")
+    if not (path.is_file() or path.is_dir()):
+        raise ValueError(f"{label} path must be a regular file or directory: {path}")
+
+
 def _validate_args(args: argparse.Namespace) -> None:
-    if not args.logdir.exists():
-        raise FileNotFoundError(f"log path not found: {args.logdir}")
-    if not (args.logdir.is_file() or args.logdir.is_dir()):
-        raise ValueError(f"log path must be a regular file or directory: {args.logdir}")
+    _validate_log_target(args.logdir, "log")
+    if args.compare is not None:
+        _validate_log_target(args.compare, "comparison log")
     if args.shader_cache is not None:
         if not args.shader_cache.exists():
             raise FileNotFoundError(f"shader cache directory not found: {args.shader_cache}")
@@ -1327,6 +1647,13 @@ def main(argv: list[str] | None = None) -> int:
         help="Optional X2W_SHADER_CACHE directory containing *.fail files",
     )
     parser.add_argument(
+        "--compare",
+        type=Path,
+        default=None,
+        metavar="RUN_B",
+        help="Second run log path; prints both reports and a paired draw/compute path comparison",
+    )
+    parser.add_argument(
         "--max-items",
         type=int,
         default=16,
@@ -1335,14 +1662,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--shareable",
         action="store_true",
-        help="Drop pipeline keys from the ExecuteIndirect refusal tables and keep counts",
+        help="Drop pipeline keys from the direct and indirect refusal tables and keep counts",
     )
     args = parser.parse_args(argv)
     try:
         _validate_args(args)
-        report = triage_run(
-            args.logdir, shader_cache=args.shader_cache, max_items=args.max_items, shareable=args.shareable,
-        )
+        if args.compare is None:
+            report = triage_run(
+                args.logdir, shader_cache=args.shader_cache, max_items=args.max_items, shareable=args.shareable,
+            )
+        else:
+            report = triage_run_pair(
+                args.logdir, args.compare, shader_cache=args.shader_cache, max_items=args.max_items,
+                shareable=args.shareable,
+            )
     except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

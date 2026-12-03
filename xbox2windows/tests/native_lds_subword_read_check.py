@@ -14,6 +14,10 @@ from native_scalar_lds_check import ds, sop1, vmove
 DST = 0x6543210f
 SSA = r'%[-\w.]+'
 CASES = (
+    (0xa2, 7, 8, False, 0),
+    (0xa3, 7, 8, False, 16),
+    (0xa4, 7, 8, True, 0),
+    (0xa5, 7, 8, True, 16),
     (0xa6, 6, 16, False, 0),
     (0xa7, 4, 16, False, 16),
     (0x3c, 6, 16, False, None),
@@ -24,7 +28,7 @@ CASES = (
 )
 
 
-def program(opcode, offset, *, write_half=False, gds=False, data0=0, data1=0):
+def program(opcode, offset, *, write_half=False, write_op=0x1f, write_offset=6, gds=False, data0=0, data1=0):
     # The quartet index is x and each quartet uses a different LDS word.
     # Only lane zero of each quartet seeds, reads, and exports the result.
     code = [0xbe810380, 0xf40c0200, 0xfa000000, 0xbf8cc07f,
@@ -34,7 +38,7 @@ def program(opcode, offset, *, write_half=False, gds=False, data0=0, data1=0):
             sop1(3, 126, 255), 0x11111111, *ds(0x0d, 10, 12, offset=4),
             0xbf8cc07f]
     if write_half:
-        code += [*ds(0x1f, 10, 13, offset=6), 0xbf8cc07f]
+        code += [*ds(write_op, 10, 13, offset=write_offset), 0xbf8cc07f]
     first, second = ds(opcode, 10, data0, data1, dst=14, offset=offset)
     return code + [first | (int(gds) << 17), second, 0xbf8cc07f,
                    *image_atomic('add'), 0xbbfd0000, 0xbf810000]
@@ -100,6 +104,8 @@ def check_shape(dump, offset, width, signed, destination_bit):
         operands(old, rf'load i32, i32\* {re.escape(dst_ptr)}, align 4')
         if destination_bit:
             value, = operands(value, rf'shl i32 ({SSA}), 16')
+        if signed:
+            value, = operands(value, rf'and i32 ({SSA}), 65535')
     if signed:
         left, = operands(value, rf'ashr i32 ({SSA}), {32 - width}')
         field, = operands(left, rf'shl i32 ({SSA}), {32 - width}')
@@ -118,7 +124,7 @@ def controls(cli, sdk, work):
                               text=True, timeout=30, check=True).stdout
         check_shape(dump, offset, width, signed, destination_bit)
     for opcode, options, diagnostic in (
-        (0xa2, {}, 'unsupported local DS opcode 162'),
+        (0x22, {'data0': 1}, 'unsupported local DS opcode 34'),
         (0xa6, {'gds': True}, 'expected a local DS instruction with GDS clear'),
         (0xa6, {'data0': 1}, 'invalid local DS register tuple'),
         (0xa7, {'data1': 1}, 'invalid local DS register tuple'),
@@ -133,12 +139,20 @@ def hardware(cli, sdk, work, renderer, adapter):
     wave = render(renderer, adapter, '--shader-wave32')
     assert wave.returncode == 0, (wave.stdout, wave.stderr)
     initial = [0] * TEXELS
-    for opcode, offset, result in (
-        (0xa6, 6, 0x6543b3c0),
-        (0xa7, 6, 0xb3c0210f),
-        (0xa6, 5, DST),
+    for opcode, offset, result, write_op, write_offset in (
+        (0xa2, 7, 0x654300b3, 0x1f, 6),
+        (0xa3, 7, 0x00b3210f, 0x1f, 6),
+        (0xa4, 7, 0x6543ffb3, 0x1f, 6),
+        (0xa5, 7, 0xffb3210f, 0x1f, 6),
+        (0xa6, 6, 0x6543b3c0, 0x1f, 6),
+        (0xa7, 6, 0xb3c0210f, 0x1f, 6),
+        (0xa6, 5, DST, 0x1f, 6),
+        (0xa2, 7, 0x654300a2, 0xa0, 7),  # ds_write_b8_d16_hi writes byte 2 (0xa2) of 0x91a2b3c0
+        (0xa6, 6, 0x654391a2, 0xa1, 6),  # ds_write_b16_d16_hi writes high half (0x91a2) of 0x91a2b3c0
+        (0xa6, 6, 0x6543b234, 0xa1, 5),  # ds_write_b16_d16_hi at odd offset 5 is skipped; seed 0xb234 stays
     ):
-        shader, run = compile_shader(cli, sdk, work, opcode, offset, write_half=True)
+        shader, run = compile_shader(cli, sdk, work, opcode, offset,
+                                     write_half=True, write_op=write_op, write_offset=write_offset)
         assert run.returncode == 0, (opcode, offset, run.stdout, run.stderr)
         expected = [result] * 8 + [0] * (TEXELS - 8)
         payload = work / 'texture.bin'

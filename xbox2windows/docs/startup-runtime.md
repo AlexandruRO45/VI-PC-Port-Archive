@@ -91,9 +91,10 @@ debug layer is not installed. With a zero handle, the far triangle overwrites an
 value. With an unknown handle, nothing is drawn. Each unresolved handle is counted once. The `_drop_control`
 draws the bound case with a zero handle and passes only when the intended colour and depth mismatch appears.
 
-Mesh pipelines reach the stand-in only as native desktop-bytecode streams, which must have a pixel stage
-and no depth format. A depth-only mesh pass (no colour target, no pixel stage) is therefore refused when
-the pipeline is created, and no fixture binds a depth target for one.
+Mesh pipelines reach the stand-in only as native desktop-bytecode streams. A published profile-6 marker
+can have no pixel stage when its mesh stage is proved to read only root constants, root SRVs and
+descriptor-table records; the runtime then binds a synthetic mesh root and the mesh SRVs. A depth-only
+mesh pass without such a marker is still refused when the pipeline is created.
 
 ## Default viewport and scissor
 
@@ -220,7 +221,7 @@ loop iteration after an EXEC write. The two cache keys advance together.
 Revision 21 refuses a compute lane-mask form that revision 20 translated (`s_and_b32 M, X, exec_lo` with X data).
 Revision 20 decodes MTBUF/MUBUF format 50 (`R10G10B10A2_UNORM`) in the run-time FORMAT switch.
 Revision 19 folds `s_mov_b32` from a scalar register that holds a plain constant, so later reads of the copy use the constant word. The fixed slot 57 mesh
-key stayed at its then-current revision because that shader is not translated from guest code; it is now `x2w-startup-mesh-57-4`, tied to the version 4
+key stayed at its then-current revision because that shader is not translated from guest code; it is now `x2w-startup-mesh-57-5`, tied to the version 5
 mesh manifest and its opt-in published-pair fallback.
 Revisions before 19 read a register copied from a constant as a run-time value.
 Revision 18 preserves the sign of zero in floating-point min, max, min3, max3 and med3.
@@ -1524,6 +1525,11 @@ hex HRESULT/format/flag codes, slot numbers and known shader-failure categories 
 refusals, unhandled `x2w-d3d12` / trap slots, `x2w-d3d12-debug` severity/ID counts, `x2w-dstorage`
 failures and status HRESULTs, `x2w-runtime` failing slots, and `.fail` shader categories). Any other
 text is grouped as `other (text omitted)` and never copied; raw snippets stay in the local logs.
+It also renders the `x2w-d3d12 direct-draw` census, with each fixed refusal reason, optional
+pipeline key, cumulative calls, and first frame. `--compare <second log path>` prints both run
+reports and a paired table of direct draw outcomes, `ExecuteIndirect` outcomes by kind, and
+direct compute totals. The option reads two runs and does not change D3D behavior; use the
+same commit, input, storage, and starting cache. See [the AMD short-run pair](experiments/amd-draw-path-pair.md).
 `Device::slot133` (the console placed-resource call) logs each handled placement with a trailing
 `aliased` or `not aliased` field. Those lines are not counted as unhandled; they are counted by
 outcome (`aliased`, `not_aliased`, `failed`) in a separate table, and a line with an HRESULT other than 0
@@ -1587,6 +1593,14 @@ addresses replaced by `R`, `N` and `H`. Use `--shareable` to keep only the fixed
 The tool writes Markdown (stdout or `--out-md`) and TSV (`--out-tsv`). Each format has a separate
 section for runtime indirect-draw refusals. It reports the largest cumulative call count across the
 logs for each key and reason, including keys without a `.fail` file. It omits the unattributed zero key.
+The Markdown stage table also reports request, refused, translated and unknown totals, so an unweighted refusal
+remains visible. A standalone stage needs its non-empty compiled output. A paired `.m86`/`.ps86` cache must have
+the ready `.mesh86.txt` and every stage `mesh86_translate.pending_keys` expects. A missing `.fail` without that
+complete output is `(unknown / no result evidence)`. A `.ps86`-only cache is classified as `mesh86-pixel`; an `.m86` request remains
+`mesh86` when both stage files are present. Pass a before directory with `--compare-cache` to compare
+the normalized first-refusal outcome of every request key present in both caches. The comparison also
+counts before-only and after-only keys, so use two caches staged from one capture rather than two
+different runs.
 Check with
 `python3 -B tests/startup_refusal_census_check.py` (ctest `startup_refusal_census`).
 

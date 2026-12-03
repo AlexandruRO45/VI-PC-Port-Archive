@@ -1963,6 +1963,16 @@ add_test(NAME startup_slice_footprints_padded_control COMMAND startup_slice_foot
 set_tests_properties(startup_slice_footprints_padded_control PROPERTIES WILL_FAIL TRUE)
 
 find_program(DXC_EXECUTABLE dxc REQUIRED)
+if(TARGET d3d12_xs_shim)
+    set(mesh86_psless_pixel_header "${CMAKE_CURRENT_BINARY_DIR}/mesh86_psless_null_pixel.h")
+    add_custom_command(OUTPUT "${mesh86_psless_pixel_header}"
+        COMMAND "${DXC_EXECUTABLE}" -T ps_6_0 -E main -Vn mesh86_psless_null_pixel
+                -Fh "${mesh86_psless_pixel_header}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/startup_stubs/mesh86_psless_null_pixel.hlsl"
+        DEPENDS src/startup_stubs/mesh86_psless_null_pixel.hlsl VERBATIM)
+    target_sources(d3d12_xs_shim PRIVATE "${mesh86_psless_pixel_header}")
+    target_include_directories(d3d12_xs_shim PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+endif()
 foreach(stage mesh vertex pixel)
     if(stage STREQUAL mesh)
         set(profile ms_6_5)
@@ -2362,10 +2372,12 @@ set(OFFSCREEN_AGILITY_620_DIR "" CACHE PATH "Agility SDK 1.620.2 x64 DLL directo
 if(NOT OFFSCREEN_AGILITY_620_DIR)
     add_library(d3d12_xs_device_obj OBJECT src/startup_stubs/d3d12_xs_device.cpp)
     target_include_directories(d3d12_xs_device_obj PRIVATE src)
+    target_sources(d3d12_xs_device_obj PRIVATE "${mesh86_psless_pixel_header}")
+    target_include_directories(d3d12_xs_device_obj PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
     target_compile_features(d3d12_xs_device_obj PRIVATE cxx_std_17)
     target_sources(offscreen_check PRIVATE $<TARGET_OBJECTS:d3d12_xs_device_obj>)
 else()
-    target_sources(offscreen_check PRIVATE src/startup_stubs/d3d12_xs_device.cpp)
+    target_sources(offscreen_check PRIVATE src/startup_stubs/d3d12_xs_device.cpp "${mesh86_psless_pixel_header}")
 endif()
 target_link_libraries(offscreen_check PRIVATE d3d12 dxgi dxguid d3dcompiler user32 gdi32 x2w_build_rev)
 # An incremental debug link of this fixture stops with LNK1104 on its own output file (MSVC 14.44,
@@ -5548,6 +5560,12 @@ if(EXISTS "${INTAKE_PYTHON}")
     add_test(NAME runtime_startup_triage_run_cli_check COMMAND "${INTAKE_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_triage_run_cli_check.py")
     set_tests_properties(runtime_startup_triage_run_cli_check PROPERTIES TIMEOUT 60)
+    if(TARGET startup_indirect_draw_indexed)
+        add_test(NAME startup_draw_path_report_warp COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_draw_path_report_check.py"
+            "$<TARGET_FILE:startup_indirect_draw_indexed>" warp)
+        set_tests_properties(startup_draw_path_report_warp PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
+    endif()
     # Sanitized decoder of the MSVC C++ exception record (0xE06D7363) from synthetic memory (#1758).
     add_test(NAME startup_msvc_throw_info COMMAND "${INTAKE_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/startup_msvc_throw_info_check.py")
@@ -9802,7 +9820,8 @@ if(EXISTS "${INTAKE_PYTHON}")
     if(TARGET d3d12_xs_device_obj)
         target_sources(cpu_placed_dxr_provider PRIVATE $<TARGET_OBJECTS:d3d12_xs_device_obj>)
     else()
-        target_sources(cpu_placed_dxr_provider PRIVATE src/startup_stubs/d3d12_xs_device.cpp)
+        target_sources(cpu_placed_dxr_provider PRIVATE src/startup_stubs/d3d12_xs_device.cpp
+            "${mesh86_psless_pixel_header}")
     endif()
     target_include_directories(cpu_placed_dxr_provider PRIVATE tests src "${CMAKE_CURRENT_BINARY_DIR}")
     target_link_libraries(cpu_placed_dxr_provider PRIVATE d3d12 dxgi dxguid d3dcompiler user32 gdi32 x2w_build_rev)

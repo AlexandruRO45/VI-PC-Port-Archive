@@ -97,11 +97,13 @@ constexpr auto cache_fields(T &value) {
     using Type = std::remove_cv_t<T>;
     if constexpr (std::is_same_v<Type, NativeComputeShader>) {
         auto &[pixel_heap_spans, mesh_heap_reads, mesh_texture_heap_slot_map, mesh_texture_heap_d16, pixel_texture_heap_slot_map,
-               pixel_quad_coverage_branch, pixel_descriptor_word_tables, pixel_descriptor_records, mesh_heap_tokens,
+               pixel_quad_coverage_branch, pixel_descriptor_word_tables, pixel_descriptor_records,
+               mesh_descriptor_word_table, mesh_heap_tokens,
                inputs, outputs, constants, stride_sources, image_fields, heap_token_word_count, hlsl, dxil_ir, bindings,
                samplers, sampler_heap, instruction_count, group, vertex_fetch, pixel_writes] = value;
         return std::tie(pixel_heap_spans, mesh_heap_reads, mesh_texture_heap_slot_map, mesh_texture_heap_d16, pixel_texture_heap_slot_map,
-                        pixel_quad_coverage_branch, pixel_descriptor_word_tables, pixel_descriptor_records, mesh_heap_tokens,
+                        pixel_quad_coverage_branch, pixel_descriptor_word_tables, pixel_descriptor_records,
+                        mesh_descriptor_word_table, mesh_heap_tokens,
                         inputs, outputs, constants, stride_sources, image_fields, heap_token_word_count, hlsl, dxil_ir,
                         bindings, samplers, sampler_heap, instruction_count, group, vertex_fetch, pixel_writes);
     } else if constexpr (std::is_same_v<Type, ComputeViewBinding>) {
@@ -132,7 +134,7 @@ constexpr auto cache_fields(T &value) {
         return std::tie(value.first, value.second);
     }
 }
-static_assert(std::tuple_size_v<decltype(cache_fields(std::declval<NativeComputeShader &>()))> == 24,
+static_assert(std::tuple_size_v<decltype(cache_fields(std::declval<NativeComputeShader &>()))> == 25,
               "Update the frontend cache visitor, round-trip fixture, and revision for new shader fields");
 
 struct ShaderWriter {

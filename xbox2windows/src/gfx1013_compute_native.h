@@ -185,6 +185,9 @@ struct NativeComputeShader {
     std::vector<unsigned> pixel_descriptor_word_tables;
     // Pair of guest root parameter and byte offset of a numerically read image descriptor.
     std::vector<std::pair<unsigned, unsigned>> pixel_descriptor_records;
+    // A mesh stage reads guest V# words numerically. The runtime binds a 1024-entry table of eight-dword
+    // descriptors as a root SRV at this guest root parameter's register number in space 2.
+    unsigned mesh_descriptor_word_table = ~0u;
     std::optional<MeshHeapTokens> mesh_heap_tokens;
     std::vector<GraphicsLinkage> inputs, outputs;
     std::vector<ComputeConstants> constants;

@@ -15,6 +15,7 @@ TOOL = ROOT / "tools" / "startup" / "refusal_census.py"
 COMPUTE = "00000000000000c1"
 GRAPHICS = "00000000000000a1"
 GRAPHICS_SAME_CLASS = "00000000000000a2"
+PIXEL = "00000000000000b1"
 TRANSLATED = "00000000000000d1"
 UNUSED = "00000000000000e1"
 
@@ -37,11 +38,18 @@ def write_cache(cache: Path) -> None:
         f"{GRAPHICS}.fail": "lane walk of v12 through s[4:5] at 0x30\n",
         f"req_{GRAPHICS_SAME_CLASS}.a": "", f"req_{GRAPHICS_SAME_CLASS}.b": "",
         f"{GRAPHICS_SAME_CLASS}.fail": "lane walk of v3 through s[8:9] at 0x1c\n",
+        f"req_{PIXEL}.ps86": "", f"{PIXEL}.fail": "unsupported opcode\n",
         f"req_{TRANSLATED}.c67": "",
+        f"{TRANSLATED}.cso": "DXBC",
         f"req_{UNUSED}.c67": "", f"{UNUSED}.fail": "native compute +0x8: unsupported opcode 77\n",
     }
     for name, text in files.items():
         (cache / name).write_text(text)
+
+
+def write_mesh86_pair(cache: Path, key: str) -> None:
+    for suffix in ("m86", "ps86", "root", "stream86"):
+        (cache / f"req_{key}.{suffix}").write_bytes(b"source")
 
 
 class RefusalCensusCli(unittest.TestCase):
@@ -74,6 +82,7 @@ class RefusalCensusCli(unittest.TestCase):
             [COMPUTE, "compute", "ds_* instruction", "7"],
             [GRAPHICS, "graphics", "lane walk of R through R at H", "2"],
             [GRAPHICS_SAME_CLASS, "graphics", "lane walk of R through R at H", "0"],
+            [PIXEL, "mesh86-pixel", "unsupported opcode", "0"],
             [UNUSED, "compute", "unsupported opcode", "0"],
         ])
 
@@ -89,6 +98,107 @@ class RefusalCensusCli(unittest.TestCase):
         report, rows = self.run_tool("--shareable")
         self.assertNotIn("lane walk", report)
         self.assertEqual(rows[2][2], "other (text omitted)")
+
+    def test_stage_summary_keeps_pixel_and_unweighted_keys_visible(self):
+        report, _ = self.run_tool()
+        self.assertIn("| mesh86-pixel | 1 | 0 | 0 | 1 | 0 |", report)
+        self.assertIn("| graphics | 2 | 1 | 2 | 2 | 0 | 0 |", report)
+
+    def test_paired_comparison_reports_distinct_first_refusal_outcomes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            before = root / "before"
+            after = root / "after"
+            before.mkdir()
+            after.mkdir()
+            write_cache(before)
+            write_cache(after)
+            (after / f"{COMPUTE}.fail").unlink()
+            (after / f"{COMPUTE}.cso").write_text("DXBC")
+            (after / f"{PIXEL}.fail").unlink()
+            (after / f"req_{UNUSED}.c67").unlink()
+            (after / f"{UNUSED}.fail").unlink()
+            log = root / "stderr.txt"
+            log.write_text("")
+            result = subprocess.run([sys.executable, "-I", str(TOOL), "--cache", str(after),
+                                     "--compare-cache", str(before), "--log", str(log),
+                                     "--shareable"], capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("## Paired census comparison", result.stdout)
+        self.assertIn("| 1 | 0 | 5 |", result.stdout)
+        self.assertIn("| compute | 2 | 1 | 0 | 1 |", result.stdout)
+        self.assertIn("| mesh86-pixel | 1 | 1 | 0 | 0 |", result.stdout)
+        self.assertIn("| compute | ds_* instruction | (translated) | 1 |", result.stdout)
+        self.assertIn("| mesh86-pixel | other (text omitted) | (unknown / no result evidence) | 1 |", result.stdout)
+
+    def test_request_only_cache_is_not_reported_as_translated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            before = root / "before"
+            after = root / "after"
+            before.mkdir()
+            after.mkdir()
+            key = "00000000000000f1"
+            (before / f"req_{key}.m86").write_bytes(b"")
+            (after / f"req_{key}.m86").write_bytes(b"")
+            (before / f"{key}.fail").write_text("mesh request refused\n")
+            log = root / "stderr.txt"
+            log.write_text("")
+            result = subprocess.run([sys.executable, "-I", str(TOOL), "--cache", str(after),
+                                     "--compare-cache", str(before), "--log", str(log),
+                                     "--shareable"], capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("| mesh86 | other (text omitted) | (unknown / no result evidence) | 1 |", result.stdout)
+        self.assertNotIn("| mesh86 | other (text omitted) | (translated) | 1 |", result.stdout)
+
+    def test_partial_mesh86_pair_is_not_reported_as_translated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            before = root / "before"
+            after = root / "after"
+            before.mkdir()
+            after.mkdir()
+            key = "1000000000000001"
+            write_mesh86_pair(before, key)
+            write_mesh86_pair(after, key)
+            (before / f"{key}.fail").write_text("mesh request refused\n")
+            (after / f"{key}.ms.cso").write_bytes(b"mesh")
+            sys.path.insert(0, str(ROOT / "tools" / "startup"))
+            import mesh86_translate
+            self.assertIn(int(key, 16), mesh86_translate.pending_keys(after))
+            log = root / "stderr.txt"
+            log.write_text("")
+            result = subprocess.run([sys.executable, "-I", str(TOOL), "--cache", str(after),
+                                     "--compare-cache", str(before), "--log", str(log),
+                                     "--shareable"], capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("| mesh86 | other (text omitted) | (unknown / no result evidence) | 1 |", result.stdout)
+        self.assertNotIn("| mesh86 | other (text omitted) | (translated) | 1 |", result.stdout)
+
+    def test_complete_mesh86_pair_is_reported_as_translated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            before = root / "before"
+            after = root / "after"
+            before.mkdir()
+            after.mkdir()
+            key = "1000000000000002"
+            write_mesh86_pair(before, key)
+            write_mesh86_pair(after, key)
+            (before / f"{key}.fail").write_text("mesh request refused\n")
+            (after / f"{key}.mesh86.txt").write_text("profile\n")
+            (after / f"{key}.ms.cso").write_bytes(b"mesh")
+            (after / f"{key}.ps.cso").write_bytes(b"pixel")
+            sys.path.insert(0, str(ROOT / "tools" / "startup"))
+            import mesh86_translate
+            self.assertNotIn(int(key, 16), mesh86_translate.pending_keys(after))
+            log = root / "stderr.txt"
+            log.write_text("")
+            result = subprocess.run([sys.executable, "-I", str(TOOL), "--cache", str(after),
+                                     "--compare-cache", str(before), "--log", str(log),
+                                     "--shareable"], capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("| mesh86 | other (text omitted) | (translated) | 1 |", result.stdout)
 
     def test_missing_log_is_a_usage_error(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -109,7 +219,7 @@ class RefusalCensusCli(unittest.TestCase):
                               for key in (COMPUTE, TRANSLATED, UNUSED))
         _, rows = self.run_tool(logs=(estimates, log), cached_failures=(TRANSLATED,))
         self.assertEqual({row[0]: int(row[3]) for row in rows[1:]}, {
-            COMPUTE: 2, TRANSLATED: 0, UNUSED: 8, GRAPHICS: 6, GRAPHICS_SAME_CLASS: 0,
+            COMPUTE: 2, TRANSLATED: 0, UNUSED: 8, GRAPHICS: 6, GRAPHICS_SAME_CLASS: 0, PIXEL: 0,
         })
 
     def test_runtime_refusals_are_cumulative_and_separate(self):

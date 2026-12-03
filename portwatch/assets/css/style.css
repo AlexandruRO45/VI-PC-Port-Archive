@@ -702,6 +702,8 @@ html:not([lang="en"]) .nav-links a { padding-inline: 9px; }
 
 /* ---------- Effort cards ---------- */
 .race { list-style: none; margin: 0; padding: 0; display: grid; gap: 16px; counter-reset: rank; }
+/* Under the top 10: a link to every ranked build on the Lab page. */
+.race-more { display: flex; justify-content: center; margin: -4px 0 4px; }
 .effort {
   display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 4px 18px;
   padding: 24px 26px 18px 18px;

@@ -76,6 +76,16 @@ MESH_TWO_BUFFERS = (
 # mesh_skeleton still accepts the shape. This is the fallback case the runtime must handle.
 MESH_R1 = MESH[:1] + ['befe04c1', '7e0a0280'] + MESH[1:]
 MESH_TWO_BUFFERS_R1 = MESH_TWO_BUFFERS[:1] + ['befe04c1', '7e0a0280'] + MESH_TWO_BUFFERS[1:]
+# Source-built mesh for the runtime descriptor-word table. It keeps one table-buffer read (root 1)
+# so the buffers profile has a manifest, then reads heap slot 1's V# words 1 and 5. Red is the
+# projected width low bits; green is 64 when word 5 is nonzero, which proves the table kept the
+# guest address word instead of zeroing it.
+MESH_DESCRIPTOR = (
+    'befc03ff 1003 bf900009 d7650000 100c1 36020081 2c040081 7e020d01 7e040d02 7e0602f0 7e0802f2'
+    ' be9e0317 be9f0380 be950381 8f158515 f40c080f 2a000000 9394ff21 2001e 8f148614'
+    ' bf078025 851580c0 7e0a0c14 100a0aff 3b800000 7e0c0c15 100c0cff 3b800000'
+    ' 7e0e0280 7e1002f2 f800020f 08070605'
+    ' f80008cf 04030201 7e0a02ff 200400 f8000941 80808005 bf810000').split()
 # A depth-only pixel stage: no colour output, only the null-target export (done, vm, no channel). Lanes whose flat
 # attribute 0 red is not above 0.5 leave EXEC, so the vm export kills them and they write no depth.
 DEPTH_PIXEL_ASM = ('v_interp_mov_f32 v0, p0, attr0.x\nv_cmpx_lt_f32_e32 0.5, v0\n'

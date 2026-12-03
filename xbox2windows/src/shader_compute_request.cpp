@@ -200,7 +200,7 @@ uint64_t x2w::compute_request_key(std::string_view code, std::string_view data, 
 }
 
 uint64_t x2w::mesh57_request_key(std::string_view code, std::string_view ps57, std::string_view root) {
-    constexpr char revision[] = "x2w-startup-mesh-57-4";
+    constexpr char revision[] = "x2w-startup-mesh-57-5";
     uint64_t key = fnv1a_64(std::string_view(revision, sizeof(revision) - 1));
     for (const auto part_view : {code, ps57, root}) {
         const uint64_t size = part_view.size();

@@ -201,6 +201,9 @@ struct IndirectGraphicsPipeline {
     const std::vector<RootParameter>* guest_root_params{};
     UINT cached_srv_root = UINT_MAX;
     UINT constant_guest = UINT_MAX; // Single MS b0 mapped from this guest root under a deferred signature.
+    // Slot 57 descriptor-word table: host root parameter and guest root parameter (its shader register in space 2).
+    UINT mesh57_descriptor_word_parameter = UINT_MAX;
+    UINT mesh57_descriptor_word_guest = UINT_MAX;
     // Opt-in derived mesh: constant_guest names one guest constant block, and the guest root is not heap indexed.
     bool plain_constants = false;
     // Slot 86 heap-buffer profile: the resource-heap slots [first, first + count) the desktop stages may index
@@ -211,6 +214,7 @@ struct IndirectGraphicsPipeline {
     x2w_startup::ComPtr<ID3D12RootSignature> texture_map_root;
     ID3D12RootSignature* texture_map_guest_root = nullptr;
     UINT texture_map_parameter = UINT_MAX;
+    bool synthetic_root = false;
     std::shared_ptr<const NativeMesh86Bindings> native_mesh86;
 };
 // One slot of a slot 86 heap-buffer window as written to its private heap: a null resource is a typed null view.
@@ -2033,6 +2037,7 @@ struct DesktopAllocator {
     x2w_startup::UniqueRecordingHolds<ID3D12Resource, Microsoft::WRL::ComPtr<ID3D12Resource>> retained_resources;
     // Immutable raw SRV table slices live until the allocator's last queue fence retires.
     std::vector<x2w_startup::ComPtr<ID3D12DescriptorHeap>> mesh_view_pages;
+    // Slot 57 descriptor-word SRV pages; one R32_UINT SRV at index 0 per page.
     std::vector<std::pair<x2w_startup::ComPtr<ID3D12DescriptorHeap>,
                           x2w_startup::ComPtr<ID3D12RootSignature>>> mesh86_texture_pages;
     UINT mesh_view_cursor = 0;
@@ -4404,6 +4409,8 @@ bool cached_mesh_root_matches(const Pass& pass)
     const auto& pso = pass.indirect_graphics;
     if (!pass.root || pass.root != pso.guest_root_params)
         return false;
+    if (pso.synthetic_root)
+        return true;
     const bool expects_heap = pso.constant_guest != UINT_MAX || pso.cached_heap_count != 0 || bool(pso.texture_map_root);
     if ((pass.root_heap_flags != 0) == expects_heap)
         return true;
@@ -4889,10 +4896,13 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
 #endif
         if (type != D3D12_COMMAND_LIST_TYPE_DIRECT || (!translated && (!pass.indirect_graphics.root ||
             (pass.indirect_graphics.constant_guest == UINT_MAX &&
-                (pass.indirect_graphics.texture_map_root ? pass.indirect_graphics.texture_map_guest_root :
-                 pass.indirect_graphics.root) !=
-                (pass.indirect_graphics.cached_heap_count || pass.indirect_graphics.texture_map_root ?
-                 pass.deferred_root : pass.graphics_root)) ||
+                (pass.indirect_graphics.synthetic_root ?
+                     pass.indirect_graphics.texture_map_guest_root != (pass.deferred_root ? pass.deferred_root :
+                                                                       pass.graphics_root) :
+                     (pass.indirect_graphics.texture_map_root ? pass.indirect_graphics.texture_map_guest_root :
+                      pass.indirect_graphics.root) !=
+                     (pass.indirect_graphics.cached_heap_count || pass.indirect_graphics.texture_map_root ?
+                      pass.deferred_root : pass.graphics_root))) ||
             pass.indirect_graphics.mesh != mesh))) {
             // A console pipeline (no desktop pipeline) used only here still gets the request a direct draw writes;
             // nothing is drawn.
@@ -6029,7 +6039,8 @@ void __stdcall list_dispatch_mesh(Wrapper* self, UINT x, UINT y, UINT z)
         return refuse("empty dispatch");
     if (x > 65535 || y > 65535 || z > 65535 || u64{x} * y * z >= (u64{1} << 22))
         return refuse("thread group count exceeds desktop limits");
-    if (!cached_mesh_root_matches(pass) || pso.texture_map_guest_root != pass.deferred_root)
+    if (!cached_mesh_root_matches(pass) ||
+        (!pso.synthetic_root && pso.texture_map_guest_root != pass.deferred_root))
         return refuse("Mesh86 creation root does not match the bound root");
     if (!cached_mesh_attachments_match(pass))
         return refuse("Mesh86 render targets, depth, viewport or scissor do not match");

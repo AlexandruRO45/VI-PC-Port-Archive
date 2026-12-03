@@ -1,3 +1,5 @@
+#include "mesh86_psless_null_pixel.h"
+
 // Include after d3d12_draw.inl to reuse its cache and title-memory helpers.
 namespace {
 // A desktop Shader4ComponentMapping: the always-set bit, nothing above it, and each of the four 3-bit selectors
@@ -96,7 +98,19 @@ struct Mesh86Request {
     std::vector<unsigned char> ms, ps, stream;
 };
 
-// A mesh-only depth fixture removed the device on WARP. Both mesh paths use this guard.
+bool mesh_software_adapter()
+{
+    x2w_startup::ComPtr<IDXGIFactory4> factory;
+    x2w_startup::ComPtr<IDXGIAdapter1> adapter;
+    DXGI_ADAPTER_DESC1 desc{};
+    const auto luid = device_of(the_device)->GetAdapterLuid();
+    return SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf()))) &&
+        SUCCEEDED(factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(adapter.GetAddressOf()))) &&
+        SUCCEEDED(adapter->GetDesc1(&desc)) &&
+        ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) || (desc.VendorId == 0x1414 && desc.DeviceId == 0x008c));
+}
+
+// Both mesh paths refuse a depth-only profile on a software adapter.
 bool mesh_hardware_depth()
 {
     x2w_startup::ComPtr<IDXGIFactory4> factory;
@@ -166,6 +180,7 @@ bool mesh86_request(const D3D12_PIPELINE_STATE_STREAM_DESC& desc, Mesh86Request&
             std::memcpy(&source, payload, sizeof(source));
             if (!source.BytecodeLength) {
                 if (mesh || source.pShaderBytecode) return false;
+                result.ps_offset = offset;
             } else {
                 if (!readable_shader_container(source)) return false;
                 auto& stage = mesh ? result.ms : result.ps;
@@ -239,6 +254,94 @@ x2w_startup::ComPtr<ID3D12RootSignature> mesh86_texture_root(
 
 #ifdef X2W_NATIVE_SHADERS
 #include "startup_stubs/native_mesh86.inl"
+
+namespace {
+// Profile 6 stores the translator's binding plan below its marker.  The plan
+// names only root parameters the guest signature already declares; the root
+// and every SRV are rebuilt at draw time by bind_native_mesh86, which resolves
+// each record and refuses an unusable view instead of binding garbage.
+bool parse_published_mesh86_plan(const std::string& text, std::size_t at,
+    const std::vector<RootParameter>& guest, std::shared_ptr<NativeMesh86Bindings>& plan_out,
+    x2w_startup::ComPtr<ID3D12RootSignature>& root_out, char* why, std::size_t why_size)
+{
+    std::vector<x2w::ComputeConstants> constants;
+    std::vector<x2w::ComputeViewBinding> views;
+    while (at < text.size()) {
+        const auto end = text.find('\n', at);
+        if (end == std::string::npos) {
+            std::snprintf(why, why_size, "profile-6 plan has no final newline");
+            return false;
+        }
+        const std::string line = text.substr(at, end - at);
+        at = end + 1;
+        unsigned root = 0, count = 0, reg = 0, param = 0, offset = 0, bytes = 0, kind = 0, dim = 0;
+        if (std::sscanf(line.c_str(), "constant %u %u", &root, &count) == 2) {
+            if (root >= guest.size() || guest[root].type != D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS ||
+                !count || count > 8 || guest[root].constants_count != count) {
+                std::snprintf(why, why_size, "profile-6 constant block disagrees with the guest root");
+                return false;
+            }
+            for (const auto& block : constants)
+                if (block.root_parameter == root) {
+                    std::snprintf(why, why_size, "profile-6 duplicates a constant block");
+                    return false;
+                }
+            constants.push_back({root, 0, count});
+        } else if (std::sscanf(line.c_str(), "srv %u %u %u %u %u %u", &reg, &param, &offset, &bytes, &kind, &dim) == 6) {
+            if (reg != views.size() || views.size() >= 64 || param >= guest.size()) {
+                std::snprintf(why, why_size, "profile-6 SRV plan is not a contiguous t0..tN-1 list");
+                return false;
+            }
+            const auto& parameter = guest[param];
+            if (parameter.type == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE) {
+                if (offset % 32 || offset / 32 >= 1u << 20) {
+                    std::snprintf(why, why_size, "profile-6 table record is outside the runtime bound");
+                    return false;
+                }
+            } else if (parameter.type != D3D12_ROOT_PARAMETER_TYPE_SRV || offset) {
+                std::snprintf(why, why_size, "profile-6 SRV names a non-SRV root parameter");
+                return false;
+            }
+            if (!bytes || bytes > 1u << 20 || dim > 8 ||
+                (kind != 0 && kind != 4 && kind != 10 && kind != 18 && kind != 26)) {
+                std::snprintf(why, why_size, "profile-6 SRV has an unsupported extent, kind or dimension");
+                return false;
+            }
+            x2w::ComputeViewBinding view{};
+            view.kind = static_cast<x2w::ComputeViewKind>(kind);
+            view.root_parameter = param;
+            view.byte_offset = offset;
+            view.shader_register = reg;
+            view.required_bytes = bytes;
+            view.array_count = 1;
+            view.image_dimension = dim;
+            views.push_back(view);
+        } else {
+            std::snprintf(why, why_size, "profile-6 marker has an unsupported plan line");
+            return false;
+        }
+    }
+    if (views.empty()) {
+        std::snprintf(why, why_size, "profile-6 marker has no SRV binding");
+        return false;
+    }
+    try {
+        auto plan = std::make_shared<NativeMesh86Bindings>();
+        plan->mesh.constants = constants;
+        plan->mesh.views = views;
+        x2w::NativeComputeShader mesh;
+        mesh.constants = constants;
+        mesh.bindings = views;
+        x2w::NativeComputeShader pixel;
+        root_out = make_native_mesh86_root(device_of(the_device), guest, mesh, pixel, *plan);
+        plan_out = std::move(plan);
+    } catch (const std::exception& error) {
+        std::snprintf(why, why_size, "profile-6 root creation failed: %s", error.what());
+        return false;
+    }
+    return true;
+}
+}  // namespace
 #endif
 
 namespace {
@@ -303,23 +406,93 @@ ID3D12PipelineState* try_cached_mesh86(const D3D12_PIPELINE_STATE_STREAM_DESC& d
         return nullptr;
     }
 #ifdef X2W_NATIVE_SHADERS
-    if (heap_flags && x2w_local::env_on("X2W_NATIVE_MESH86")) {
+    if (heap_flags && !request.ps.empty() && x2w_local::env_on("X2W_NATIVE_MESH86")) {
         if (auto* native = create_native_mesh86(request, root_blob, *params, path, key, why, why_size, graphics))
             return native;
         if (*why) return nullptr;
     }
 #endif
-    std::string ready;
     WIN32_FILE_ATTRIBUTE_DATA marker{};
-    if (!cache_path(path, L"", key, L".mesh86.txt") || !GetFileAttributesExW(path, GetFileExInfoStandard, &marker) ||
-        marker.nFileSizeHigh || marker.nFileSizeLow > 128 || !read_text(path, ready)) {
+    if (!cache_path(path, L"", key, L".mesh86.txt") || !GetFileAttributesExW(path, GetFileExInfoStandard, &marker)) {
         std::snprintf(why, why_size, "slot86 mesh request %016llx pending", key);
         return nullptr;
     }
+    x2w_startup::ComPtr<ID3DBlob> ms, ps;
+    const auto load_stage = [&](const wchar_t* ext, x2w_startup::ComPtr<ID3DBlob>& stage) {
+        WIN32_FILE_ATTRIBUTE_DATA info{};
+        return cache_path(path, L"", key, ext) && GetFileAttributesExW(path, GetFileExInfoStandard, &info) &&
+            !info.nFileSizeHigh && info.nFileSizeLow <= 1u << 20 &&
+            SUCCEEDED(D3DReadFileToBlob(path, stage.GetAddressOf()));
+    };
+    if (!load_stage(L".ms.cso", ms) || (!request.ps.empty() && !load_stage(L".ps.cso", ps))) {
+        std::snprintf(why, why_size, "slot86 mesh request %016llx: incomplete bytecode", key);
+        return nullptr;
+    }
+    const D3D12_SHADER_BYTECODE mesh{ms->GetBufferPointer(), ms->GetBufferSize()};
+    D3D12_SHADER_BYTECODE pixel = ps ? D3D12_SHADER_BYTECODE{ps->GetBufferPointer(), ps->GetBufferSize()} :
+        D3D12_SHADER_BYTECODE{};
+    if (desktop_dxil_mesh_stage(mesh) != DxilMeshStage::mesh ||
+        (ps && desktop_dxil_mesh_stage(pixel) != DxilMeshStage::pixel)) {
+        std::snprintf(why, why_size, "slot86 mesh request %016llx: cache key, stage or bytecode mismatch", key);
+        return nullptr;
+    }
+    std::string ready;
+    if (!cache_path(path, L"", key, L".mesh86.txt") || marker.nFileSizeHigh || marker.nFileSizeLow > 64u << 10 ||
+        !read_text(path, ready)) {
+        std::snprintf(why, why_size, "slot86 mesh request %016llx pending", key);
+        return nullptr;
+    }
+    const bool psless_srv = ready.rfind("x2w-mesh86 6 ", 0) == 0;
+    // In-box WARP removes the device when a mesh pipeline with no pixel stage dispatches into
+    // depth. An empty pixel stage preserves the absence of color writes and completes depth.
+    if (psless_srv && mesh_software_adapter()) {
+        pixel = {mesh86_psless_null_pixel, sizeof(mesh86_psless_null_pixel)};
+        static LONG fallback_logged;
+        if (first_calls(fallback_logged, 1))
+            log("x2w-render slot86 mesh: WARP depth-only profile uses the empty pixel-stage fallback");
+    }
+    if (pixel.pShaderBytecode && desktop_dxil_mesh_stage(pixel) != DxilMeshStage::pixel) {
+        std::snprintf(why, why_size, "slot86 mesh request %016llx: invalid pixel-stage fallback", key);
+        return nullptr;
+    }
     constexpr std::string_view constants_marker = "x2w-mesh86 4 ";
-    const bool constants_only = !heap_flags && ready.compare(0, constants_marker.size(), constants_marker) == 0;
-    const bool texture_map = heap_flags && ready.rfind("x2w-mesh86 5 ", 0) == 0;
+    bool constants_only = false;
+    bool texture_map = false;
     UINT srv_root = UINT_MAX;
+    UINT heap_first = 0, heap_count = 0;
+    char heap_type[4] = "";
+    UINT map_parameter = UINT_MAX;
+    x2w_startup::ComPtr<ID3D12RootSignature> mapped_root;
+    x2w_startup::ComPtr<ID3D12RootSignature> published_root;
+#ifdef X2W_NATIVE_SHADERS
+    std::shared_ptr<NativeMesh86Bindings> published_plan;
+#endif
+    if (psless_srv) {
+        if (!request.ps.empty()) {
+            std::snprintf(why, why_size, "slot86 mesh request %016llx: PS-less profile has a pixel stage", key);
+            return nullptr;
+        }
+        unsigned version = 0;
+        unsigned long long marker_key = 0, marker_mesh = 0, marker_pixel = 0;
+        int consumed = 0;
+        if (std::sscanf(ready.c_str(), "x2w-mesh86 %u %llx %llx %llx%n", &version, &marker_key, &marker_mesh,
+                        &marker_pixel, &consumed) != 4 || version != 6 || marker_key != key ||
+            marker_mesh != fnv_bytes(mesh.pShaderBytecode, mesh.BytecodeLength) || marker_pixel ||
+            consumed <= 0 || static_cast<std::size_t>(consumed) >= ready.size() || ready[consumed] != '\n') {
+            std::snprintf(why, why_size, "slot86 mesh request %016llx: cache key, stage or bytecode mismatch", key);
+            return nullptr;
+        }
+#ifdef X2W_NATIVE_SHADERS
+        if (!parse_published_mesh86_plan(ready, static_cast<std::size_t>(consumed) + 1, *params, published_plan,
+                                         published_root, why, why_size))
+            return nullptr;
+#else
+        std::snprintf(why, why_size, "slot86 mesh request %016llx: profile 6 needs the native shader compiler", key);
+        return nullptr;
+#endif
+    } else {
+    constants_only = !heap_flags && ready.compare(0, constants_marker.size(), constants_marker) == 0;
+    texture_map = heap_flags && ready.rfind("x2w-mesh86 5 ", 0) == 0;
     // A wide heap root has sampler indexing or parameters other than constants; it needs a constants-only marker.
     bool wide_heap_root = (heap_flags & D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED) != 0;
     for (UINT i = 0; i < params->size(); ++i) {
@@ -340,24 +513,8 @@ ID3D12PipelineState* try_cached_mesh86(const D3D12_PIPELINE_STATE_STREAM_DESC& d
         std::snprintf(why, why_size, "slot86 mesh request %016llx: root bindings outside supported profile", key);
         return nullptr;
     }
-    x2w_startup::ComPtr<ID3DBlob> ms, ps;
-    const auto load_stage = [&](const wchar_t* ext, x2w_startup::ComPtr<ID3DBlob>& stage) {
-        WIN32_FILE_ATTRIBUTE_DATA info{};
-        return cache_path(path, L"", key, ext) && GetFileAttributesExW(path, GetFileExInfoStandard, &info) &&
-            !info.nFileSizeHigh && info.nFileSizeLow <= 1u << 20 &&
-            SUCCEEDED(D3DReadFileToBlob(path, stage.GetAddressOf()));
-    };
-    if (!load_stage(L".ms.cso", ms) || (!request.ps.empty() && !load_stage(L".ps.cso", ps))) {
-        std::snprintf(why, why_size, "slot86 mesh request %016llx: incomplete bytecode", key);
-        return nullptr;
-    }
-    const D3D12_SHADER_BYTECODE mesh{ms->GetBufferPointer(), ms->GetBufferSize()};
-    const D3D12_SHADER_BYTECODE pixel = ps ? D3D12_SHADER_BYTECODE{ps->GetBufferPointer(), ps->GetBufferSize()} :
-        D3D12_SHADER_BYTECODE{};
     // Profile 3 names the resource-heap slots [first, first + count) the desktop stages may index and the one type
     // (f32, u32 or i32) they read every slot as. A wide root needs a completed binding proof.
-    UINT heap_first = 0, heap_count = 0;
-    char heap_type[4] = "";
     constexpr std::string_view proof_suffix = " constants-only\n";
     const bool proven = ready.size() >= proof_suffix.size() &&
         ready.compare(ready.size() - proof_suffix.size(), proof_suffix.size(), proof_suffix) == 0;
@@ -385,26 +542,29 @@ ID3D12PipelineState* try_cached_mesh86(const D3D12_PIPELINE_STATE_STREAM_DESC& d
         texture_map ? 5u : heap_flags ? 3u : constants_only ? 4u : srv_root == UINT_MAX ? 1u : 2u, key,
         fnv_bytes(mesh.pShaderBytecode, mesh.BytecodeLength),
         ps ? fnv_bytes(pixel.pShaderBytecode, pixel.BytecodeLength) : 0, suffix);
-    if (ready != expected || desktop_dxil_mesh_stage(mesh) != DxilMeshStage::mesh ||
-        (ps && desktop_dxil_mesh_stage(pixel) != DxilMeshStage::pixel)) {
+    if (ready != expected) {
         std::snprintf(why, why_size, "slot86 mesh request %016llx: cache key, stage or bytecode mismatch", key);
         return nullptr;
     }
-    if (!ps && !mesh_hardware_depth()) {
+    }
+    if (!ps && !psless_srv && !mesh_hardware_depth()) {
         std::snprintf(why, why_size, "slot86 mesh request %016llx: depth-only requires a physical adapter", key);
         return nullptr;
     }
     const UINT tag = D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS;
     std::memcpy(request.stream.data() + request.ms_offset, &tag, sizeof(tag));
     std::memcpy(request.stream.data() + request.ms_offset + 8, &mesh, sizeof(mesh));
-    if (ps) std::memcpy(request.stream.data() + request.ps_offset + 8, &pixel, sizeof(pixel));
+    if (pixel.pShaderBytecode && !request.ps_offset) {
+        std::snprintf(why, why_size, "slot86 mesh request %016llx: pixel-stage fallback has no stream slot", key);
+        return nullptr;
+    }
+    if (pixel.pShaderBytecode)
+        std::memcpy(request.stream.data() + request.ps_offset + 8, &pixel, sizeof(pixel));
     std::memcpy(request.stream.data() + request.root_offset + 8, &request.root, sizeof(request.root));
     const D3D12_PIPELINE_STATE_STREAM_DESC desktop{request.stream.size(), request.stream.data()};
     bool compute = false;
     ID3D12RootSignature* pipeline_root = nullptr;
     auto* original_root = static_cast<ID3D12RootSignature*>(request.root->own().real);
-    x2w_startup::ComPtr<ID3D12RootSignature> mapped_root;
-    UINT map_parameter = UINT_MAX;
     if (texture_map) {
         x2w_startup::ComPtr<ID3D12Device> device;
         if (FAILED(original_root->GetDevice(IID_PPV_ARGS(&device))) ||
@@ -413,16 +573,25 @@ ID3D12PipelineState* try_cached_mesh86(const D3D12_PIPELINE_STATE_STREAM_DESC& d
             return nullptr;
         }
     }
+    ID3D12RootSignature* desktop_root = original_root;
+    if (texture_map) desktop_root = mapped_root.Get();
+#ifdef X2W_NATIVE_SHADERS
+    if (psless_srv) desktop_root = published_root.Get();
+#endif
     auto* result = build_stream_pipeline(&desktop, why, why_size, compute, graphics, pipeline_root,
-        texture_map ? mapped_root.Get() : original_root);
+        desktop_root);
     if (result) {
         graphics.cached_srv_root = srv_root;
         graphics.cached_heap_first = heap_first;
         graphics.cached_heap_count = heap_count;
         graphics.cached_heap_class = heap_type[0];
-        graphics.texture_map_root = std::move(mapped_root);
-        graphics.texture_map_guest_root = texture_map ? original_root : nullptr;
-        graphics.texture_map_parameter = map_parameter;
+        graphics.texture_map_root = psless_srv ? std::move(published_root) : std::move(mapped_root);
+        graphics.texture_map_guest_root = (texture_map || psless_srv) ? original_root : nullptr;
+        graphics.texture_map_parameter = psless_srv ? UINT_MAX : map_parameter;
+        graphics.synthetic_root = psless_srv;
+#ifdef X2W_NATIVE_SHADERS
+        graphics.native_mesh86 = published_plan;
+#endif
     }
     static LONG loaded;
     if (result && first_calls(loaded, 24))

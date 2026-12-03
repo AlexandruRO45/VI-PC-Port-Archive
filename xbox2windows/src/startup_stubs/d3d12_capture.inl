@@ -48,6 +48,7 @@ struct PipelineInfo {
     mutable std::vector<x2w::PixelHeapSpan> mesh57_pixel_spans;
     mutable UINT mesh57_heap_word = UINT_MAX; // R32_UINT at guest root constant[heap_word] & 1023.
     mutable std::vector<x2w_startup::Mesh57BufferRead> mesh57_reads; // Host SRV register order.
+    mutable UINT mesh57_descriptor_word_table = UINT_MAX; // Guest root parameter, bound as t<param>,space2.
     mutable bool mesh57_reviewed_present = false; // A .mesh57-state file was opened for this pipeline.
     mutable const char* mesh57_derive_reason = nullptr; // Opt-in derivation refused this pipeline for good.
     u64 guest_stream_key = 0;       // content hash of the copied descriptor, recorded at creation

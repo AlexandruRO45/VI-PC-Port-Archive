@@ -188,6 +188,7 @@
   "race.runsOnWindowsTip": "Todas las versiones cuentan como versiones para {v}, salvo las que son solo para Linux y las que, según los informes, funcionan mal en {v}. Pulsa otra vez para verlas todas.",
   "race.emptyRunsOn": "Ninguna versión de aquí tiene todavía {n} informes que muestren que funciona bien en {what}.",
   "race.showAll": "Ver todas las versiones",
+  "race.more": "Ver las {n} versiones clasificadas en el Lab",
 
   "ms.groundwork.label": "Preparación",
   "ms.groundwork.desc": "Loader, bibliotecas del sistema, traducción de shaders y capa gráfica, construidos antes de que exista el ejecutable.",

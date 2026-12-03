@@ -88,7 +88,7 @@ def check_revision_strings():
     cpp_req = (ROOT / 'src' / 'shader_compute_request.cpp').read_text(encoding='utf-8')
     draw_inl = (ROOT / 'src' / 'startup_stubs' / 'd3d12_draw.inl').read_text(encoding='utf-8')
     py_text = (STARTUP / 'gfx2hlsl.py').read_text(encoding='utf-8')
-    for token in ('x2w-startup-shader-29', 'x2w-startup-shader-29cs', 'x2w-startup-mesh-57-4'):
+    for token in ('x2w-startup-shader-29', 'x2w-startup-shader-29cs', 'x2w-startup-mesh-57-5'):
         ok = (token in cpp_req) and (token in draw_inl) and (token in py_text)
         check('revision string %s matches across C++ and Python' % token, ok)
 

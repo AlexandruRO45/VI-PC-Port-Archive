@@ -2037,9 +2037,11 @@ struct DirectCompute {
                     }
                     if (op.read_d16) {
                         const auto bit = op.read_destination_shift;
+                        if (op.read_signed)
+                            value = ir.binary("and", value, "65535");
                         if (bit)
                             value = ir.binary("shl", value, to_string(bit));
-                        const auto preserved = ir.binary("and", read(dst), to_string(~(mask << bit)));
+                        const auto preserved = ir.binary("and", read(dst), to_string(~(0xffffu << bit)));
                         value = ir.binary("or", preserved, value);
                     }
                 }
@@ -2054,6 +2056,8 @@ struct DirectCompute {
                     const auto mask = to_string((1u << op.store_bits) - 1);
                     const auto shift = ir.binary("shl", ir.binary("and", byte_address, "3"), "3");
                     const auto clear = ir.binary("xor", ir.binary("shl", mask, shift), "-1");
+                    if (op.store_d16_hi)
+                        data = ir.binary("lshr", data, "16");
                     const auto insert = ir.binary("shl", ir.binary("and", data, mask), shift);
                     const auto initial = ir.value("load i32, i32 addrspace(3)* " + ptr + ", align 4");
                     const auto from = (op.store_bits == 16 ? "dsAligned" : "ds") + label;

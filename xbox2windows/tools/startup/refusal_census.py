@@ -3,6 +3,7 @@
 
 Usage:
   refusal_census.py --cache <X2W_SHADER_CACHE dir> --log <stand-in stderr> [--log ...]
+                    [--compare-cache <before X2W_SHADER_CACHE dir>]
                     [--out-md FILE] [--out-tsv FILE] [--top N] [--shareable]
 
 The shader cache holds one request set per key (req_<key>.<ext>) and, for every key the translator
@@ -37,8 +38,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from triage_run import OTHER, classify_shader_reason  # noqa: E402
 
-STAGES = (("c67", "compute"), ("m57", "mesh57"), ("m86", "mesh86"), ("a", "graphics"), ("b", "graphics"),
-          ("rtv", "rtv"))
+STAGES = (("c67", "compute"), ("m57", "mesh57"), ("m86", "mesh86"), ("ps86", "mesh86-pixel"),
+          ("a", "graphics"), ("b", "graphics"), ("rtv", "rtv"))
+TRANSLATION_OUTPUTS = ("cso", "cs.cso", "vs.cso", "ps.cso", "ms.cso")
 KEY = r"([0-9a-f]{16})"
 KEY_USE = re.compile(r"key use (?:graphics|compute) " + KEY + r" .* uses (\d+)")
 INDIRECT_DRAW = re.compile(r"x2w-d3d12 indirect-draw refusal \d+: key=" + KEY +
@@ -82,6 +84,32 @@ def refusal_class(line: str, shareable: bool) -> str:
 
 def stage_of(extensions: set[str]) -> str:
     return next((stage for ext, stage in STAGES if ext in extensions), "unknown")
+
+
+def translation_evidence(cache: Path, key: str, extensions: set[str]) -> bool:
+    """An output file is positive evidence that a request passed translation."""
+    if "m86" in extensions and "ps86" in extensions:
+        from mesh86_translate import request_complete  # The paired-cache readiness contract.
+        try:
+            return request_complete(cache, int(key, 16))
+        except ValueError:
+            return False
+    for suffix in TRANSLATION_OUTPUTS:
+        output = cache / f"{key}.{suffix}"
+        try:
+            if output.is_file() and output.stat().st_size:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def outcome(cache: Path, key: str, extensions: set[str], refusals: dict[str, str], shareable: bool) -> str:
+    if key in refusals:
+        return refusal_class(refusals[key], shareable)
+    if translation_evidence(cache, key, extensions):
+        return "(translated)"
+    return "(unknown / no result evidence)"
 
 
 def load_cache(cache: Path) -> tuple[dict[str, set[str]], dict[str, str]]:
@@ -135,9 +163,12 @@ def load_weights(logs: list[Path]) -> tuple[collections.Counter[str], collection
     return weights, indirect_draw
 
 
-def census_rows(cache: Path, weights: collections.Counter[str], shareable: bool) -> list[tuple[str, str, str, int]]:
+def census_rows(cache: Path, weights: collections.Counter[str], shareable: bool,
+                extensions: dict[str, set[str]] | None = None) -> list[tuple[str, str, str, int]]:
     """(key, stage, class, weight) of every refused key, heaviest first."""
-    extensions, refusals = load_cache(cache)
+    loaded_extensions, refusals = load_cache(cache)
+    if extensions is None:
+        extensions = loaded_extensions
     rows = [(key, stage_of(extensions.get(key, set())), refusal_class(line, shareable), weights[key])
             for key, line in refusals.items()]
     return sorted(rows, key=lambda row: (-row[3], row[0]))
@@ -156,17 +187,34 @@ def ranked_classes(rows: list[tuple[str, str, str, int]]) -> list[tuple[str, int
 
 
 def markdown(rows: list[tuple[str, str, str, int]], top: int,
-             runtime_rows: list[tuple[str, str, int]]) -> str:
+             runtime_rows: list[tuple[str, str, int]], extensions: dict[str, set[str]], cache: Path) -> str:
     out = ["# Shader refusal census", "",
            "Weight uses logged failure counts where available, with total-use estimates as a fallback.",
            MISSING_EVIDENCE, "",
-           "| stage | refused keys | keys with positive weight | blocked weight |", "|---|---|---|---|"]
+           "| stage | refused keys | keys with positive weight | blocked weight | request keys | translated (output proof) | unknown / no result evidence |",
+           "|---|---|---|---|---|---|---|"]
     by_stage: dict[str, list[int]] = collections.defaultdict(lambda: [0, 0, 0])
     for _, stage, _, weight in rows:
         by_stage[stage][0] += 1
         by_stage[stage][1] += weight > 0
         by_stage[stage][2] += weight
-    out += ["| %s | %d | %d | %d |" % (stage, *by_stage[stage]) for stage in sorted(by_stage)]
+    requests_by_stage = collections.Counter(stage_of(items) for items in extensions.values())
+    refused_keys = {row[0] for row in rows}
+    translated_by_stage = collections.Counter()
+    unknown_by_stage = collections.Counter()
+    for key, items in extensions.items():
+        stage = stage_of(items)
+        if key not in refused_keys:
+            if translation_evidence(cache, key, items):
+                translated_by_stage[stage] += 1
+            else:
+                unknown_by_stage[stage] += 1
+    for stage in sorted(set(by_stage) | set(requests_by_stage)):
+        refused, positive, weight = by_stage[stage]
+        requests = requests_by_stage[stage]
+        out.append("| %s | %d | %d | %d | %d | %d | %d |" %
+                   (stage, refused, positive, weight, requests, translated_by_stage[stage],
+                    unknown_by_stage[stage]))
     out += ["", "| # | first refusal class | keys | blocked weight | stages |", "|---|---|---|---|---|"]
     for rank, (label, keys, weight, stages) in enumerate(ranked_classes(rows)[:top], 1):
         out.append("| %d | %s | %d | %d | %s |" % (rank, label.replace("|", "/"), keys, weight, stages))
@@ -174,6 +222,43 @@ def markdown(rows: list[tuple[str, str, str, int]], top: int,
         out += ["", "## Runtime indirect-draw refusals", "",
                 "| key | reason | calls |", "|---|---|---|"]
         out += ["| %s | %s | %d |" % row for row in runtime_rows]
+    return "\n".join(out) + "\n"
+
+
+def comparison_markdown(before: Path, after: Path, shareable: bool) -> str:
+    """Compare first-refusal outcomes for request keys present in both caches."""
+    before_extensions, before_refusals = load_cache(before)
+    after_extensions, after_refusals = load_cache(after)
+    before_keys = set(before_extensions) | set(before_refusals)
+    after_keys = set(after_extensions) | set(after_refusals)
+    common = before_keys & after_keys
+    stage_counts: dict[str, list[int]] = collections.defaultdict(lambda: [0, 0, 0, 0])
+    transitions: collections.Counter[tuple[str, str, str]] = collections.Counter()
+    for key in before_keys & after_keys:
+        before_stage = stage_of(before_extensions.get(key, set()))
+        after_stage = stage_of(after_extensions.get(key, set()))
+        stage = before_stage if before_stage == after_stage else f"{before_stage} -> {after_stage}"
+        before_failed = key in before_refusals
+        after_failed = key in after_refusals
+        before_outcome = outcome(before, key, before_extensions.get(key, set()), before_refusals, shareable)
+        after_outcome = outcome(after, key, after_extensions.get(key, set()), after_refusals, shareable)
+        stage_counts[stage][0] += 1
+        stage_counts[stage][1] += before_failed
+        stage_counts[stage][2] += after_failed
+        stage_counts[stage][3] += before_outcome == after_outcome == "(translated)"
+        transitions[(stage, before_outcome, after_outcome)] += 1
+    out = ["## Paired census comparison", "",
+           "Only request keys present in both caches are compared.", "",
+           "| before-only keys | after-only keys | compared keys |", "|---|---|---|",
+           "| %d | %d | %d |" % (len(before_keys - after_keys), len(after_keys - before_keys), len(common)),
+           "", "| stage | compared keys | before refused | after refused | translated in both |",
+           "|---|---:|---:|---:|---:|"]
+    for stage in sorted(stage_counts):
+        out.append("| %s | %d | %d | %d | %d |" % (stage, *stage_counts[stage]))
+    out += ["", "| stage | before outcome | after outcome | keys |", "|---|---|---|---:|"]
+    for (stage, left, right), count in sorted(transitions.items(), key=lambda item: (-item[1], item[0])):
+        out.append("| %s | %s | %s | %d |" %
+                   (stage, left.replace("|", "/"), right.replace("|", "/"), count))
     return "\n".join(out) + "\n"
 
 
@@ -189,6 +274,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], epilog=MISSING_EVIDENCE)
     parser.add_argument("--cache", type=Path, required=True, help="X2W_SHADER_CACHE directory")
     parser.add_argument("--log", type=Path, action="append", required=True, help="stand-in stderr (repeatable)")
+    parser.add_argument("--compare-cache", type=Path,
+                        help="before cache with the same request keys; --cache names the after cache")
     parser.add_argument("--out-md", type=Path)
     parser.add_argument("--out-tsv", type=Path)
     parser.add_argument("--top", type=int, default=40)
@@ -196,14 +283,19 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not args.cache.is_dir():
         parser.error("--cache %s is not a directory" % args.cache)
+    if args.compare_cache is not None and not args.compare_cache.is_dir():
+        parser.error("--compare-cache %s is not a directory" % args.compare_cache)
     missing = [str(log) for log in args.log if not log.is_file()]
     if missing:
         parser.error("--log not found: %s" % ", ".join(missing))
     weights, indirect_draw = load_weights(args.log)
-    rows = census_rows(args.cache, weights, args.shareable)
+    extensions, _ = load_cache(args.cache)
+    rows = census_rows(args.cache, weights, args.shareable, extensions)
     runtime_rows = [(key, reason, count) for (key, reason), count in
                     sorted(indirect_draw.items(), key=lambda item: (-item[1], item[0]))]
-    report = markdown(rows, args.top, runtime_rows)
+    report = markdown(rows, args.top, runtime_rows, extensions, args.cache)
+    if args.compare_cache is not None:
+        report += "\n" + comparison_markdown(args.compare_cache, args.cache, args.shareable)
     if args.out_md:
         args.out_md.write_text(report)
     else:

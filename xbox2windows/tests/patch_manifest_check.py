@@ -225,8 +225,8 @@ class PatchManifest(unittest.TestCase):
                 ok + shader_patch(revision="x2w-startup-shader-12"),
             "s002 revision 'x2w-startup-shader-12cs' is not a graphics key revision (x2w-startup-shader-<n>)":
                 ok + shader_patch("s002", pipeline="graphics", revision="x2w-startup-shader-12cs"),
-            "revision 'x2w-startup-mesh-57-4' is not a mesh86 key revision (x2w-startup-mesh-86-<n>)":
-                ok + shader_patch(pipeline="mesh86", revision="x2w-startup-mesh-57-4"),
+            "revision 'x2w-startup-mesh-57-5' is not a mesh86 key revision (x2w-startup-mesh-86-<n>)":
+                ok + shader_patch(pipeline="mesh86", revision="x2w-startup-mesh-57-5"),
             "revision 'x2w-startup-shader-cs' is not a compute": ok + shader_patch(revision="x2w-startup-shader-cs"),
             "revision 'x2w-startup-shader-012cs' is not a compute":
                 ok + shader_patch(revision="x2w-startup-shader-012cs"),

@@ -143,7 +143,9 @@ class DxilModule {
             resources.push_back(r);
         if (offset.empty() && !static_handles.insert(h).second)
             return h;
-        Text index = reg;
+        // A root SRV in space 2 is one descriptor, not an array starting at its register number:
+        // createHandleFromBinding takes the descriptor index inside the binding, which is zero.
+        Text index = r.space == 2 ? "0" : reg;
         auto &out = offset.empty() ? setup : body;
         if (!offset.empty()) {
             index = r.reg ? binary("add", reg, offset) : offset;

@@ -107,7 +107,7 @@ def main():
     # The source keeps the contract the C++ check relies on.
     for needle in ("x2w-startup-shader-29", "x2w-startup-shader-28",
                    "x2w-startup-shader-29cs", "x2w-startup-shader-28cs",
-                   "x2w-startup-mesh-57-4", "native-container-1",
+                   "x2w-startup-mesh-57-5", "native-container-1",
                    "invalid pixel input description",
                    "pixel input description names another pipeline",
                    "pixel input enable mask missing from the stream description",
@@ -190,7 +190,7 @@ def main():
     for needle in ("shader_compute_request", "fnv_and_keys", "pixel_input_format_parse",
                    "rtv_variant", "read_pixel_input", "read_graphics", "read_graphics_rtv",
                    "read_compute", "validate_compute_shape", "compute_wave32", "read_container",
-                   "x2w-startup-mesh-57-4",
+                   "x2w-startup-mesh-57-5",
                    "ctest --preset dev --no-tests=error -R '^shader_compute_request'"):
         if needle not in doc:
             errors.append(f"docs/experiments/shader-compute-request.md is missing {needle!r}")

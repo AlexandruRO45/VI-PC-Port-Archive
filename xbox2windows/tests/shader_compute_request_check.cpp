@@ -31,7 +31,7 @@
 //   "...-28cs") followed by each of the six parts length-prefixed
 //   with its u64 size. The state block A (.sa) must be 28 bytes;
 //   wave32 is bit 20 of dword 4, i.e. byte 18 & 0x10.
-// - Mesh: the key is FNV-1a over "x2w-startup-mesh-57-4" followed by
+// - Mesh: the key is FNV-1a over "x2w-startup-mesh-57-5" followed by
 //   the length-prefixed code, ps57 and root parts.
 // - Container: req_<key>.cdx / .root, or any other filename for a raw
 //   container (empty root). The key is FNV-1a over
@@ -297,9 +297,9 @@ bool fnv_and_keys() {
               x2w::compute_request_key("DATA", "CODE1234", "ROOT", desc, make_sa(0), "SB12"),
           "compute key ignores part order");
 
-    // Mesh: revision x2w-startup-mesh-57-4, length-prefixed parts.
-    expect_u64(x2w::mesh57_request_key("CODE", "PS57", "ROOT"), 0x4f916a12cd52055aull, "mesh key");
-    expect_u64(x2w::mesh57_request_key("", "", ""), 0x5ab24c291c1ce7a6ull, "mesh empty-parts key");
+    // Mesh: revision x2w-startup-mesh-57-5, length-prefixed parts.
+    expect_u64(x2w::mesh57_request_key("CODE", "PS57", "ROOT"), 0x07e6b2fe8d1fb5a5ull, "mesh key");
+    expect_u64(x2w::mesh57_request_key("", "", ""), 0x73813dabf7162a79ull, "mesh empty-parts key");
     check(x2w::mesh57_request_key("CODE", "PS57", "ROOT") !=
               x2w::mesh57_request_key("CODE", "PS58", "ROOT"),
           "mesh key ignores ps57");

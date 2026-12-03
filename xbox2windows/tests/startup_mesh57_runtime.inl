@@ -23,12 +23,13 @@ std::uint64_t mesh57_extend(std::uint64_t key, const void* data, std::uint64_t b
 // Write the reviewed source-built profile the runtime loader needs beside the request. The
 // fixture has no state blocks and one table at s16 (root parameter 1).
 void write_mesh57_profile(const std::filesystem::path& cache, const std::array<UINT64, 0x300 / sizeof(UINT64)>& fields,
-                          const std::vector<unsigned char>& root_blob, const std::vector<char>& ms, const std::vector<char>& ps)
+                          const std::vector<unsigned char>& root_blob, const std::vector<char>& ms, const std::vector<char>& ps,
+                          bool heap_profile = false)
 {
     std::vector<unsigned char> raw(reinterpret_cast<const unsigned char*>(fields.data()),
                                   reinterpret_cast<const unsigned char*>(fields.data()) + sizeof(fields));
     auto normalized = x2w_startup::normalize_mesh57_descriptor(std::move(raw));
-    const char revision[] = "x2w-startup-mesh-57-4";
+    const char revision[] = "x2w-startup-mesh-57-5";
     std::uint64_t key = mesh57_fold(1469598103934665603ull, revision, sizeof(revision) - 1);
     key = mesh57_extend(key, ms.data(), ms.size());
     key = mesh57_extend(key, ps.data(), ps.size());
@@ -38,7 +39,7 @@ void write_mesh57_profile(const std::filesystem::path& cache, const std::array<U
     variant = mesh57_extend(variant, nullptr, 0);  // state block B
 
     x2w_startup::Mesh57Profile profile{};
-    std::memcpy(profile.magic, "X2WM574", 8);
+    std::memcpy(profile.magic, heap_profile ? "X2WM575" : "X2WM574", 8);
     profile.lengths[0] = static_cast<UINT>(normalized.size());
     profile.lengths[1] = 0;
     profile.lengths[2] = 0;
@@ -80,6 +81,10 @@ void write_mesh57_profile(const std::filesystem::path& cache, const std::array<U
     const x2w_startup::Mesh57ViewEntry view{10, 1, 0};
     out.write(reinterpret_cast<const char*>(&view_count), sizeof(view_count));
     out.write(reinterpret_cast<const char*>(&view), sizeof(view));
+    if (heap_profile) {
+        const UINT heap_sgpr = 23;
+        out.write(reinterpret_cast<const char*>(&heap_sgpr), sizeof(heap_sgpr));
+    }
     out.write(reinterpret_cast<const char*>(normalized.data()), static_cast<std::streamsize>(normalized.size()));
     out.write(reinterpret_cast<const char*>(root_blob.data()), static_cast<std::streamsize>(root_blob.size()));
     out.write(ms.data(), static_cast<std::streamsize>(ms.size()));
@@ -91,8 +96,55 @@ bool run_mesh57_runtime(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSig
 {
     constexpr UINT side = 32, geometry_size = 512;
     const char* scenario = std::getenv("X2W_TEST_MESH57_SCENARIO");
+    if (scenario && !std::strcmp(scenario, "descriptor-srv-write-probe")) {
+        // Independent capability control for the hosted WARP fault. Match the two-views setup:
+        // two 512-byte buffers and raw R32_TYPELESS buffer SRVs in adjacent shader-visible slots.
+        // No mesh57 request or translation is involved. The driver returns 2173 while writing the
+        // second view on 10.0.26100.33648.
+        const auto first_guest = make_gpu_table_buffer(guest, geometry_size);
+        const auto second_guest = make_gpu_table_buffer(guest, geometry_size);
+        const D3D12_DESCRIPTOR_HEAP_DESC probe_desc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 2,
+                                                     D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+        using CreateHeap = HRESULT (WINAPI*)(IUnknown*, const void*, REFIID, void**);
+        ComPtr<ID3D12DescriptorHeap> heap;
+        check(slot<CreateHeap>(guest, 14)(guest, &probe_desc, __uuidof(ID3D12DescriptorHeap),
+            reinterpret_cast<void**>(heap.GetAddressOf())), "create descriptor SRV write probe heap");
+        using Handle = UINT64 (WINAPI*)(IUnknown*, void*);
+        const auto cpu = slot<Handle>(heap.Get(), 9)(heap.Get(), nullptr);
+        check(cpu ? S_OK : E_FAIL, "get descriptor SRV write probe handle");
+        using View = void (WINAPI*)(IUnknown*, IUnknown*, const D3D12_SHADER_RESOURCE_VIEW_DESC*, UINT64);
+        D3D12_SHADER_RESOURCE_VIEW_DESC buffer_view{DXGI_FORMAT_R32_TYPELESS, D3D12_SRV_DIMENSION_BUFFER,
+                                                     D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING};
+        buffer_view.Buffer.NumElements = geometry_size / sizeof(UINT);
+        buffer_view.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+        std::puts("descriptor SRV write probe: begin");
+        std::fflush(stdout);
+        slot<View>(guest, 18)(guest, first_guest.Get(), &buffer_view, cpu);
+        std::puts("descriptor SRV write probe: first buffer view accepted");
+        std::fflush(stdout);
+        const auto increment = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        slot<View>(guest, 18)(guest, second_guest.Get(), &buffer_view, cpu + increment);
+        std::puts("descriptor SRV write probe: second buffer view accepted");
+        std::fflush(stdout);
+        const D3D12_RESOURCE_DESC target_desc{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, side, side, 1, 1,
+            DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D12_TEXTURE_LAYOUT_UNKNOWN,
+            D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET};
+        const D3D12_CLEAR_VALUE clear_value{DXGI_FORMAT_R8G8B8A8_UNORM, {0, 0, 0, 1}};
+        const auto target = resource(device, target_desc, D3D12_HEAP_TYPE_DEFAULT,
+                                     D3D12_RESOURCE_STATE_COMMON, &clear_value);
+        const D3D12_DESCRIPTOR_HEAP_DESC rtv_desc{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1};
+        ComPtr<ID3D12DescriptorHeap> rtv_heap;
+        check(device->CreateDescriptorHeap(&rtv_desc, IID_PPV_ARGS(&rtv_heap)),
+              "create descriptor SRV write probe RTV heap");
+        const auto rtv = rtv_heap->GetCPUDescriptorHandleForHeapStart();
+        guest->CreateRenderTargetView(target.Get(), nullptr, rtv);
+        std::puts("descriptor SRV write probe: two buffer views and RTV accepted");
+        std::fflush(stdout);
+        return true;
+    }
     const bool two_views = scenario && !std::strcmp(scenario, "two-views");
     const bool short_view = scenario && !std::strcmp(scenario, "short-view");
+    const bool descriptor_words = scenario && !std::strcmp(scenario, "descriptor-words");
     const auto read = [&](const char* name) {
         std::ifstream file(exchange / name, std::ios::binary);
         return std::vector<char>(std::istreambuf_iterator<char>(file), {});
@@ -114,7 +166,7 @@ bool run_mesh57_runtime(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSig
     fields[13] = reinterpret_cast<UINT64>(ms.data());
     fields[14] = ms.size();
     std::vector<unsigned char> root_bytes(root_blob.begin(), root_blob.end());
-    write_mesh57_profile(cache, fields, root_bytes, ms, ps);
+    write_mesh57_profile(cache, fields, root_bytes, ms, ps, descriptor_words);
     using Create = HRESULT (WINAPI*)(IUnknown*, const void*, REFIID, void**);
     ComPtr<IUnknown> pso;
     check(slot<Create>(guest, 57)(guest, fields.data(), __uuidof(ID3D12PipelineState),
@@ -165,7 +217,8 @@ bool run_mesh57_runtime(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSig
     const struct {
         D3D12_DESCRIPTOR_HEAP_DESC desc;
         UINT64 backing, bytes;
-    } table_desc{{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, two_views ? 2u : 1u, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE}, 0, 0};
+    } table_desc{{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                  two_views || descriptor_words ? 2u : 1u, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE}, 0, 0};
     using CreateHeap = HRESULT (WINAPI*)(IUnknown*, const void*, REFIID, void**);
     ComPtr<ID3D12DescriptorHeap> table;
     check(slot<CreateHeap>(guest, 14)(guest, &table_desc, __uuidof(ID3D12DescriptorHeap),
@@ -180,8 +233,27 @@ bool run_mesh57_runtime(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSig
     srv.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
     using View = void (WINAPI*)(IUnknown*, ID3D12Resource*, const D3D12_SHADER_RESOURCE_VIEW_DESC*, UINT64, UINT64);
     slot<View>(guest, 18)(guest, vertex_guest.Get(), &srv, cpu, 0);
-    if (two_views)
-        slot<View>(guest, 18)(guest, colour_guest.Get(), &srv, cpu + 32, 0);
+    if (two_views) {
+        const auto increment = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        const auto physical = cpu + increment;
+        slot<View>(guest, 18)(guest, colour_guest.Get(), &srv, physical, 0);
+        // The mesh shader addresses the two-buffer table at the console's 32-byte logical stride.
+        // A desktop driver may use a different physical descriptor increment. Keep the physical
+        // view at the valid handle, then copy its recorded token to the logical slot the runtime
+        // resolves, as a title copies descriptors.
+        constexpr UINT logical_stride = 32;
+        if (physical != cpu + logical_stride)
+            std::memcpy(reinterpret_cast<void*>(cpu + logical_stride),
+                        reinterpret_cast<const void*>(physical), logical_stride);
+    }
+    if (descriptor_words) {
+        // Slot 1 holds a guest V# directly. Creating a second desktop SRV only to project it back
+        // into the same words faults before the draw on the hosted WARP 10.0.26100.33648 driver.
+        // This fixture exercises the runtime table binding; the translator's token projection has
+        // its own source-built controls.
+        const std::array<UINT, 8> descriptor_words{0x12345678u, 0xc0000000u, 191u, 0, 0, 1u, 0, 0};
+        std::memcpy(reinterpret_cast<void*>(cpu + 32), descriptor_words.data(), sizeof(descriptor_words));
+    }
 
     const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, side, side, 1, 1, format, {1, 0},
         D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET};

@@ -11,7 +11,7 @@ struct LocalDataAccess {
     bool subtract = false, compare_exchange = false;
     unsigned store_bits = 0;
     unsigned read_bits = 0, read_destination_shift = 0;
-    bool read_signed = false, read_d16 = false;
+    bool read_signed = false, read_d16 = false, store_d16_hi = false;
     unsigned byte_offset(unsigned element) const {
         if (!pair_words) return offset + 4 * element;
         unsigned encoded = (offset >> (8 * (element / pair_words))) & 255;

@@ -32,7 +32,7 @@ definition in the source:
   `"x2w-startup-shader-28"` override; the compute key
   (`"x2w-startup-shader-29cs"`, six length-prefixed parts) and its
   `"x2w-startup-shader-28cs"` override; the mesh key
-  (`"x2w-startup-mesh-57-4"`). The graphics key is deliberately
+  (`"x2w-startup-mesh-57-5"`). The graphics key is deliberately
   ambiguous across a part boundary (`"ab"+"c"` equals `"a"+"bc"`)
   while the compute key separates the same split, and changing any
   part or the revision changes the key.

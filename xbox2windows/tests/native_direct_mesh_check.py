@@ -1225,7 +1225,7 @@ def main():
                  0x7e020280,0xe0002000,0x80080a01] # v10 = formatted element v1 (index zero)
         exported = program.copy()
         exported[7] = 0x7e020d0a  # v_cvt_f32_u32 v1,v10
-        layout.write_text('mesh1 128 3 1 2 128 64\nconstants 21 0 1\nresource_heap 23')
+        layout.write_text('mesh1 128 3 1 2 128 64\nconstants 21 0 1\ntable 16 1\nresource_heap 23')
         run('unknown-heap-view',typed+exported,'selected GPU slot')
         typed_layout = layout.read_text() + '\nvalidate_uint_heap_reads'
         layout.write_text(typed_layout)
@@ -1465,19 +1465,27 @@ def main():
         texture_load = [0xf0001f00, 0x00080a01]  # image_load 1D v[10:13] at v1
         texture_numeric = [0x9394ff21, 0x4000c, 0x7e020214]  # v1 = field from word 1
         texture_export = program.copy()
-        texture_export[7] = 0x7e02030a  # pass the red float to POS0.x
+        texture_export[7] = 0x7e020214  # v1 = s20; POS0.x exports the numeric descriptor word
         texture_gpu = [
             0xbe9e0317, 0xbe9f0380,
             0x8f148515,
             0xf40c080f, 0x28000000,
         ]
-        # The eight words stay symbolic: without a contract a descriptor word
-        # has no numeric value, for word 1 and word 5 alike.
-        run('mesh-descriptor-word-1', texture_fetch + texture_numeric + texture_export,
+        # The runtime table supplies guest V# words to numeric scalar reads.
+        result, out = compile_mesh('mesh-descriptor-word-1', texture_fetch + texture_numeric + texture_export)
+        assert result.returncode == 0, result.stderr
+        assert 'requires_mesh_descriptor_words root=1 t0,space2 entries=1024 words=8' in result.stdout, result.stdout
+        text = subprocess.check_output([sdk/'dxc.exe','-dumpbin',out], text=True)
+        for marker in ('bufferLoad.i32', 'createHandleFromBinding', 'icmp ult i32'):
+            assert marker in text, marker
+        text = run('mesh-descriptor-word-5',
+                   texture_fetch + [0x9394ff25, 0x4000c, 0x7e020214] + texture_export)
+        assert 'bufferLoad.i32' in text, text
+        # A typed four-word heap fetch is not a V# table entry: its words keep refusing as numbers.
+        typed_fetch = [0xbe9e0317, 0xbe9f0380, 0x8715ff15, 31, 0x8f158515, 0xf408080f, 0x2a000000]
+        run('mesh-descriptor-non-descriptor',
+            typed_fetch + [0x9394ff21, 0x4000c, 0x7e020214] + texture_export,
             'unbound numeric SGPR s33')
-        run('mesh-descriptor-word-5',
-            texture_fetch + [0x9394ff25, 0x4000c, 0x7e020214] + texture_export,
-            'unbound numeric SGPR s37')
         # A 1D UNORM three-channel image uses the full V# consumer, with a root
         # or GPU-selected fetch, without the slot map. Four channels stay out.
         texture_load3 = [0xf0001700, 0x00080a01]  # image_load 1D v[10:13] at v1, dmask 0x7
@@ -1590,21 +1598,28 @@ def main():
         masked_gpu_word = [0x87249f24]  # s_and_b32 s36, s36, 31
         run('masked-non-root',select_word+masked_gpu_word+times_32+heap_base+selected_fetch+formatted+exported,
             missing_root_bits)
-        # A GPU-selected eight-dword descriptor fetch records only its slot.
-        # The typed consumer has no heap or token fetch, an image needs the
-        # slot map, and numeric reads of words 1 and 5 stay unbound.
+        # A GPU-selected eight-dword descriptor fetch records its slot. The typed
+        # consumer has no heap or token fetch and an image needs the slot map;
+        # numeric reads take the runtime descriptor-word table.
         selected_x8 = select_word + times_32 + heap_base + [0xf40c080f, 0x48000000]
         run('gpu-heap-descriptor-x8-typed', selected_x8 + formatted + exported,
             'formatted mesh load lacks an R32_UINT resource heap contract')
         run('gpu-heap-descriptor-x8-image',
             selected_x8 + [0x7e020280, 0xf0001f00, 0x00080a01] + texture_export,
             'unsupported mesh image load or descriptor')
-        run('gpu-heap-descriptor-word-1',
-            selected_x8 + [0x9394ff21, 0x4000c, 0x7e020214] + exported,
-            'unbound numeric SGPR s33')
-        run('gpu-heap-descriptor-word-5',
-            selected_x8 + [0x9394ff25, 0x4000c, 0x7e020214] + exported,
-            'unbound numeric SGPR s37')
+        text = run('gpu-heap-descriptor-word-1',
+                   selected_x8 + [0x9394ff21, 0x4000c, 0x7e020214] + texture_export)
+        assert 'bufferLoad.i32' in text, text
+        text = run('gpu-heap-descriptor-word-5',
+                   selected_x8 + [0x9394ff25, 0x4000c, 0x7e020214] + texture_export)
+        assert 'bufferLoad.i32' in text, text
+        # Without a guest descriptor-table root there is no register or space to bind the table.
+        layout.write_text('mesh1 128 3 1 2 128 64\nconstants 21 0 1\nresource_heap 23\nvalidate_uint_heap_reads')
+        run('gpu-heap-descriptor-word-no-table',
+            heap_base + [0x8f158515, 0xf40c080f, 0x2a000000,
+                         0x9394ff21, 0x4000c, 0x7e020214] + texture_export,
+            'mesh descriptor word table requires a guest descriptor table')
+        layout.write_text(gpu_layout)
         # A sixteen-dword table fetch is refused by the shared table bounds;
         # a sixteen-dword heap fetch without the validated branch still reaches
         # the write loop, which must stay inside the eight-word record.

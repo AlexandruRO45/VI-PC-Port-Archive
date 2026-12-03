@@ -195,6 +195,205 @@ def root_constant_layout(root):
     raise ValueError('root signature has no RTS0 part')
 
 
+# The nine D3D12 root parameter types. The serialized RTS0 body uses version-2
+# offsets: a descriptor table payload holds (range count, range table offset)
+# and each D3D12_DESCRIPTOR_RANGE1 is six DWORDs.
+ROOT_DESCRIPTOR_TABLE, ROOT_CONSTANTS, ROOT_CBV, ROOT_SRV, ROOT_UAV = 0, 1, 2, 3, 4
+
+
+def root_parameters(root):
+    """Flags and every root parameter, with descriptor-table ranges resolved."""
+    if len(root) < 32 or root[:4] != b'DXBC':
+        raise ValueError('expected a DXBC root signature')
+    parts = struct.unpack_from('<I', root, 28)[0]
+    if parts > (len(root) - 32) // 4:
+        raise ValueError('invalid root signature part table')
+    for index in range(parts):
+        offset = struct.unpack_from('<I', root, 32 + 4 * index)[0]
+        if offset > len(root) - 8 or root[offset:offset + 4] != b'RTS0':
+            continue
+        size = struct.unpack_from('<I', root, offset + 4)[0]
+        body = root[offset + 8:offset + 8 + size]
+        if len(body) < 24:
+            raise ValueError('truncated root signature')
+        version, count, params, _, _, flags = struct.unpack_from('<6I', body)
+        if version not in (1, 2) or params > len(body) or count > (len(body) - params) // 12:
+            raise ValueError('invalid root parameter table')
+        result = []
+        for parameter in range(count):
+            kind, visibility, payload = struct.unpack_from('<3I', body, params + 12 * parameter)
+            entry = {'type': kind, 'visibility': visibility, 'register': 0, 'space': 0, 'count': 0, 'ranges': []}
+            if kind == ROOT_DESCRIPTOR_TABLE:
+                if payload > len(body) - 8:
+                    raise ValueError('invalid descriptor table parameter')
+                ranges, ranges_offset = struct.unpack_from('<2I', body, payload)
+                stride = 24 if version == 2 else 20
+                if ranges > 4096 or ranges_offset > len(body) or ranges > (len(body) - ranges_offset) // stride:
+                    raise ValueError('invalid descriptor range table')
+                for index in range(ranges):
+                    if version == 2:
+                        range_type, descriptors, register, space, range_flags, start = struct.unpack_from(
+                            '<6I', body, ranges_offset + 24 * index)
+                    else:
+                        range_type, descriptors, register, space, start = struct.unpack_from(
+                            '<5I', body, ranges_offset + 20 * index)
+                        range_flags = 0
+                    entry['ranges'].append({'type': range_type, 'count': descriptors, 'register': register,
+                                            'space': space, 'flags': range_flags, 'start': start})
+            elif kind == ROOT_CONSTANTS:
+                if payload > len(body) - 12:
+                    raise ValueError('invalid root constants parameter')
+                entry['register'], entry['space'], entry['count'] = struct.unpack_from('<3I', body, payload)
+            elif kind in (ROOT_CBV, ROOT_SRV, ROOT_UAV):
+                if payload > len(body) - (12 if version == 2 else 8):
+                    raise ValueError('invalid root descriptor parameter')
+                if version == 2:
+                    entry['register'], entry['space'], _ = struct.unpack_from('<3I', body, payload)
+                else:
+                    entry['register'], entry['space'] = struct.unpack_from('<2I', body, payload)
+            else:
+                raise ValueError(f'unsupported root parameter type {kind}')
+            result.append(entry)
+        return flags, result
+    raise ValueError('root signature has no RTS0 part')
+
+
+MESH_SRV_TABLE_LIMIT = 1 << 20  # 32 KiB of 32-byte records, the runtime's bound.
+
+
+def _table_span(table, byte_offset):
+    """The descriptor index and SRV range covering a table byte offset.
+
+    Slot 86 titles also read records past the declared range ends: a root
+    descriptor table is a pointer into a descriptor heap, and the guest shader
+    can address a neighbouring record.  Such a record has no declared SRV
+    range, so the range is None and the runtime must resolve it to a valid
+    view before the draw is allowed."""
+    if byte_offset % 32:
+        raise ValueError('a mesh SRV table record must start on a 32-byte boundary')
+    descriptor = byte_offset // 32
+    if descriptor >= MESH_SRV_TABLE_LIMIT:
+        raise ValueError('a mesh SRV table record is outside the runtime bound')
+    if not any(entry['type'] == 0 for entry in table['ranges']):
+        raise ValueError('a mesh SRV table parameter declares no SRV range')
+    position = 0
+    for entry in table['ranges']:
+        start = entry['start'] if entry['start'] != 0xffffffff else position
+        if start + entry['count'] > descriptor and start <= descriptor:
+            if entry['type'] != 0:
+                raise ValueError('a mesh SRV table record is not in an SRV range')
+            return descriptor, entry
+        position = start + entry['count']
+    return descriptor, None
+
+
+_RESOURCE_BINDINGS = re.compile(
+    r'^; Resource Bindings:\n;\n; Name[^\n]*\n; [- ]+\n((?:; [^\n]+\n)*)', re.MULTILINE)
+_HANDLE_BINDING = re.compile(
+    r'call %dx\.types\.Handle @dx\.op\.createHandleFromBinding\(i32 217,\s*'
+    r'%dx\.types\.ResBind\s*(?:\{\s*i32 (\d+),\s*i32 (\d+),\s*i32 (\d+),\s*i8 (\d+)\s*\}|zeroinitializer),'
+    r'\s*i32 (\d+),\s*i1 false\)', re.DOTALL)
+_LEGACY_SRV_HANDLE = re.compile(
+    r'call %dx\.types\.Handle @dx\.op\.createHandle\(i32 57, i8 0, i32 (\d+), i32 0, i1 false\)')
+
+
+def _binding_rows(dump):
+    table = _RESOURCE_BINDINGS.search(dump)
+    if not table:
+        raise ValueError('expected a DXIL resource bindings table')
+    rows = []
+    for line in table[1].splitlines():
+        fields = line[1:].split()
+        if not fields:
+            continue
+        if len(fields) < 6:
+            raise ValueError('truncated DXIL resource binding row')
+        rows.append(fields[-6:])  # Type, Format, Dim, ID, HLSL Bind, Count; the name is optional.
+    return rows
+
+
+def prove_mesh_srv_table(mesh_dump, views):
+    """Prove a PS-less mesh stage whose buffer SRVs are root descriptors or
+    descriptor-table records. ``plan`` maps each desktop tN to the guest root
+    parameter and table byte offset that the translator read it from."""
+    if any('createHandleFromHeap' in line.partition(';')[0] for line in _function_lines(mesh_dump)):
+        raise ValueError('the PS-less mesh SRV table profile excludes direct heap reads')
+    rows = _binding_rows(mesh_dump)
+    srvs = [row for row in rows if row[4].startswith('t')]
+    others = [row for row in rows if not row[4].startswith('t')]
+    if others not in ([], [['cbuffer', 'NA', 'NA', 'CB0', 'cb0', '1']]):
+        raise ValueError('the PS-less mesh SRV table profile binds only buffer SRVs')
+    if not srvs:
+        raise ValueError('the PS-less mesh SRV table profile requires at least one SRV')
+    for index, row in enumerate(srvs):
+        if row[:3] != ['texture', 'byte', 'r/o'] or row[4] != f't{index}' or row[5] != '1':
+            raise ValueError('the PS-less mesh SRV table profile requires t0..tN-1 byte SRVs')
+    if len(views) != len(srvs):
+        raise ValueError('the mesh SRV plan does not cover every desktop SRV')
+    seen = set()
+    binds = {}
+    legacy = [int(match[1]) for match in _LEGACY_SRV_HANDLE.finditer(mesh_dump)]
+    for match in _HANDLE_BINDING.finditer(mesh_dump):
+        groups = match.groups()
+        lower, upper, space, flags, index = (int(value) if value is not None else 0 for value in groups)
+        if flags == 2 and lower == 0 and upper == 0 and index == 0:
+            continue  # cb0's CBuffer handle
+        if lower != upper or space != 0 or flags != 0 or index != lower:
+            raise ValueError('a desktop SRV handle does not name one tN in space0')
+        binds.setdefault(lower, 0)
+        binds[lower] += 1
+    if legacy:
+        # A version-1 root signature lowers one root SRV to the legacy
+        # createHandle(rangeId=0) form.  Only a single root SRV is accepted
+        # through this form; every table binding uses createHandleFromBinding.
+        if len(srvs) != 1 or legacy != [0] or binds:
+            raise ValueError('the legacy desktop SRV handle does not match the resource bindings')
+    elif set(binds) != set(range(len(srvs))):
+        raise ValueError('the desktop SRV handles do not match the resource bindings')
+    for index, entry in enumerate(views):
+        if entry['shader_register'] != index:
+            raise ValueError('the mesh SRV plan registers must be t0..tN-1')
+        if entry['kind'] not in (0, 4, 10, 18, 26):
+            raise ValueError(f"unsupported PS-less mesh SRV kind {entry['kind']}")
+        if not 1 <= entry['required_bytes'] <= 1 << 20:
+            raise ValueError('a mesh SRV extent is outside the runtime bound')
+        seen.add(entry['root_parameter'])
+    return srvs
+
+
+def mesh_srv_plan_text(views):
+    """The canonical plan lines stored below a profile-6 marker."""
+    lines = []
+    for entry in views:
+        lines.append(f"srv {entry['shader_register']} {entry['root_parameter']} {entry['byte_offset']} "
+                     f"{entry['required_bytes']} {entry['kind']} {entry['image_dimension']}")
+    return lines
+
+
+def parse_mesh_srv_plan(path):
+    """Read the constant and srv lines accepted by the profile-6 publisher."""
+    constants, views = [], []
+    for number, line in enumerate(Path(path).read_text(encoding='ascii').splitlines(), 1):
+        fields = line.split()
+        if not fields or fields[0].startswith('#'):
+            continue
+        if fields[0] == 'constant' and len(fields) == 3:
+            constants.append({'root_parameter': int(fields[1]), 'count': int(fields[2])})
+        elif fields[0] == 'srv' and len(fields) == 7:
+            views.append({'shader_register': int(fields[1]), 'root_parameter': int(fields[2]),
+                          'byte_offset': int(fields[3]), 'required_bytes': int(fields[4]),
+                          'kind': int(fields[5]), 'image_dimension': int(fields[6])})
+        else:
+            raise ValueError(f'unsupported mesh SRV plan line {number}: {line}')
+    return {'constants': constants, 'views': views}
+
+
+def mesh_srv_plan_lines(plan):
+    lines = [f"constant {entry['root_parameter']} {entry['count']}" for entry in plan['constants']]
+    lines.extend(mesh_srv_plan_text(plan['views']))
+    return lines
+
+
 _BINDING_ROW = re.compile(r';\s*(\S+)\s+(\S+)\s+\S+\s+\S+\s+\S+\s+(\S+)\s+(\d+)\s*')
 _CBUFFER_BIND = re.compile(r'cb(\d+)(?:,space(\d+))?')
 
@@ -346,9 +545,11 @@ def prove_texture1d_map(mesh, pixel, constants):
         raise ValueError('the profile requires a mapped Texture1D load')
 
 
-def publish(cache, key, ms_path, ps_path, *, srv_dxc=None, heap_window=None, heap_dxc=None, constants_dxc=None,
-            texture_map_dxc=None):
+def publish(cache, key, ms_path, ps_path, *, srv_dxc=None, mesh_srv_dxc=None, mesh_srv_plan=None,
+            heap_window=None, heap_dxc=None, constants_dxc=None, texture_map_dxc=None):
     _, ps_source, root, _ = load_request(cache, key)
+    if mesh_srv_dxc and ps_path:
+        raise ValueError('the PS-less mesh SRV table profile has no pixel stage')
     if bool(ps_source) != bool(ps_path):
         raise ValueError('desktop pixel-stage presence must match the input stream')
     ms = ms_path.read_bytes()
@@ -362,18 +563,20 @@ def publish(cache, key, ms_path, ps_path, *, srv_dxc=None, heap_window=None, hea
     ready = stem.with_suffix('.mesh86.txt')
     hashes = f'{key:016x} {fnv(ms):016x} {(fnv(ps) if ps else 0):016x}'
     manifest = f'x2w-mesh86 1 {hashes}\n'
-    if sum(bool(dxc) for dxc in (srv_dxc, heap_dxc, constants_dxc, texture_map_dxc)) > 1:
+    if sum(bool(dxc) for dxc in (srv_dxc, mesh_srv_dxc, heap_dxc, constants_dxc, texture_map_dxc)) > 1:
         raise ValueError('select one DXC proof profile')
     if (heap_window is None) != (heap_dxc is None):
         raise ValueError('the heap-buffer profile requires DXC and a slot window')
     if (srv_dxc or texture_map_dxc) and not ps:
         raise ValueError('the mesh SRV profile requires a pixel stage')
+    if bool(mesh_srv_dxc) != bool(mesh_srv_plan):
+        raise ValueError('the PS-less mesh SRV table profile requires DXC and a binding plan')
     with tempfile.TemporaryDirectory(prefix='.mesh86-', dir=cache) as temp:
         work = Path(temp)
         (work / 'ms').write_bytes(ms)
         if ps:
             (work / 'ps').write_bytes(ps)
-        dxc = srv_dxc or heap_dxc or constants_dxc or texture_map_dxc
+        dxc = srv_dxc or mesh_srv_dxc or heap_dxc or constants_dxc or texture_map_dxc
         if dxc:
             # Dump the same bytes that will be published, even if the source paths change.
             stages = ('ms', 'ps') if ps else ('ms',)
@@ -383,6 +586,29 @@ def publish(cache, key, ms_path, ps_path, *, srv_dxc=None, heap_window=None, hea
         if srv_dxc:
             extent = prove_mesh_root_srv(*dumps)
             manifest = f'x2w-mesh86 2 {hashes} srv 0 0 {extent}\n'
+        elif mesh_srv_dxc:
+            flags, parameters = root_parameters(root)
+            for entry in mesh_srv_plan['constants']:
+                if entry['root_parameter'] >= len(parameters):
+                    raise ValueError('the mesh SRV plan names a missing root parameter')
+                parameter = parameters[entry['root_parameter']]
+                if parameter['type'] != ROOT_CONSTANTS or parameter['count'] != entry['count']:
+                    raise ValueError('a mesh SRV plan constant block disagrees with the root signature')
+            for entry in mesh_srv_plan['views']:
+                if entry['root_parameter'] >= len(parameters):
+                    raise ValueError('the mesh SRV plan names a missing root parameter')
+                parameter = parameters[entry['root_parameter']]
+                if parameter['type'] == ROOT_DESCRIPTOR_TABLE:
+                    _table_span(parameter, entry['byte_offset'])
+                elif parameter['type'] == ROOT_SRV:
+                    if entry['byte_offset']:
+                        raise ValueError('a root SRV plan entry has a table offset')
+                else:
+                    raise ValueError('the mesh SRV plan names a non-SRV root parameter')
+            prove_mesh_srv_table(dumps[0], mesh_srv_plan['views'])
+            lines = [f'x2w-mesh86 6 {hashes}']
+            lines.extend(mesh_srv_plan_lines(mesh_srv_plan))
+            manifest = '\n'.join(lines) + '\n'
         elif heap_dxc:
             first, count, read_type = prove_heap_buffer_window(dumps, *heap_window)
             _, constants = root_constant_layout(root)
@@ -424,6 +650,10 @@ def main(argv=None) -> int:
     parser.add_argument('--pixel', type=Path, help='desktop PS DXIL when the captured input has a pixel stage')
     parser.add_argument('--prove-root-srv', type=Path, metavar='DXC',
                         help='use DXC to verify the bounded single-DWORD mesh root SRV profile')
+    parser.add_argument('--prove-mesh-srv-table', type=Path, metavar='DXC',
+                        help='use DXC to verify a PS-less mesh whose buffer SRVs come from the root')
+    parser.add_argument('--mesh-srv-plan', type=Path,
+                        help='binding plan for --prove-mesh-srv-table')
     parser.add_argument('--prove-root-constants', type=Path, metavar='DXC',
                         help='use DXC to verify that both stages only use root constants')
     parser.add_argument('--prove-texture1d-map', type=Path, metavar='DXC',
@@ -444,20 +674,29 @@ def main(argv=None) -> int:
                 _require_file(args.pixel, '--pixel')
             if args.prove_root_srv is not None:
                 _require_file(args.prove_root_srv, '--prove-root-srv')
+            if args.prove_mesh_srv_table is not None:
+                _require_file(args.prove_mesh_srv_table, '--prove-mesh-srv-table')
+            if args.mesh_srv_plan is not None:
+                _require_file(args.mesh_srv_plan, '--mesh-srv-plan')
             if args.prove_root_constants is not None:
                 _require_file(args.prove_root_constants, '--prove-root-constants')
             if args.prove_texture1d_map is not None:
                 _require_file(args.prove_texture1d_map, '--prove-texture1d-map')
             if (args.heap_buffer is None) != (args.dxc is None):
                 raise ValueError('--heap-buffer and --dxc go together')
+            if (args.prove_mesh_srv_table is None) != (args.mesh_srv_plan is None):
+                raise ValueError('--prove-mesh-srv-table and --mesh-srv-plan go together')
             if args.dxc is not None:
                 _require_file(args.dxc, '--dxc')
             publish(args.cache, args.key, args.mesh, args.pixel, srv_dxc=args.prove_root_srv,
+                    mesh_srv_dxc=args.prove_mesh_srv_table,
+                    mesh_srv_plan=parse_mesh_srv_plan(args.mesh_srv_plan) if args.mesh_srv_plan else None,
                     heap_window=tuple(args.heap_buffer) if args.heap_buffer else None, heap_dxc=args.dxc,
                     constants_dxc=args.prove_root_constants, texture_map_dxc=args.prove_texture1d_map)
             print(f'{args.key:016x}: published desktop stages')
         else:
-            if args.pixel or args.prove_root_srv or args.prove_root_constants or args.prove_texture1d_map or args.heap_buffer or args.dxc:
+            if args.pixel or args.prove_root_srv or args.prove_mesh_srv_table or args.mesh_srv_plan or \
+                    args.prove_root_constants or args.prove_texture1d_map or args.heap_buffer or args.dxc:
                 raise ValueError('desktop stage and proof options require --mesh')
             ms, ps, root, stream = load_request(args.cache, args.key)
             print(f'{args.key:016x}: MS {len(ms)}, PS {len(ps)}, root {len(root)}, stream {len(stream)} bytes')

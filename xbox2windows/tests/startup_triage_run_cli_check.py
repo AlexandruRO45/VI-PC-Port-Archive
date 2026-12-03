@@ -134,6 +134,75 @@ class StartupTriageRunCliPositiveTests(unittest.TestCase):
             self.assertEqual(stderr_m.getvalue(), "")
             self.assertIn("| 1 | read failed |", stdout_m.getvalue())
 
+    def test_compare_reports_both_runs_and_path_delta(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run_a = root / "a"
+            run_b = root / "b"
+            run_a.mkdir()
+            run_b.mkdir()
+            (run_a / "stderr.txt").write_text(
+                "x2w-render totals: translated draws 7 (not drawn 4)\n"
+                "x2w-render indirect: forwarded: 0; refused graphics-pipeline: 0; compute-pipeline: dispatch 2; "
+                "placeholder-signature: other 1; other: 0\n"
+                "x2w-d3d12 direct-draw refusals: total 4; distinct keys 1, distinct pairs 1 (overflow calls 0)\n"
+                "x2w-d3d12 direct-draw refusal 1: key=0123456789abcdef reason=manifest_absent calls=4 first_seen_frame=2\n",
+                encoding="utf-8",
+            )
+            (run_b / "stderr.txt").write_text(
+                "x2w-render totals: translated draws 9 (not drawn 3)\n"
+                "x2w-render indirect: forwarded: drawindexed 2; refused graphics-pipeline: 0; compute-pipeline: dispatch 1; "
+                "placeholder-signature: other 0; other: 0\n"
+                "x2w-d3d12 direct-draw refusals: total 3; distinct keys 2, distinct pairs 2 (overflow calls 0)\n"
+                "x2w-d3d12 direct-draw refusal 1: key=0123456789abcdef reason=manifest_absent calls=1 first_seen_frame=3\n"
+                "x2w-d3d12 direct-draw refusal 2: key=fedcba9876543210 reason=no_pipeline_bound calls=2 first_seen_frame=4\n",
+                encoding="utf-8",
+            )
+            argv = [str(run_a), "--compare", str(run_b), "--shareable"]
+            code, out, err = _run_main(triage_run, argv)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(err, "")
+            self.assertIn("## Run A", out)
+            self.assertIn("## Run B", out)
+            self.assertIn("## Paired Path Comparison", out)
+            self.assertIn("| Direct draws not drawn | 4 | 3 | -1 |", out)
+            self.assertIn("| ExecuteIndirect placeholder-signature | 1 | 0 | -1 |", out)
+            self.assertNotIn("0123456789abcdef", out)
+
+            proc = _run_subprocess(*argv)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stderr, "")
+            self.assertEqual(proc.stdout, out)
+
+    def test_compare_one_sided_indirect_counts_use_na(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run_a = root / "a"
+            run_b = root / "b"
+            run_a.mkdir()
+            run_b.mkdir()
+            (run_a / "stderr.txt").write_text(
+                "x2w-render totals: translated draws 4 (not drawn 1)\n",
+                encoding="utf-8",
+            )
+            (run_b / "stderr.txt").write_text(
+                "x2w-render totals: translated draws 8 (not drawn 1)\n"
+                "x2w-render indirect: forwarded: drawindexed 7; refused graphics-pipeline: 0; compute-pipeline: 0; "
+                "placeholder-signature: 0; other: 0\n",
+                encoding="utf-8",
+            )
+            argv = [str(run_a), "--compare", str(run_b), "--shareable"]
+            code, out, err = _run_main(triage_run, argv)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(err, "")
+            self.assertIn("| ExecuteIndirect forwarded drawindexed | n/a | 7 | n/a |", out)
+            self.assertIn("| forwarded | drawindexed | n/a | 7 | n/a |", out)
+
+            proc = _run_subprocess(*argv)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stderr, "")
+            self.assertEqual(proc.stdout, out)
+
 
 class StartupTriageRunCliNegativeTests(unittest.TestCase):
     def _assert_clean_failure(
@@ -171,6 +240,8 @@ class StartupTriageRunCliNegativeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             missing_log = root / "missing_logs"
+            valid_logdir = root / "valid_logs"
+            valid_logdir.mkdir()
             non_regular = root / "special_entry"
 
             with mock.patch.object(
@@ -182,6 +253,11 @@ class StartupTriageRunCliNegativeTests(unittest.TestCase):
                     [str(missing_log)],
                     expected_code=1,
                     fragments=("log path not found",),
+                )
+                self._assert_clean_failure(
+                    [str(valid_logdir), "--compare", str(missing_log)],
+                    expected_code=1,
+                    fragments=("comparison log path not found",),
                 )
 
                 orig_exists = Path.exists
@@ -319,7 +395,7 @@ class StartupTriageRunCliNegativeTests(unittest.TestCase):
             mutations = [
                 (
                     "drop_logdir_exists_guard",
-                    "    if not args.logdir.exists():\n",
+                    "    if not path.exists():\n",
                     "    if False:\n",
                     [str(missing_log)],
                     False,
@@ -327,7 +403,7 @@ class StartupTriageRunCliNegativeTests(unittest.TestCase):
                 ),
                 (
                     "drop_logdir_regular_or_dir_guard",
-                    "    if not (args.logdir.is_file() or args.logdir.is_dir()):\n",
+                    "    if not (path.is_file() or path.is_dir()):\n",
                     "    if False:\n",
                     [str(non_regular)],
                     True,

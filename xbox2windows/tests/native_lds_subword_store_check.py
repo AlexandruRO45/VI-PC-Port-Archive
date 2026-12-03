@@ -14,7 +14,14 @@ from native_vopc_cmp64_check import vopc
 
 SEED = 0x76543210
 DATA = 0x91a2b3c0
-CASES = ((0x1e, 4, 255), (0x1f, 4, 65535), (0x1f, 5, 65535))
+CASES = (
+    (0x1e, 4, 255, False),
+    (0x1f, 4, 65535, False),
+    (0x1f, 5, 65535, False),
+    (0xa0, 4, 255, True),
+    (0xa1, 4, 65535, True),
+    (0xa1, 5, 65535, True),
+)
 
 
 def program(opcode, offset, *, gds=False, data1=0, dst=0, contend=False):
@@ -22,7 +29,7 @@ def program(opcode, offset, *, gds=False, data1=0, dst=0, contend=False):
     # Lanes 0 and 2 perform the subword store, at distinct byte addresses.
     code = [0xbe810380, 0xf40c0200, 0xfa000000, 0xbf8cc07f,
             vop2(0x16, 8, 130, 0), vmove(9, 128),
-            vop2(0x1a, 10, 130, 8), vop2(0x1b, 11, 131 if opcode == 0x1e else 130, 0),
+            vop2(0x1a, 10, 130, 8), vop2(0x1b, 11, 131 if opcode in (0x1e, 0xa0) else 130, 0),
             vop2(0x1c, 11, 266, 11),
             vmove(12, 255), SEED, vmove(13, 255), DATA,
             vop2(0x1c, 13, 256, 13)]
@@ -61,7 +68,7 @@ def compile_shader(cli, sdk, work, opcode, offset, **encoding):
 SSA = r'%[-\w.]+'
 
 
-def check_shape(dump, offset, mask):
+def check_shape(dump, offset, mask, high=False):
     definitions = dict(re.findall(rf'^\s*({SSA}) = (.+)$', dump, re.M))
     operations = re.findall(rf'^\s*({SSA}) = cmpxchg i32 addrspace\(3\)\* ({SSA}), i32 ({SSA}), i32 ({SSA}) monotonic monotonic$', dump, re.M)
     assert len(operations) == 1 and 'atomicrmw' not in dump, dump
@@ -82,7 +89,12 @@ def check_shape(dump, offset, mask):
     low, = operands(shift, rf'shl i32 ({SSA}), 3')
     operands(low, rf'and i32 {re.escape(address)}, 3')
     data, = operands(insert, rf'shl i32 ({SSA}), {re.escape(shift)}')
-    operands(data, rf'and i32 {SSA}, {mask}')
+    if high and mask == 65535 and definitions[data].startswith('lshr '):
+        operands(data, rf'lshr i32 {SSA}, 16')
+    else:
+        masked, = operands(data, rf'and i32 ({SSA}), {mask}')
+        if high:
+            operands(masked, rf'lshr i32 {SSA}, 16')
 
     # Trace both loop inputs and verify the retry and predicate edges.
     initial, entry, observed, label = operands(
@@ -117,15 +129,15 @@ def check_shape(dump, offset, mask):
 
 
 def controls(cli, sdk, work):
-    for opcode, offset, mask in CASES:
+    for opcode, offset, mask, high in CASES:
         # The odd halfword fixture documents the alignment branch and skip.
         shader, run = compile_shader(cli, sdk, work, opcode, offset)
         assert run.returncode == 0, (opcode, offset, run.stdout, run.stderr)
         dump = subprocess.run([Path(sdk) / 'dxc.exe', '-dumpbin', shader], capture_output=True,
                               text=True, timeout=30, check=True).stdout
-        check_shape(dump, offset, mask)
+        check_shape(dump, offset, mask, high)
     for opcode, options, diagnostic in (
-        (0xa1, {}, 'unsupported local DS opcode 161'),
+        (0x22, {}, 'unsupported local DS opcode 34'),
         (0x1e, {'gds': True}, 'expected a local DS instruction with GDS clear'),
         (0x1f, {'data1': 1}, 'invalid local DS register tuple'),
         (0x1e, {'dst': 1}, 'invalid local DS register tuple'),
@@ -140,8 +152,8 @@ def hardware(cli, sdk, work, renderer, adapter):
     wave = render(renderer, adapter, '--shader-wave32')
     assert wave.returncode == 0, (wave.stdout, wave.stderr)
     initial = [0] * TEXELS
-    for opcode, offset, mask, contend in (
-        *(case + (False,) for case in CASES), (0x1e, 4, 255, True),
+    for opcode, offset, mask, high, contend in (
+        *(case + (False,) for case in CASES), (0x1e, 4, 255, False, True),
     ):
         shader, run = compile_shader(cli, sdk, work, opcode, offset, contend=contend)
         assert run.returncode == 0, (opcode, offset, run.stdout, run.stderr)
@@ -153,10 +165,11 @@ def hardware(cli, sdk, work, renderer, adapter):
             result = bytearray(words(SEED))
             for lane in (4 * x, 4 * x + 2):
                 start = (lane & 2) + offset - 4
+                value = ((DATA | lane) >> 16) if high else (DATA | lane)
                 if mask == 255:
-                    result[start] = (DATA | lane) & 255
+                    result[start] = value & 255
                 elif start % 2 == 0:
-                    result[start:start + 2] = words(DATA | lane)[:2]
+                    result[start:start + 2] = words(value)[:2]
             expected[x] = int.from_bytes(result, 'little')
         payload = work / 'texture.bin'
         payload.write_bytes(words(1 | FORMATS['add'], 0, *initial, *expected))

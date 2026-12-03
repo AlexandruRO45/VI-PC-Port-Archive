@@ -188,6 +188,7 @@
   "race.runsOnWindowsTip": "Every build counts as a {v} build, except Linux-only ones and those reports show running badly on {v}. Click again to show all.",
   "race.emptyRunsOn": "No build here has {n} reports yet showing it runs well on {what}.",
   "race.showAll": "Show all builds",
+  "race.more": "See all {n} ranked builds in the Lab",
 
   "effort.groundworkPct": "Groundwork {n}%",
   "effort.fps": "{n} FPS",

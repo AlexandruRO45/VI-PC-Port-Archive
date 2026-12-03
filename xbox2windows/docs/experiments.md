@@ -2,6 +2,10 @@
 
 New notes go in `docs/experiments/<topic>.md` (see [the folder guide](experiments/README.md)); this file keeps the older notes.
 
+## AMD draw and compute path pairing
+
+[Short-run A/B settings, sanitized comparison and source-built path checks](experiments/amd-draw-path-pair.md)
+
 ## EXEC mask copies and selects in acyclic pixel shaders
 
 [Mask provenance, base refusals and readbacks](experiments/native-pixel-acyclic-exec-masks.md)
@@ -10691,6 +10695,29 @@ those parameters unset and binds only the constants. A sampler-heap flag
 without the resource-heap flag is still refused. Such a wide root requires
 `constants-only`: a marker published before the binding proof stays refused
 until it is republished, while a root of constants only still accepts it.
+
+The title's slot 86 `DispatchMesh` requests also arrive without a pixel stage.
+`--prove-mesh-srv-table DXC --mesh-srv-plan PLAN` accepts a profile-6 marker
+whose plan names each desktop `t0..tN-1` buffer SRV and the guest root
+parameter and 32-byte table record (or root SRV) it came from. The publisher
+dumps only the mesh stage, rejects a `createHandleFromHeap` read, requires the
+desktop DXIL to bind exactly the planned byte SRVs, and refuses a plan entry
+outside its root parameter. The runtime builds a synthetic root from the plan
+and `bind_native_mesh86` resolves every record; an unusable record refuses the
+draw. PS-full profiles keep their version-1/2/3/4/5 bytes.
+
+On the 2026-12-01 slot 86 cache, 987 of 3,876 requests have an empty `.ps86`;
+614 of those reached the heap proof and now publish profile 6 when their mesh
+stage has no direct heap read (for example request `08dc8a7b1c8fd5da`, seven
+SRVs and a mesh-only `b0` block). The source-built
+`startup_mesh86_psless_{warp,hardware}` fixture publishes one root SRV, reads
+`0x12345678` from it in the mesh stage and writes D16 depth 0.5. Hardware runs
+the mesh pipeline without a pixel stage. In-box WARP removes the device when a
+PS-less mesh pipeline dispatches into depth, so the runtime adds an empty pixel
+stage for software adapters while preserving the absence of color writes. Both
+the direct and ExecuteIndirect paths now pass on WARP `10.0.26100.10068` and
+write depth `0x8000`; `0x7fff` is also accepted as the adjacent rendering of
+32767.5.
 
 At each slot 61 `ExecuteIndirect`, the runtime reads the window's slots from
 the title's bound shader-visible heap, the same 32-byte view tokens the slot 57

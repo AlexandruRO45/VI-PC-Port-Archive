@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Launcher code: changes go through @OreoFR (see AGENTS.md).
 """Mandy Launcher (formerly Leonida): a desktop window to start the port, set its options and look after it.
 
 Pages: Play (the PLAY button, the launcher's output and the state), Settings (game and data folders, the switches of

@@ -189,6 +189,22 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
     std::map<unsigned,string> texture_heap_fetches;
     // The heap slot an eight-dword descriptor fetch read, by the pc of that fetch.
     std::map<unsigned,string> heap_descriptor_slots;
+    // The same slot when the fetch offset was a compile-time constant.
+    std::map<unsigned,unsigned> heap_descriptor_slot_values;
+    // The fetch's byte index when it was a compile-time constant; a fixed s_load folds it into
+    // each destination symbol's offset, so the word index is relative to this base.
+    std::map<unsigned,unsigned> heap_descriptor_slot_offsets;
+    // Values known to be constants, keyed by the SSA text an SGPR holds.
+    std::map<string,unsigned> known_words;
+    const auto constant_word=[&](const string &text)->std::optional<unsigned> {
+        if (const auto known=known_words.find(text); known!=known_words.end()) return known->second;
+        if (text.empty() || text.find_first_not_of("0123456789")!=string::npos) return {};
+        try {
+            const auto value=std::stoull(text);
+            if (value<=UINT32_MAX) return static_cast<unsigned>(value);
+        } catch (const std::exception&) {}
+        return {};
+    };
     // heap_tokens: the heap descriptor loads at a byte offset in heap_entry_offsets (a multiple of the 32-byte
     // descriptor size), by pc, with that offset.
     if (layout.heap_tokens && !layout.validate_uint_heap_reads)
@@ -330,6 +346,106 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         const auto bits=i.enc==Encoding::Sop2 && i.dst<106 ? root_bits(i) : std::nullopt;
         alu.arithmetic(i,state);
         if (bits) root_values.emplace(alu.read(i.dst),*bits);
+    };
+    // Guest V# words read numerically from an eight-dword heap fetch. The runtime supplies a
+    // 1024-entry table of the fetched descriptors; the load is bounds-checked in the table.
+    unsigned descriptor_word_root=~0u;
+    const auto descriptor_table_root=[&]() {
+        if (descriptor_word_root!=~0u) return descriptor_word_root;
+        for (const auto &input : layout.root_inputs) {
+            if (input.root_address || input.constant_count) continue;
+            if (root.NumParameters && (input.root_parameter>=root.NumParameters ||
+                root.pParameters[input.root_parameter].ParameterType!=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE))
+                continue;
+            descriptor_word_root=input.root_parameter;
+            return descriptor_word_root;
+        }
+        refuse(alu.graphics_pc,"mesh descriptor word table requires a guest descriptor table");
+        return 0u;
+    };
+    std::map<std::pair<unsigned,unsigned>,string> descriptor_word_values;
+    const auto descriptor_word=[&](const Inst &op,unsigned reg)->std::optional<string> {
+        if (reg>=106) return {};
+        const auto &sym=state[reg];
+        if (sym.type!=Symbol::Type::indexed_descriptor || sym.value!=compute_resource_heap || (sym.offset&3)) return {};
+        unsigned word=sym.offset/4;
+        if (const auto base=heap_descriptor_slot_offsets.find(sym.definition); base!=heap_descriptor_slot_offsets.end()) {
+            if (sym.offset<base->second || sym.offset-base->second>=32) return {};
+            word=(sym.offset-base->second)/4;
+        } else if (sym.offset>=32) return {};
+        string slot;
+        if (const auto fetch=heap_descriptor_slots.find(sym.definition); fetch!=heap_descriptor_slots.end())
+            slot=fetch->second;
+        else return {};
+        const auto key=std::make_pair(sym.definition,word);
+        if (const auto hit=descriptor_word_values.find(key); hit!=descriptor_word_values.end()) return hit->second;
+        const auto root=descriptor_table_root();
+        emitter.result.mesh_descriptor_word_table=root;
+        const auto fixed=heap_descriptor_slot_values.find(sym.definition);
+        if (fixed!=heap_descriptor_slot_values.end() && fixed->second>=1024)
+            refuse(op.pc,"mesh descriptor word slot outside 1024");
+        const auto index=ir.binary("add",ir.binary("shl",slot,"3"),to_string(word));
+        const auto in_range=alu.cmp("ult",index,"8192");
+        const auto safe=alu.select(in_range,index,"0");
+        const auto table=ir.handle({0,0,10,5,1,0,1,false,2});
+        const auto raw=ir.value("extractvalue %dx.types.ResRet.i32 "+alu.load_buffer(table,safe,false,1)+", 0");
+        const auto value=alu.select(in_range,raw,"0");
+        descriptor_word_values.emplace(key,value);
+        return value;
+    };
+    // The scalar operations that consume a V# word as data. A raw descriptor word is never
+    // numeric: only these named reads may leave the table.
+    const auto descriptor_numeric=[&](const Inst &op)->bool {
+        const bool compare=op.name.rfind("s_cmp_",0)==0;
+        if (!compare && op.dst>=106) return false;
+        if (op.name!="s_bfe_u32" && op.name!="s_and_b32" && op.name!="s_or_b32" &&
+            op.name!="s_xor_b32" && op.name!="s_lshr_b32" && op.name!="s_lshl_b32" && !compare)
+            return false;
+        auto first=descriptor_word(op,op.src[0]);
+        auto second=descriptor_word(op,op.src[1]);
+        if (!first && !second) return false;
+        if (compare) {
+            if (!first) first=alu.operand32(op,op.src[0]);
+            if (!second) second=alu.operand32(op,op.src[1]);
+            const auto suffix=op.name.substr(6);
+            string predicate;
+            if (suffix=="eq_i32" || suffix=="eq_u32") predicate="eq";
+            else if (suffix=="lg_i32" || suffix=="lg_u32") predicate="ne";
+            else if (suffix=="lt_i32") predicate="slt";
+            else if (suffix=="le_i32") predicate="sle";
+            else if (suffix=="gt_i32") predicate="sgt";
+            else if (suffix=="ge_i32") predicate="sge";
+            else if (suffix=="lt_u32") predicate="ult";
+            else if (suffix=="le_u32") predicate="ule";
+            else if (suffix=="gt_u32") predicate="ugt";
+            else if (suffix=="ge_u32") predicate="uge";
+            else refuse(op.pc,"unsupported mesh descriptor word comparison");
+            const auto result=alu.cmp(predicate,*first,*second);
+            alu.write(128,ir.value("zext i1 "+result+" to i32"));
+            return true;
+        }
+        if (!first) first=alu.operand32(op,op.src[0]);
+        if (!second) second=alu.operand32(op,op.src[1]);
+        string value, scc;
+        if (op.name=="s_bfe_u32") {
+            const auto field=constant32(op,op.src[1]);
+            if (!field) refuse(op.pc,"mesh descriptor word bitfield requires a constant field");
+            const unsigned offset=*field&31, width=(*field>>16)&127;
+            if (!width || offset+width>32) refuse(op.pc,"invalid mesh descriptor word bitfield");
+            value=ir.binary("lshr",*first,to_string(offset));
+            if (width<32) value=ir.binary("and",value,to_string((Word{1}<<width)-1));
+        } else {
+            const auto kind=op.name=="s_and_b32" ? "and" : op.name=="s_or_b32" ? "or" :
+                op.name=="s_xor_b32" ? "xor" : op.name=="s_lshl_b32" ? "shl" : "lshr";
+            const auto shift=op.name=="s_lshl_b32" || op.name=="s_lshr_b32";
+            value=ir.binary(kind,shift ? *first : *first, shift ? ir.binary("and",*second,"31") : *second);
+        }
+        scc=ir.value("zext i1 "+alu.cmp("ne",value,"0")+" to i32");
+        const auto next=transfer(op,state,!layout.wave32,true,false,true);
+        alu.write(op.dst,value);
+        alu.write(128,scc);
+        state=next;
+        return true;
     };
     // The f32 V_CMPX predicates with an fcmp in the shared compare. f and tru,
     // which give a constant EXEC, and class stay refused.
@@ -2411,6 +2527,10 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                     // keeps refusing until then.
                     const auto slot=ir.binary("lshr",bytes,"5");
                     heap_descriptor_slots[pc]=immediate ? ir.binary("add",slot,to_string(immediate>>5)) : slot;
+                    if (const auto fixed=constant_word(bytes)) {
+                        heap_descriptor_slot_values[pc]=(*fixed+immediate)>>5;
+                        heap_descriptor_slot_offsets[pc]=*fixed+immediate;
+                    }
                 }
             } else {
                 const auto offset=alu.graphics_registers.find(load.b>>25);
@@ -2575,6 +2695,57 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             const auto fetch=heap_fetches.find(sym.definition);
             if (fetch!=heap_fetches.end()) {
                 slot=root_heap_slot(fetch->second);
+            } else {
+                const auto stored=heap_descriptor_slots.find(sym.definition);
+                if (stored==heap_descriptor_slots.end())
+                    refuse(pc,"mesh image load lacks a heap descriptor fetch");
+                slot=stored->second;
+            }
+            ir.features|=0x40000000;
+            const auto handle=ir.heap_handle(slot,1,1033);
+            const auto x=alu.read(256+(i.b&255));
+            const auto load=ir.invoke("%dx.types.ResRet.f32","textureLoad.f32",66,
+                {{"%dx.types.Handle",handle},{"i32","0"},{"i32",x},{"i32","undef"},{"i32","undef"},
+                 {"i32","undef"},{"i32","undef"},{"i32","undef"}},"nounwind readonly");
+            for (unsigned j=0;j<3;++j) {
+                const auto value=ir.value("extractvalue %dx.types.ResRet.f32 "+load+", "+to_string(j));
+                const auto dst=256+i.dst+j;
+                alu.write(dst,ir.value("bitcast float "+value+" to i32"));
+                if (!full_exec) partial_writes.insert(dst);
+            }
+        } else if (i.enc==Encoding::Image && i.op==0 && !layout.texture_heap_slot_map &&
+                   (full_exec || exec_skip)) {
+            // A full V# fetched from the resource heap drives one 1D UNORM load
+            // of three channels at a VGPR coordinate. The runtime descriptor
+            // heap slot holds the guest texture descriptor, so this needs no
+            // slot map; the eight-dword fetch above recorded the slot.
+            const unsigned dim=(i.a>>3)&7, mask=(i.a>>8)&15;
+            const auto base=((i.b>>16)&31)*4;
+            const auto sym=state[base];
+            if (dim!=0 || mask!=7 || !(i.a&0x1000) || (i.a&0x3c040) || (i.b&0xffe00000u) ||
+                (i.b&0x3c000000u) || base+8>106 || i.dst>252 ||
+                sym.type!=Symbol::Type::indexed_descriptor || sym.value!=compute_resource_heap ||
+                sym.offset ||
+                (!heap_fetches.count(sym.definition) && !heap_descriptor_slots.count(sym.definition)))
+                refuse(pc,"unsupported mesh image load or descriptor");
+            for (unsigned j=1;j<8;++j) {
+                auto expected=sym;
+                expected.offset=4*j;
+                if (!(expected==state[base+j])) refuse(pc,"overwritten mesh texture descriptor");
+            }
+            string slot;
+            const auto fetch=heap_fetches.find(sym.definition);
+            if (fetch!=heap_fetches.end()) {
+                const auto &guard=fetch->second;
+                const auto &read=guard.selector;
+                const auto entry=std::find_if(root_values.begin(),root_values.end(),[&](const auto &x) {
+                    return x.second.selector.root_parameter==read.root_parameter &&
+                           x.second.selector.dword==read.dword &&
+                           !x.second.selector.shift && x.second.selector.mask==~0u;
+                });
+                if (entry==root_values.end()) refuse(pc,"missing mesh heap selector");
+                emitter.result.mesh_heap_reads.push_back(read);
+                slot=ir.binary("and",entry->first,to_string(read.mask));
             } else {
                 const auto stored=heap_descriptor_slots.find(sym.definition);
                 if (stored==heap_descriptor_slots.end())
@@ -3018,6 +3189,8 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             const auto old=alu.operand32(i,i.dst);
             alu.write(i.dst,i.name=="s_bitset0_b32" ? ir.binary("and",old,ir.binary("xor",bit,"4294967295")) :
                       ir.binary("or",old,bit));
+        } else if (descriptor_numeric(i)) {
+            // The descriptor word was materialized from the runtime table.
         } else if (i.enc==Encoding::Sopk && iname.rfind("s_cmpk_",0)==0) {
             // SCC = S0 <op> SIMM16, with the immediate zero-extended for the u32 forms and
             // sign-extended for the i32 forms; S0 is unchanged. Only an SGPR is compared:
@@ -3162,9 +3335,13 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         } else if (i.name=="s_movk_i32" && i.dst<106) {
             alu.arithmetic(i,state);
             state=transfer(i, state, !layout.wave32, true, false, true);
+            known_words[alu.read(i.dst)]=static_cast<unsigned>(static_cast<std::int16_t>(i.a));
         } else if (i.name=="s_mov_b32" && i.dst<106) {
             const auto provenance=source(i,i.src[0],state);
-            if (auto value=constant32(i,i.src[0])) alu.write(i.dst,to_string(*value));
+            if (auto value=constant32(i,i.src[0])) {
+                alu.write(i.dst,to_string(*value));
+                known_words[alu.read(i.dst)]=*value;
+            }
             else if (i.src[0]<=107) {
                 const auto source=alu.graphics_registers.find(i.src[0]<106 ? i.src[0] : vcc_words+i.src[0]-106);
                 alu.write(i.dst,source==alu.graphics_registers.end() ? string{} : source->second);
@@ -3266,6 +3443,15 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 const auto value=ir.binary(i.name=="s_lshl_b32" ? "shl" : i.name=="s_lshr_b32" ? "lshr" :
                                            i.name=="s_or_b32" ? "or" : i.name=="s_xor_b32" ? "xor" : "and",
                                            a,shift ? ir.binary("and",b,"31") : b);
+                const auto av=constant_word(a);
+                const auto bv=constant_word(b);
+                if (av && bv) {
+                    if (i.name=="s_and_b32") known_words[value]=*av & *bv;
+                    if (i.name=="s_or_b32") known_words[value]=*av | *bv;
+                    if (i.name=="s_xor_b32") known_words[value]=*av ^ *bv;
+                    if (i.name=="s_lshl_b32") known_words[value]=*av << (*bv & 31);
+                    if (i.name=="s_lshr_b32") known_words[value]=*av >> (*bv & 31);
+                }
                 if (i.name=="s_lshl_b32" && a==wave_number && constant32(i,i.src[1])==(layout.wave32 ? 5u : 6u))
                     wave_bases.insert(value);
                 const auto imm=constant32(i,i.src[1]);

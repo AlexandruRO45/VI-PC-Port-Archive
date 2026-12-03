@@ -10,6 +10,12 @@ import tempfile
 import startup_mesh57_skeleton_check as fixture
 
 
+PROBE_BEGIN = "descriptor SRV write probe: begin"
+PROBE_FIRST = "descriptor SRV write probe: first buffer view accepted"
+PROBE_SECOND = "descriptor SRV write probe: second buffer view accepted"
+PROBE_SUCCESS = "descriptor SRV write probe: two buffer views and RTV accepted"
+
+
 def run_case(directory, consumer, adapter, label, expected, forwarded, scenario=None, stderr_contains=None,
              allow_published=False):
     output = directory / "pixels.bin"
@@ -45,24 +51,55 @@ def run_case(directory, consumer, adapter, label, expected, forwarded, scenario=
             y, x = divmod(index // 4, fixture.SIDE)
             raise AssertionError(
                 f"{label}: pixel ({x}, {y}) expected {expected[index:index + 4].hex()}, "
-                f"got {actual[index:index + 4].hex()}"
+                f"got {actual[index:index + 4].hex()}\nstdout:\n{run.stdout}\nstderr:\n{run.stderr}"
             )
     print(f"{label}: {len(expected) // 4} pixels matched, {forwarded} forwarded mesh calls, argument guards intact")
     return 0
 
 
-def publish(directory, consumer, adapter, mesh=fixture.MESH_R1):
+def publish(directory, consumer, adapter, mesh=fixture.MESH_R1, verify=True):
     directory.mkdir(parents=True, exist_ok=True)
     status, published = fixture.publish_request(directory, consumer, adapter, mesh=mesh)
     if status:
         return status, None
     cache, key, _ = published
-    result = fixture.G.translate_request(str(cache), key)
-    assert result == "ok", result
+    if verify:
+        result = fixture.G.translate_request(str(cache), key)
+        assert result == "ok", result
     (directory / "root.bin").write_bytes((cache / f"req_{key:016x}.root").read_bytes())
     (directory / "ms.bin").write_bytes(fixture.code(mesh))
     (directory / "ps.bin").write_bytes(fixture.code(fixture.PIXEL))
     return 0, (cache, key)
+
+
+def descriptor_srv_write_probe(directory, consumer, adapter):
+    env = os.environ.copy()
+    env["X2W_TEST_MESH57_EXCHANGE"] = str(directory)
+    env["X2W_TEST_MESH57_SCENARIO"] = "descriptor-srv-write-probe"
+    run = subprocess.run([consumer, adapter, "mesh57-runtime"], env=env, capture_output=True, text=True)
+    if run.returncode == 77:
+        print(run.stdout, end="")
+        return 77
+    if run.returncode == 0:
+        assert all(marker in run.stdout for marker in (PROBE_BEGIN, PROBE_FIRST, PROBE_SECOND, PROBE_SUCCESS)), (
+            f"descriptor SRV write probe returned zero without its full success transcript\n"
+            f"stdout:\n{run.stdout}\nstderr:\n{run.stderr}"
+        )
+        print(PROBE_SUCCESS)
+        return "capable"
+    if adapter == "warp" and run.returncode == 2173:
+        assert PROBE_BEGIN in run.stdout and PROBE_FIRST in run.stdout and PROBE_SUCCESS not in run.stdout, (
+            f"descriptor SRV write probe returned 2173 without proving the first view and stopping before success\n"
+            f"stdout:\n{run.stdout}\nstderr:\n{run.stderr}"
+        )
+        reached = [marker for marker in (PROBE_BEGIN, PROBE_FIRST, PROBE_SECOND) if marker in run.stdout]
+        print("two table entries: skipped after the independent probe returned 2173; "
+              f"reached: {', '.join(reached)}")
+        return "unsupported"
+    raise AssertionError(
+        f"descriptor SRV write probe: general failure, exit {run.returncode}\n"
+        f"stdout:\n{run.stdout}\nstderr:\n{run.stderr}"
+    )
 
 
 def check(directory, consumer, adapter):
@@ -110,6 +147,21 @@ def check(directory, consumer, adapter):
         finally:
             artifact.write_bytes(bytecode)
     status = run_case(one, consumer, adapter, "compiled pair restored", pixels, 1, allow_published=True)
+    if status:
+        return status
+
+    # Source-built descriptor-word table: title heap slot 1 holds a raw V#. The mesh exports a fixed
+    # triangle from clip (0, 15/16), (0, 0) and (1, 0); red carries V# word 2, which is
+    # (768 - 1) >> 2 = 191, and green is 64 only when V# word 5 is nonzero.
+    words_case = directory / "descriptor-words"
+    status, published = publish(words_case, consumer, adapter, mesh=fixture.MESH_DESCRIPTOR, verify=False)
+    if status:
+        return status
+    (words_case / "geometry.bin").write_bytes(fixture.buffer(points, colours, words))
+    descriptor_pixels = b"".join(bytes(pixel) for pixel in fixture.rasterise(
+        [(16, 1), (16, 16), (32, 16)], [(191, 64, 0, 255)], [(0, 1, 2)], 3, 1))
+    status = run_case(words_case, consumer, adapter, "descriptor words", descriptor_pixels, 1,
+                      "descriptor-words")
     if status:
         return status
 
@@ -179,17 +231,14 @@ def check(directory, consumer, adapter):
         return status
     (two / "geometry.bin").write_bytes(fixture.buffer(points, [(255, 0, 0, 255)] * len(points), words))
     (two / "geometry2.bin").write_bytes(fixture.buffer(points, colours, words))
-    if adapter == "warp":
-        # The CI WARP build (10.0.26100.33648) faults with exit code 2173 when the runtime
-        # writes the second descriptor's view token; the same fixture passes on the local
-        # WARP build and on the RX 9060 XT, which keep this coverage.
-        print("two table entries: skipped on WARP (descriptor write fault in the CI WARP build)")
-    else:
-        status = run_case(two, consumer, adapter, "two table entries", pixels, 1, "two-views",
-                          allow_published=True)
-        if status:
-            return status
-    return 0
+    capability = descriptor_srv_write_probe(directory, consumer, adapter)
+    if capability == 77:
+        return 77
+    if capability == "unsupported":
+        return 0
+    assert capability == "capable", f"two table entries: unknown capability result {capability!r}"
+    return run_case(two, consumer, adapter, "two table entries", pixels, 1, "two-views",
+                    allow_published=True)
 
 
 def main():

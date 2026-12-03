@@ -494,6 +494,9 @@ const LAB_SORTS = {
   fps: (a, b) => (b.gta?.fps ?? -1) - (a.gta?.fps ?? -1) || byLabScore(a, b),
 };
 
+// The main page's race shows the first 10 cards in the picked sort (owner, 2026-12-03); the Lab page lists them all.
+const RACE_MAX = 10;
+
 function renderRace() {
   const { ranked, waiting } = labViews(state.rt);
   // "Runs on": only builds whose labels say they run on the picked brand and system. Ranks stay the race's own.
@@ -504,7 +507,9 @@ function renderRace() {
   const empty = picked.length
     ? `<li class="empty">${esc(t('race.emptyRunsOn', { what: picked.join(' + '), n: LAB_GPU_MIN_REPORTS }))} <button class="runs-on-clear" type="button" data-runs-on-clear>${esc(t('race.showAll'))}</button></li>`
     : `<li class="empty">${esc(t('race.emptyMeasured', { n: LAB_MIN_TESTERS }))}</li>`;
-  $('#race-list').innerHTML = (list.map((v) => labCard(v, ranked.indexOf(v) + 1)).join('') || empty) +
+  const more = list.length > RACE_MAX
+    ? `<li class="race-more"><a class="lab-btn" href="lab/#builds">${esc(t('race.more', { n: list.length }))}</a></li>` : '';
+  $('#race-list').innerHTML = (list.slice(0, RACE_MAX).map((v) => labCard(v, ranked.indexOf(v) + 1)).join('') || empty) + more +
     (wait.length ? labWaiting(wait) : '') + labNuked(state.data.nukedBuilds || []);
   observeBars();
 }

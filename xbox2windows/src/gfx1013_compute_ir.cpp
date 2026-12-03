@@ -33,6 +33,15 @@ LocalDataAccess decode_local_data(uint32_t instruction, uint32_t operands) {
         access.read_bits = op <= 0x3a ? 8 : 16;
         access.read_signed = (op & 1) != 0;
         break;
+    case 0xa0: access.store_bits = 8; access.store_d16_hi = true; break; // write_b8_d16_hi
+    case 0xa1: access.store_bits = 16; access.store_d16_hi = true; break; // write_b16_d16_hi
+    case 0xa2: case 0xa3: case 0xa4: case 0xa5: // u8_d16, u8_d16_hi, i8_d16, i8_d16_hi
+        access.read = true;
+        access.read_bits = 8;
+        access.read_signed = op >= 0xa4;
+        access.read_d16 = true;
+        access.read_destination_shift = (op & 1) ? 16 : 0;
+        break;
     case 0xa6: case 0xa7: // u16_d16, u16_d16_hi
         access.read = true;
         access.read_bits = 16;
@@ -77,9 +86,12 @@ static std::string lower_lds(uint32_t instruction, uint32_t operands) {
         // Skip odd effective halfword addresses because guest behavior is unverified.
         if (access.store_bits == 16)
             out += "if ((ds_addr & 1u) == 0u) { ";
+        const std::string data_expr = access.store_d16_hi
+            ? "(v" + std::to_string(access.data0) + " >> 16u)"
+            : "v" + std::to_string(access.data0);
         out += "uint shift = (ds_addr & 3u) << 3u; "
                "uint clear_mask = ~(" + mask + " << shift); "
-               "uint insert_bits = (v" + std::to_string(access.data0) + " & " + mask + ") << shift; "
+               "uint insert_bits = (" + data_expr + " & " + mask + ") << shift; "
                "uint word_index = ds_addr >> 2u; "
                "uint observed = lds[word_index]; uint old_word; "
                "[allow_uav_condition] do { "
@@ -105,8 +117,10 @@ static std::string lower_lds(uint32_t instruction, uint32_t operands) {
         else
             out += "field &= " + std::to_string(mask) + "u; ";
         if (access.read_d16) {
+            if (access.read_signed)
+                out += "field &= 65535u; ";
             const auto bit = access.read_destination_shift;
-            out += dst + " = (" + dst + " & " + std::to_string(~(mask << bit)) +
+            out += dst + " = (" + dst + " & " + std::to_string(~(0xffffu << bit)) +
                    "u) | (field << " + std::to_string(bit) + "u); ";
         } else {
             out += dst + " = field; ";
