@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T13:20:05Z",
+  "generated_at": "2026-12-03T13:24:08Z",
   "counts": {
     "total_open_scanned": 899,
-    "gate_passing_candidates": 435,
-    "needing_tests": 163,
+    "gate_passing_candidates": 436,
+    "needing_tests": 164,
     "ready_to_merge": 15,
-    "llm_cached": 163,
-    "llm_calls_this_run": 0
+    "llm_cached": 164,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -3414,6 +3414,38 @@
         "max_vgpr now drops to 0 when no V_MOVREL/V_SWAPREL is present; confirm nothing else consumes it and output is unchanged",
         "Block layout DFS was rewritten (mark-on-enter, single edge buffer); layout order equivalence is asserted only by one small unit test",
         "Diff is truncated before the hoisting and split.rs changes, so those parts could not be reviewed"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3645,
+      "title": "Recompiler: compact DXIL bitcode tables, types, and interned constants",
+      "url": "https://github.com/xcl-dev/xcl/pull/3645",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "cecb518680e7d199b14cc9c30eb67f1c330d788f",
+      "updated_at": "2026-12-03T13:10:53Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 1,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify the DXIL bitcode output still parses and validates with DXC for representative shaders, and that the BitWriter reports overflow errors instead of corrupting the stream. Confirm the ArrayChar6 and MODULE_CODE_FUNCT",
+      "red_flags": [
+        "Diff is truncated mid-hunk in core_tests.rs, so the full change set cannot be reviewed",
+        "core_tests.rs edits add instructions to the rodata-omission fixtures, which may change what those tests exercise",
+        "Type pruning and constant regrouping alter emitted bitcode layout; validate against DXC output, not only the unit tests"
       ],
       "triaged_by": "claude-haiku-5-5"
     },

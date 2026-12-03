@@ -1715,6 +1715,20 @@
       "test_tier": 1,
       "testing_hint": "Run fma_mix_f16_results_default_to_round_to_nearest_even on a wave32-capable GPU with DXC present. Check that the mixlo and mixhi results match in both direct DXIL and HLSL, including 3075.0 giving 0x6A02 and 65520.0 giv"
     },
+    "3645:cecb518680e7d199b14cc9c30eb67f1c330d788f": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-hunk in core_tests.rs, so the full change set cannot be reviewed",
+        "core_tests.rs edits add instructions to the rodata-omission fixtures, which may change what those tests exercise",
+        "Type pruning and constant regrouping alter emitted bitcode layout; validate against DXC output, not only the unit tests"
+      ],
+      "test_tier": 1,
+      "testing_hint": "Verify the DXIL bitcode output still parses and validates with DXC for representative shaders, and that the BitWriter reports overflow errors instead of corrupting the stream. Confirm the ArrayChar6 and MODULE_CODE_FUNCT"
+    },
     "3646:5f7f461fbd2eb0428dff962c0417a37c47ca3b1e": {
       "gpu_targets": [
         "nvidia",
