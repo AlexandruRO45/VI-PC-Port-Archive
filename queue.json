@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T13:15:35Z",
+  "generated_at": "2026-12-03T13:17:02Z",
   "counts": {
     "total_open_scanned": 899,
-    "gate_passing_candidates": 433,
-    "needing_tests": 162,
+    "gate_passing_candidates": 434,
+    "needing_tests": 163,
     "ready_to_merge": 14,
-    "llm_cached": 162,
-    "llm_calls_this_run": 0
+    "llm_cached": 163,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -4535,6 +4535,38 @@
         "Diff is truncated mid-test; the index file lock and the remaining unit tests cannot be reviewed from the excerpt",
         "No eviction and a 32 GiB default cap could fill disk without warning",
         "Cache validity depends only on path, size and mtime; same-mtime content changes or CACHE_VERIFY=0 could serve stale bytes"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2827,
+      "title": "Recompiler: a program's HLSL has only the prelude functions it reaches",
+      "url": "https://github.com/xcl-dev/xcl/pull/2827",
+      "author": "Alox0099",
+      "base": "main",
+      "head_sha": "a59afc8dc572c6a7da8a1265f81267a44cf7b8c4",
+      "updated_at": "2026-12-03T13:14:36Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm the emitted DXIL is unchanged for a sample of programs while their HLSL shrinks, and that no program fails to compile after its preludes are trimmed. Run the new prelude split and reachability unit tests.",
+      "red_flags": [
+        "Test diff is truncated mid-statement ('prelude_items(PRELUDE).it'), so the full-prelude test may not compile or assert anything as written.",
+        "Claim that DXC drops unreached functions so DXIL is unchanged is not shown across the retail pack; a missed dependency would fail compilatio",
+        "Prelude is rebuilt from text by splitting on braces and comments; the split's exact-reassembly test covers only the two current preludes, so"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
