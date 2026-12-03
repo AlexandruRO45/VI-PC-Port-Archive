@@ -1880,20 +1880,6 @@
       "test_tier": 2,
       "testing_hint": "Trigger a device-removed DRED report with a node that has a breadcrumb count but a null pCommandHistory, and confirm no crash and an empty operations list. Run the dred_tests unit tests."
     },
-    "3721:630afdac479e44095356b32d466b7cf32b4d09c5": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "pso_async.rs adds manifest_recipe, track_used and on_use fields to bench structs, which the summary does not mention and appear unrelated to",
-        "abi_io_bytes reinterprets a u32 slice as bytes via raw pointer; correctness depends on a little-endian host, enforced only by a compile-time",
-        "Benchmark module is gated behind a feature flag, so the new throughput comparison will not run in default CI"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify that ordinary draw and dispatch bind constants reach the command-list arena byte-identical to the previous to_le_bytes path, and that the new abi_io_bytes unit test and the pipeline-resolution-bench feature build "
-    },
     "3722:64867b877244f30f46cc946d9791e3a43ffef607": {
       "gpu_targets": [
         "nvidia",

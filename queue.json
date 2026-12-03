@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T07:08:38Z",
+  "generated_at": "2026-12-03T07:11:57Z",
   "counts": {
     "total_open_scanned": 897,
     "gate_passing_candidates": 431,
-    "needing_tests": 163,
-    "ready_to_merge": 12,
-    "llm_cached": 163,
+    "needing_tests": 162,
+    "ready_to_merge": 13,
+    "llm_cached": 162,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1287,40 +1287,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3721,
-      "title": "D3D12.X: copy prepared ordinary bind constants directly to the arena",
-      "url": "https://github.com/xcl-dev/xcl/pull/3721",
-      "author": "bmjask",
-      "base": "main",
-      "head_sha": "630afdac479e44095356b32d466b7cf32b4d09c5",
-      "updated_at": "2026-12-03T02:06:37Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": false,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:shaders"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "lucsoft"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that ordinary draw and dispatch bind constants reach the command-list arena byte-identical to the previous to_le_bytes path, and that the new abi_io_bytes unit test and the pipeline-resolution-bench feature build ",
-      "red_flags": [
-        "pso_async.rs adds manifest_recipe, track_used and on_use fields to bench structs, which the summary does not mention and appear unrelated to",
-        "abi_io_bytes reinterprets a u32 slice as bytes via raw pointer; correctness depends on a little-endian host, enforced only by a compile-time",
-        "Benchmark module is gated behind a feature flag, so the new throughput comparison will not run in default CI"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3719,
       "title": "D3D12.X: a DRED list without a command history reports no operations",
       "url": "https://github.com/xcl-dev/xcl/pull/3719",
@@ -1595,7 +1561,7 @@
       "author": "CharlyRien",
       "base": "main",
       "head_sha": "7de960d31e2c0b101db6d675d124c5c385e19196",
-      "updated_at": "2026-12-03T07:06:57Z",
+      "updated_at": "2026-12-03T07:07:12Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3078,7 +3044,7 @@
       "author": "vasanex",
       "base": "main",
       "head_sha": "6c6c73b0d847c91dfb66fbf3a23c902012a86931",
-      "updated_at": "2026-12-02T17:03:05Z",
+      "updated_at": "2026-12-03T07:07:49Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5397,6 +5363,16 @@
       "checked_by": [
         "Foniass",
         "jsalzy"
+      ]
+    },
+    {
+      "number": 3721,
+      "title": "D3D12.X: copy prepared ordinary bind constants directly to the arena",
+      "url": "https://github.com/xcl-dev/xcl/pull/3721",
+      "head_sha": "630afdac479e44095356b32d466b7cf32b4d09c5",
+      "checked_by": [
+        "Foniass",
+        "lucsoft"
       ]
     }
   ]
