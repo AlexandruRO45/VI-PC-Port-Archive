@@ -572,6 +572,55 @@ class ZipToCloneTests(unittest.TestCase):
                                                            "missing/new.txt"]), ["dir", "file"])
 
 
+class ClearShaderCacheTests(unittest.TestCase):
+    """Tools > Clear shader cache: the data folder's cache-2 goes, the saves in data/ and anything else stay; refused
+    while the game runs."""
+
+    def make(self, root):
+        for rel in ("cache-2/images/leonida-image-1.dll", "cache-2/shaders/a.bin", "data/7952987A/saves/x/0",
+                    "leonida-settings.txt"):
+            path = os.path.join(root, *rel.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(b"x" * 1000)
+        os.chmod(os.path.join(root, "cache-2", "shaders", "a.bin"), 0o444)   # read-only, as some cache files are
+
+    def test_only_the_cache_goes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.make(tmp)
+            settings = launcher.normalise({"data_dir": tmp})
+            self.assertEqual(launcher.shader_cache_dir(settings), os.path.join(tmp, "cache-2"))
+            self.assertEqual(launcher.folder_size(launcher.shader_cache_dir(settings)), 2000)
+            done, message = launcher.clear_shader_cache(settings, running=lambda: False)
+            self.assertTrue(done, message)
+            self.assertFalse(os.path.exists(os.path.join(tmp, "cache-2")))
+            self.assertTrue(os.path.isfile(os.path.join(tmp, "data", "7952987A", "saves", "x", "0")))
+            self.assertTrue(os.path.isfile(os.path.join(tmp, "leonida-settings.txt")))
+            # Again: already empty, nothing else touched.
+            done, message = launcher.clear_shader_cache(settings, running=lambda: False)
+            self.assertTrue(done)
+            self.assertIn("already empty", message)
+
+    def test_refused_while_the_game_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.make(tmp)
+            done, message = launcher.clear_shader_cache(launcher.normalise({"data_dir": tmp}), running=lambda: True)
+            self.assertFalse(done)
+            self.assertIn("Close the game", message)
+            self.assertTrue(os.path.isdir(os.path.join(tmp, "cache-2", "images")))
+
+    def test_the_name_is_the_start_scripts(self):
+        script = (Path(launcher.REPO) / "scripts" / "play-d3d12.ps1").read_text(encoding="utf-8")
+        self.assertIn(f'$env:LEONIDA_CACHE_DIR = Join-Path $Data "{launcher.SHADER_CACHE}"', script)
+
+    def test_the_default_data_folder_and_sizes(self):
+        default = launcher.shader_cache_dir(launcher.normalise({}))
+        self.assertEqual(default, os.path.join(launcher.local_data_dir(), "Leonida", "d3d12", "cache-2"))
+        self.assertEqual(launcher.size_text(512), "512 B")
+        self.assertEqual(launcher.size_text(3 << 30), "3.0 GB")
+        self.assertEqual(launcher.size_text(1536 << 20), "1.5 GB")
+
+
 class OutputPumpTests(unittest.TestCase):
     """Issue #3175: with -Log off the runtime's stderr comes through the pipe, and the window's pump drained the whole
     queue in one turn with one insert per line, so the window stopped answering clicks while it caught up."""

@@ -324,5 +324,12 @@
   "Continue?": "Fortfahren?",
   "Where is your game?": "Wo ist dein Spiel?",
   "Choose the folder of your own copy, the one with {exe}.": "Wähle den Ordner deiner eigenen Kopie, den mit {exe}.",
-  "Choose game folder": "Spielordner wählen"
+  "Choose game folder": "Spielordner wählen",
+  "Clear shader cache": "Shader-Cache leeren",
+  "Deletes the shaders and pipelines made so far; your saves stay": "Löscht die bisher erstellten Shader und Pipelines; deine Spielstände bleiben",
+  "Close the game first: its cache is in use.": "Schließe zuerst das Spiel: sein Cache wird benutzt.",
+  "The shader cache is already empty.": "Der Shader-Cache ist schon leer.",
+  "The shader cache could not be deleted: {error}": "Der Shader-Cache konnte nicht gelöscht werden: {error}",
+  "Shader cache deleted. The next start makes it again, which takes a while.": "Shader-Cache gelöscht. Der nächste Start erstellt ihn neu, das dauert eine Weile.",
+  "This deletes {path} ({size}): the shaders and pipelines made so far. The next start makes them again, which takes a while (longer with Precompile every pipeline).\n\nYour saves are not touched.\n\nContinue?": "Das löscht {path} ({size}): die bisher erstellten Shader und Pipelines. Der nächste Start erstellt sie neu, das dauert eine Weile (länger mit „Jede Pipeline vorkompilieren“).\n\nDeine Spielstände bleiben unberührt.\n\nFortfahren?"
 }

@@ -204,8 +204,11 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
   or macOS, it says how to install Git and changes nothing. From a console,
   `python -I tools\leonida_launcher.py --update <folder>` asks before installing; `--install-git` answers yes.
 - **Tools**: update Leonida (as above), fetch NVIDIA's DLSS files (`d3d12\Get-NVIDIA-DLSS.cmd`, after a confirmation: about 70 MB from NVIDIA's
-  GitHub), rebuild the runtime (`d3d12\scripts\build-nvidia.ps1`), open the logs folder
-  (`%LOCALAPPDATA%\Leonida\logs`) and the screenshots folder. The two scripts are Windows only.
+  GitHub), rebuild the runtime (`d3d12\scripts\build-nvidia.ps1`), clear the shader cache (the data folder's `cache-2`,
+  `LEONIDA_CACHE_DIR` of `scripts\play-d3d12.ps1`: translated shaders, pipelines and the title's prepared images; after a
+  confirmation that gives its size, refused while the game runs; the saves in `data\` are not touched and the next start
+  makes it again), open the logs folder (`%LOCALAPPDATA%\Leonida\logs`) and the screenshots folder. The two scripts are
+  Windows only.
 - **About**: what the port is, that it runs your own copy, the credits (see `d3d12/README.md`) and the licence.
 
 ## The launcher and the F1 menu: which one wins

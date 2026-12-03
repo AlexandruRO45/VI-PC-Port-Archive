@@ -1579,6 +1579,49 @@ def data_root(settings: dict) -> str:
     return settings.get("data_dir", "").strip() or os.path.join(local_data_dir(), "Leonida", "d3d12")
 
 
+SHADER_CACHE = "cache-2"   # scripts/play-d3d12.ps1: LEONIDA_CACHE_DIR = <data>\cache-2 (made again at each start)
+
+
+def shader_cache_dir(settings: dict) -> str:
+    """The runtime's cache for PLAY's starts: translated shaders, pipelines, the title's prepared images."""
+    return os.path.join(data_root(settings), SHADER_CACHE)
+
+
+def folder_size(path: str) -> int:
+    """The bytes of the files under `path` (links not followed); 0 when it is not there."""
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(root, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def size_text(n: int) -> str:
+    """`n` bytes in the largest unit that keeps it at 1 or more: B, KB, MB or GB."""
+    for unit, scale in (("GB", 1 << 30), ("MB", 1 << 20), ("KB", 1 << 10)):
+        if n >= scale:
+            return f"{n / scale:.1f} {unit}"
+    return f"{n} B"
+
+
+def clear_shader_cache(settings: dict, running=None) -> tuple[bool, str]:
+    """Tools > Clear shader cache: deletes the data folder's cache-2 (shader_cache_dir), nothing else, the saves in
+    <data>/data included; the next start makes it again. Refused while the game runs. (done, message)."""
+    if (running or game_running)():
+        return False, t("Close the game first: its cache is in use.")
+    path = shader_cache_dir(settings)
+    if not os.path.isdir(path):
+        return True, t("The shader cache is already empty.")
+    try:
+        _remove_tree(path)
+    except OSError as exc:
+        return False, t("The shader cache could not be deleted: {error}", error=exc)
+    return True, t("Shader cache deleted. The next start makes it again, which takes a while.")
+
+
 def game_running(windows: bool = WINDOWS) -> bool:
     """Whether a runtime process (leonida.exe or its Smooth Motion copy) is running, started here or not."""
     try:
@@ -4343,6 +4386,8 @@ def run_gui() -> int:
                       self.play_diagnostic),
                      (t("Copy my info"), t("Your card, driver, Mandy version and options, to paste in a report"),
                       self.copy_info),
+                     (t("Clear shader cache"), t("Deletes the shaders and pipelines made so far; your saves stay"),
+                      self.clear_cache),
                      (t("Open the logs folder"), t("The files -Log and the diagnostic mode write"),
                       lambda: self.open(logs_dir())),
                      (t("Open the screenshots folder"), t("The F4 menu's screenshots, else the F9 captures"),
@@ -4361,6 +4406,24 @@ def run_gui() -> int:
 
         def rebuild(self):
             self.run_tool("build", t("the runtime build"), "Rebuilding the runtime")
+
+        def clear_cache(self):
+            """Tools > Clear shader cache: what and how much, a confirmation, then clear_shader_cache."""
+            self.collect_settings()
+            if self.process is not None or game_running():
+                messagebox.showinfo(t("Clear shader cache"), t("Close the game first: its cache is in use."))
+                return
+            path = shader_cache_dir(self.settings)
+            if not os.path.isdir(path):
+                messagebox.showinfo(t("Clear shader cache"), t("The shader cache is already empty."))
+                return
+            if not messagebox.askokcancel(t("Clear shader cache"), t(
+                    "This deletes {path} ({size}): the shaders and pipelines made so far. The next start makes them "
+                    "again, which takes a while (longer with Precompile every pipeline).\n\nYour saves are not "
+                    "touched.\n\nContinue?", path=path, size=size_text(folder_size(path))), icon="warning"):
+                return
+            done, message = clear_shader_cache(self.settings, running=lambda: self.process is not None)
+            (messagebox.showinfo if done else messagebox.showwarning)(t("Clear shader cache"), message)
 
         def run_tool(self, name, what, state):
             try:
