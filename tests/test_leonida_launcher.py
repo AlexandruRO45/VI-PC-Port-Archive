@@ -504,6 +504,47 @@ class ZipToCloneTests(unittest.TestCase):
                 self.assertEqual(self.read(copy, rel), text, rel)
 
 
+    def collide(self, tmp, local):
+        """An origin whose last commit tracks a file `layout` and a folder `settings`, and a zip copy of its first
+        commit with `local` added; zip_to_clone's code and output."""
+        work, bare, old = self.origin(tmp)
+        self.write(work, {"layout": "the repository's layout\n", "settings/defaults.txt": "defaults\n"})
+        self.run_git(work, "add", "-A")
+        self.run_git(work, "commit", "-q", "-m", "third")
+        self.run_git(work, "push", "-q", bare, "main")
+        copy = os.path.join(tmp, "mandy-main")
+        os.mkdir(copy)
+        self.write(copy, dict(old, **local))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code, _ = launcher.zip_to_clone(copy, backup=os.path.join(tmp, "backup"), url=bare, branch="main")
+        return copy, code, out.getvalue()
+
+    def test_a_local_folder_where_the_repository_has_a_file_stops_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            copy, code, out = self.collide(tmp, {"layout/local-notes.txt": "my notes\n"})
+            self.assertNotEqual(code, 0, out)
+            self.assertIn("layout", out)
+            self.assertEqual(self.read(copy, "layout/local-notes.txt"), "my notes\n")
+            self.assertFalse(os.path.exists(os.path.join(copy, ".git")))
+            self.assertEqual(launcher.update_status(copy)["kind"], "zip")
+
+    def test_a_local_file_where_the_repository_has_a_folder_stops_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            copy, code, out = self.collide(tmp, {"settings": "my settings\n"})
+            self.assertNotEqual(code, 0, out)
+            self.assertIn("settings", out)
+            self.assertEqual(self.read(copy, "settings"), "my settings\n")
+            self.assertFalse(os.path.exists(os.path.join(copy, ".git")))
+            self.assertEqual(self.read(copy, "a.txt"), "one\n")   # nothing was written
+
+    def test_zip_collisions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.write(tmp, {"dir/inside.txt": "x", "file": "y", "ok/a.txt": "z"})
+            self.assertEqual(launcher.zip_collisions(tmp, ["dir", "file/sub.txt", "ok/a.txt", "ok/new.txt",
+                                                           "missing/new.txt"]), ["dir", "file"])
+
+
 class OutputPumpTests(unittest.TestCase):
     """Issue #3175: with -Log off the runtime's stderr comes through the pipe, and the window's pump drained the whole
     queue in one turn with one insert per line, so the window stopped answering clicks while it caught up."""

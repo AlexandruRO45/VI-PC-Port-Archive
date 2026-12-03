@@ -771,6 +771,25 @@ def _remove_tree(path: str) -> None:
     shutil.rmtree(path, onexc=writable)
 
 
+def zip_collisions(repo: str, paths: list[str]) -> list[str]:
+    """The local files and folders that would be lost writing the repository's `paths` over a zip copy: a folder where
+    a tracked file goes, or a file (or link) where a tracked file's folder goes. git's checkout replaces those without a
+    word, and the backup copies files only, so zip_to_clone stops before it when there is one (review of #3272)."""
+    found: set[str] = set()
+    for path in paths:
+        parts = path.split("/")
+        local = os.path.join(repo, *parts)
+        if os.path.isdir(local) and not os.path.islink(local):
+            found.add(path)
+            continue
+        for i in range(1, len(parts)):
+            parent = os.path.join(repo, *parts[:i])
+            if os.path.lexists(parent) and (os.path.islink(parent) or not os.path.isdir(parent)):
+                found.add("/".join(parts[:i]))
+                break
+    return sorted(found)
+
+
 def zip_to_clone(repo: str, git=_git, backup: str | None = None, url: str = REPO_URL,
                  branch: str = REPO_BRANCH) -> tuple[int, bool]:
     """Turns a copy downloaded as a zip into a clone of `url`'s `branch`, in place, and returns (exit code, whether a
@@ -779,7 +798,8 @@ def zip_to_clone(repo: str, git=_git, backup: str | None = None, url: str = REPO
     git init, an origin remote, a fetch of the branch, a local branch following it, the index set to it with the files
     left as they are; then every tracked file that differs (the zip's older version or the player's own edit: they
     cannot be told apart) is copied to `backup`, and the branch's version is checked out over the tracked files. Files
-    the repository does not track (builds, caches, settings) are not touched. Any failure removes the new .git, so the
+    the repository does not track (builds, caches, settings) are not touched. A local folder where the branch has a
+    file, or a file where it has a folder (zip_collisions), stops it before anything is written. Any failure removes the new .git, so the
     next start finds a zip copy again (one whose replaced files already match, if it got that far), never half a
     clone."""
     git_dir = os.path.join(repo, ".git")
@@ -826,6 +846,13 @@ def zip_to_clone(repo: str, git=_git, backup: str | None = None, url: str = REPO
             return give_up("git could not compare the files", changed if changed.returncode else every)
         kept = [p for p in changed.stdout.split("\0") if p]
         replaced = [p for p in every.stdout.split("\0") if p]
+        # A folder where the repository puts a file, or a file where it puts a folder: the checkout would replace it
+        # and the backup (files only) would not have it. Stop first: nothing is changed, the copy stays a zip copy.
+        blocked = zip_collisions(repo, replaced)
+        if blocked:
+            shown = ", ".join(blocked[:5]) + (f" and {len(blocked) - 5} more" if len(blocked) > 5 else "")
+            return give_up(f"these are in the way of the repository's files: {shown}. Move or rename them, then "
+                           "press Update Mandy again")
         for path in kept:
             source = os.path.join(repo, *path.split("/"))
             target = os.path.join(backup, *path.split("/"))
