@@ -93,7 +93,10 @@ case "$preset" in
   *) echo "warning: unknown preset '$preset' (potato, low, medium, high, ultra)" >&2;;
 esac
 mkdir -p "$state/cache" "$state/data" "$state/run" "$state/mesa-cache" "$state/vkd3d-cache"
-export WINEDLLOVERRIDES='mmdevapi=b;d3d12,d3d12core,dxgi=n;d3dcompiler_47=n,b;winemenubuilder.exe=d'
+# vkd3d-proton loads wineopenxr.dll for VR extensions. A running OpenXR
+# runtime adds its Linux-only VK_KHR_external_{semaphore,fence}_fd device
+# extensions, which winevulkan cannot expose, so D3D12 device creation fails.
+export WINEDLLOVERRIDES='mmdevapi=b;d3d12,d3d12core,dxgi=n;d3dcompiler_47=n,b;winemenubuilder.exe=d;wineopenxr=d'
 # Word of a pad plugged in during play comes from udev by a socket, which does
 # not reach the network namespace below: SDL is to watch /dev/input instead.
 export SDL_JOYSTICK_DISABLE_UDEV=1
