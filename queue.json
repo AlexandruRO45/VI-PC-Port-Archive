@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T15:29:09Z",
+  "generated_at": "2026-12-03T15:30:54Z",
   "counts": {
     "total_open_scanned": 901,
-    "gate_passing_candidates": 442,
+    "gate_passing_candidates": 451,
     "needing_tests": 170,
     "ready_to_merge": 15,
     "llm_cached": 170,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -3392,7 +3392,7 @@
       "author": "jeroenhaentjens",
       "base": "main",
       "head_sha": "af49d4a815d032002d6cfd9c69b85879ca2f0568",
-      "updated_at": "2026-12-03T15:19:05Z",
+      "updated_at": "2026-12-03T15:27:38Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
