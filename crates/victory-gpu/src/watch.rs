@@ -60,7 +60,7 @@ impl Journal {
     fn note(&mut self, page: usize, parts: u16, now: u64) -> u64 {
         let before = self.written.insert(page, now).unwrap_or(0);
         self.written_fast.insert(page, now);
-        SUMMARY[summary_index(page)].fetch_max(now, std::sync::atomic::Ordering::Release);
+        SUMMARY[summary_index(page)].fetch_max(now, std::sync::atomic::Ordering::SeqCst);
         if parts == WHOLE || !parts_on() {
             self.parts.remove(&page);
             return before;
@@ -251,8 +251,8 @@ static JOURNAL: RwLock<Journal> = RwLock::new(Journal {
 /// can skip the journal's lock: the asking's writes are all older.
 ///
 /// False positives (a bucket above the threshold because of a different page)
-/// fall through to the journal. False negatives cannot happen: every note
-/// updates the bucket.
+/// fall through to the journal. A reader also checks SUMMARY_SEQUENCE so
+/// that it cannot accept a partially recorded batch of notes.
 const SUMMARY_BITS: u32 = 14;
 const SUMMARY_LEN: usize = 1 << SUMMARY_BITS;
 static SUMMARY: [std::sync::atomic::AtomicU64; SUMMARY_LEN] =
@@ -264,22 +264,27 @@ fn summary_index(page: usize) -> usize {
     page.wrapping_mul(0x9E3779B97F4A7C15_usize) >> (usize::BITS - SUMMARY_BITS)
 }
 
-/// Lock-free check: returns true when no page of `[start, end)` (byte
-/// addresses) was written after asking `since`, knowing it without the
-/// journal. The pages must be published (their blocks' guard or write-watch
-/// stands since the asking). False negatives cannot happen; false positives
-/// from hash collisions fall through to the journal.
+/// Writers are serialized by JOURNAL. An odd sequence covers the entire
+/// mutation, including notes for other views of the same physical page.
+/// Such views can stay published throughout a landing.
+static SUMMARY_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A clean answer needs published blocks and a stable snapshot. Order the
+/// sequence and bucket accesses together so a writer cannot straddle the
+/// scan undetected. On overlap, let the caller consult the locked journal.
+fn stable_summary(check: impl FnOnce() -> bool) -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
+    let before = SUMMARY_SEQUENCE.load(SeqCst);
+    before & 1 == 0 && check() && SUMMARY_SEQUENCE.load(SeqCst) == before
+}
+
+/// Can the caller skip the locked journal for this range?
 pub(crate) fn summary_nothing_new(start: usize, end: usize, since: u64) -> bool {
-    if !published(start, end) {
-        return false;
-    }
-    let (first, last) = (start / PAGE, end.div_ceil(PAGE));
-    for page in first..last {
-        if SUMMARY[summary_index(page)].load(std::sync::atomic::Ordering::Acquire) > since {
-            return false;
-        }
-    }
-    true
+    stable_summary(|| {
+        published(start, end)
+            && (start / PAGE..end.div_ceil(PAGE))
+                .all(|page| SUMMARY[summary_index(page)].load(std::sync::atomic::Ordering::SeqCst) <= since)
+    })
 }
 
 static KEPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -296,11 +301,45 @@ fn journal() -> std::sync::RwLockReadGuard<'static, Journal> {
     waited(1, || JOURNAL.read().unwrap_or_else(|e| e.into_inner()))
 }
 
-fn journal_mut() -> std::sync::RwLockWriteGuard<'static, Journal> {
-    if let Ok(j) = JOURNAL.try_write() {
-        return j;
+struct JournalWrite {
+    guard: std::sync::RwLockWriteGuard<'static, Journal>,
+    enabled: bool,
+}
+
+impl std::ops::Deref for JournalWrite {
+    type Target = Journal;
+
+    fn deref(&self) -> &Journal {
+        &self.guard
     }
-    waited(2, || JOURNAL.write().unwrap_or_else(|e| e.into_inner()))
+}
+
+impl std::ops::DerefMut for JournalWrite {
+    fn deref_mut(&mut self) -> &mut Journal {
+        &mut self.guard
+    }
+}
+
+impl Drop for JournalWrite {
+    fn drop(&mut self) {
+        // The exclusive lock is still held. If a writer unwinds, an entry
+        // may lack a bucket update. Leave the summary disabled in that case.
+        if self.enabled && !std::thread::panicking() {
+            SUMMARY_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+fn journal_mut() -> JournalWrite {
+    let guard = JOURNAL.try_write().unwrap_or_else(|err| {
+        drop(err);
+        waited(2, || JOURNAL.write().unwrap_or_else(|e| e.into_inner()))
+    });
+    let enabled = SUMMARY_SEQUENCE.load(std::sync::atomic::Ordering::Relaxed) & 1 == 0;
+    if enabled {
+        SUMMARY_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    JournalWrite { guard, enabled }
 }
 
 /// Since the last line: waits and nanoseconds of waiting, of all threads, for
@@ -6220,6 +6259,17 @@ mod tests {
         drop_views(section, &[one, two], BLOCK);
     }
 
+    #[test]
+    fn summary_rejects_a_writer_that_finishes_during_the_scan() {
+        let _one = crate::watch::test_books::one_at_a_time();
+        assert!(!stable_summary(|| {
+            // A writer starts and finishes after the reader saw a clean
+            // bucket. At the end both sequence samples will be even.
+            drop(journal_mut());
+            true
+        }));
+    }
+
     /// What shaders wrote, put in past the guards and told at one view, is
     /// told at the others, whose copies have not got it; and so is what we
     /// wrote while a submission's one asking stands.
@@ -6230,7 +6280,14 @@ mod tests {
         writes(two, two + BLOCK, true).expect("a view");
         let (before, _) = writes(two, two + BLOCK, true).expect("a view");
         assert!(published(two, two + BLOCK));
+        // Model the interval before landed_beside has recorded the alias.
+        // Its block remains published, but the summary is incomplete.
+        {
+            let _writer = journal_mut();
+            assert!(!summary_nothing_new(two, two + BLOCK, before));
+        }
         landed_beside(&[one / 4096 + 3], &[(one + 3 * 4096, 16)]);
+        assert!(!summary_nothing_new(two, two + BLOCK, before));
         let (_, told) = writes(two, two + BLOCK, true).expect("a view");
         assert!(told.iter().any(|w| w.0 == two / PAGE && w.1 > before), "{told:?} after {before}");
         assert!(landed_lately(two + 3 * 4096, 16, 1) && !landed_lately(two + 4 * 4096, 16, 1));
