@@ -39,15 +39,26 @@ $repo = Split-Path $PSScriptRoot -Parent
 $settings = @{
     # Submission and copy machinery
     VICTORY_THIN = '1'; VICTORY_JOIN_PARTS = '8'; VICTORY_RELAY = '2'; VICTORY_RELAY_COPY = '1'; VICTORY_WIDE_BACK = '1'
-    VICTORY_CARD_REHASH_RUNS = '1'; VICTORY_JOIN_COPIES = '1'; VICTORY_CARD_STEPS = '2'; VICTORY_CARD_AWAKE = '1'
-    VICTORY_CARD_BUFFERS_MIN_KB = '64'; VICTORY_INDIRECT_WINDOW = '1'; VICTORY_INDIRECT_BATCH = '2'
+    VICTORY_CARD_REHASH_RUNS = '1'; VICTORY_JOIN_COPIES = '1'; VICTORY_CARD_STEPS = '2'; VICTORY_CARD_AWAKE = '0'
+    VICTORY_CARD_BUFFERS_MIN_KB = '64'; VICTORY_INDIRECT_WINDOW = '1'; VICTORY_INDIRECT_BATCH = '4'
+    # Values as ProjectLeonida/mandy's launcher (d3d12/scripts/play-nvidia.ps1) runs them, ported 2026-12-02:
+    # CARD_AWAKE 0 (mandy: kept awake cost +2 ms at 1440); TEXTURE_NO_WAIT 0 (a texture loaded once at the start
+    # could stay empty for the run otherwise); THIN_THREADS 6 (two of eight parked: -0.8 ms median on 6 cores);
+    # every title buffer of 64 KiB and more gets a card copy, up to 1,536 MB (card time 64 -> 34 ms in mandy);
+    # 524,288 dynamic slots (NVIDIA's 1,000,000-view cap dropped draws otherwise); title memory windows in BAR
+    # memory up to 3 GB (mandy sets it with 32 GB RAM and resizable BAR); no memory-map walk (1.06 s every 30 s);
+    # the title's thread priorities as set; torn copy-backs fetched again; fills of upload memory the title's own
+    # (mean 116.8 -> 104.9 ms in mandy). '<old value>' in -More restores foxhound's.
+    VICTORY_THIN_THREADS = '6'; VICTORY_CARD_BUFFERS_MIN_MB = '1'; VICTORY_CARD_BUFFERS_MB = '1536'
+    VICTORY_DYNAMIC_SLOTS = '524288'; VICTORY_WINDOWS_BAR_MB = '3072'; VICTORY_MEMORY_MAP = '0'
+    VICTORY_TITLE_PRIORITIES = '0'; VICTORY_FETCH_CHECK = '1'; VICTORY_FILL_TITLE = '1'
     VICTORY_UPLOAD_AHEAD = '1'; VICTORY_SHOW_AFTER = '1'; VICTORY_MAP_THREADS = '1'
     # Shader writes into big write-combined copies stay on the card (-5 ms a frame)
     VICTORY_WC_NO_BACK = '1'; VICTORY_WC_NO_BACK_MIN_KB = '1024'
     # The program's page-mapping copies kept without Windows views (no heavy scene freezes at scene cuts)
     VICTORY_SOFT_VIEWS = 'copies'
     # Textures: pool with no blocks made ahead, 24 ms a pass, no catch-up, levels not on demand (sharp)
-    VICTORY_TEXTURE_POOL = '1'; VICTORY_RIPE_BLOCKS = '0'; VICTORY_TEXTURE_NO_WAIT = '1'; VICTORY_TEXTURE_CATCHUP = '0'
+    VICTORY_TEXTURE_POOL = '1'; VICTORY_RIPE_BLOCKS = '0'; VICTORY_TEXTURE_NO_WAIT = '0'; VICTORY_TEXTURE_CATCHUP = '0'
     VICTORY_TEXTURE_STAGE_MS = '24'; VICTORY_LEVELS_ON_DEMAND = '0'
     VICTORY_PRELUDE_UPLOADS = '1'; VICTORY_SHOW_NEW_LATER = '1'; VICTORY_POOL_SMALL = '0'; VICTORY_TABLED_REREAD = '1'
     VICTORY_QUEUE_HOST_TEXTURES = '0'
