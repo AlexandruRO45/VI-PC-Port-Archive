@@ -273,6 +273,55 @@ fn zero_mip_loads() -> bool {
     ZERO_MIP_LOADS.get()
 }
 
+std::thread_local! {
+    /// ([`with_store_floor`]) The byte of its table the view's descriptor is
+    /// loaded from, and the floor.
+    static STORE_FLOOR: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) };
+    /// The stores given the check since [`with_store_floor`] began.
+    static STORE_FLOOR_SITES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// While `f` translates, the program's raw stores and atomic operations
+/// through one view are bounded from below: the view whose descriptor the
+/// program loads from byte `table_byte` of a table, at bytes of the view
+/// from `floor` on. A thread whose byte lies below the floor skips the
+/// operation as a thread that is switched off does (the check joins the
+/// operation's lane guard; an atomic then gives what its register held).
+/// Loads are as they were, and so is every other view.
+///
+/// It is for a program that writes through a view far wider than what it
+/// means to write, at addresses it computes, where a wrong address does
+/// harm. `victory-gpu` names the title's batch culling programs
+/// (`VICTORY_CULL_FLOOR_MB`, `shader_cache::CULLS`): their view is the
+/// title's whole heap, and adds of theirs that stray to its first bytes
+/// change the title's descriptor records and the pointers of its list
+/// nodes, which the title then crashes on. With the heap in place on the
+/// card nothing but the program itself can keep such a write out.
+///
+/// The view is told by where its descriptor is loaded from, as a program
+/// has no other name for it. Only an operation whose byte address is in
+/// hand gets the check (no index, or an index in bytes); one indexed in
+/// elements is left alone and not counted.
+///
+/// Also gives how many stores got the check (over every try of the
+/// translation, where it is tried more than once), so that the caller can
+/// tell when none did.
+pub fn with_store_floor<T>(table_byte: u32, floor: u32, f: impl FnOnce() -> T) -> (T, u32) {
+    STORE_FLOOR.set(Some((table_byte, floor)));
+    STORE_FLOOR_SITES.set(0);
+    let out = f();
+    STORE_FLOOR.set(None);
+    (out, STORE_FLOOR_SITES.get())
+}
+
+fn store_floor() -> Option<(u32, u32)> {
+    STORE_FLOOR.get()
+}
+
+fn store_floor_given() {
+    STORE_FLOOR_SITES.set(STORE_FLOOR_SITES.get() + 1);
+}
+
 /// The clean-up passes that run over a translated program before it is
 /// written (`bitcode::opt`): a set of that module's pass bits. Every pass
 /// is exact, so the switch is for telling a translator fault from a
