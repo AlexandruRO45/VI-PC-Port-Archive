@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T05:22:48Z",
+  "generated_at": "2026-12-03T05:29:10Z",
   "counts": {
     "total_open_scanned": 898,
     "gate_passing_candidates": 436,
@@ -1249,39 +1249,6 @@
         "Diff is truncated mid-statement in sanitize_null_image_srv (ends at '// St'), so the full change cannot be reviewed.",
         "Summary bullet on the child-isolated WARP debug-layer test is cut off and does not say what the test checks.",
         "No test results or added test coverage are described for the new null-view and format-mapping paths."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3727,
-      "title": "D3D12.X: newer-layout console list and allocator slot fixes (#126/#127, #148)",
-      "url": "https://github.com/xcl-dev/xcl/pull/3727",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "7d99466f5ec5feaa94843440e111c096e9c170fd",
-      "updated_at": "2026-12-03T02:27:04Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "jsalzy"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify that newer-layout command lists route #126 and #127 to PC RSSetShadingRate and RSSetShadingRateImage, not DispatchMesh, and that #148 returns non-null, aligned memory when size and alignment arguments have poisone",
-      "red_flags": [
-        "Summary is truncated mid-sentence at the #1607 overlap note ('remap for **'), so the scope rationale is incomplete",
-        "Changes #148 hook ABI from usize to u32 params and makes allocate_upload_memory a non-extern unsafe fn; check all callers and transmuted cal",
-        "Tests mutate global LISTS state and use transmute on raw function pointers; they may be flaky or interfere with other tests"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2622,6 +2589,40 @@
         "Diff is truncated mid-hunk in real.rs; srv_tsharp_from_desc body and the MIN_LOD call site cannot be fully reviewed",
         "MaxAnisotropy is clamped and reduced via ilog2, so non-power-of-two values silently round down; confirm this matches D3D12 behavior",
         "Sampler and SRV encoding changes alter shader-visible descriptor words for all heap samplers, so regressions could affect many rendering pat"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3727,
+      "title": "D3D12.X: newer-layout console list and allocator slot fixes (#126/#127, #148)",
+      "url": "https://github.com/xcl-dev/xcl/pull/3727",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "7d99466f5ec5feaa94843440e111c096e9c170fd",
+      "updated_at": "2026-12-03T05:27:48Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 2,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass",
+        "jsalzy"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that newer-layout command lists route #126 and #127 to PC RSSetShadingRate and RSSetShadingRateImage, not DispatchMesh, and that #148 returns non-null, aligned memory when size and alignment arguments have poisone",
+      "red_flags": [
+        "Summary is truncated mid-sentence at the #1607 overlap note ('remap for **'), so the scope rationale is incomplete",
+        "Changes #148 hook ABI from usize to u32 params and makes allocate_upload_memory a non-extern unsafe fn; check all callers and transmuted cal",
+        "Tests mutate global LISTS state and use transmute on raw function pointers; they may be flaky or interfere with other tests"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
