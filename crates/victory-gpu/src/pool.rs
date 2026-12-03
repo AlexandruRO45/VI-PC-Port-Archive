@@ -79,6 +79,12 @@ fn spares(memory: Option<[u64; 4]>) -> usize {
 /// a heap piece is reused or a 64 MiB heap block is retired).
 const REST: u64 = 5000;
 
+/// Shorter quarantine for [`STAGING`] pieces. Staging pieces are returned after
+/// their upload copies have completed. A shorter delay allows upload-heap
+/// blocks to be reused sooner, reducing temporary GTT retention during
+/// streaming bursts.
+const STAGING_REST: u64 = 250;
+
 fn now() -> u64 {
     crate::host::now_ms()
 }
@@ -237,6 +243,8 @@ struct Pool<B> {
     /// The empty blocks it was last told to keep, and the most it keeps.
     spare: usize,
     most: usize,
+    /// Quarantine duration in milliseconds before a returned piece can be reused.
+    rest_ms: u64,
     /// No new block is asked for before this time after one was refused
     /// ([`Pool::grow`]).
     retry_growth_at: u64,
@@ -244,12 +252,17 @@ struct Pool<B> {
 
 impl<B: Clone> Pool<B> {
     const fn new(most: usize) -> Pool<B> {
+        Self::with_rest(most, REST)
+    }
+
+    const fn with_rest(most: usize, rest_ms: u64) -> Pool<B> {
         Pool {
             blocks: Vec::new(),
             resting: VecDeque::new(),
             resting_bytes: 0,
             spare: 0,
             most,
+            rest_ms,
             retry_growth_at: 0,
         }
     }
@@ -419,7 +432,7 @@ impl<B: Clone> Pool<B> {
             block.out = block.out.saturating_sub(piece.len);
         }
         self.resting_bytes += piece.len;
-        self.resting.push_back((now + REST, piece));
+        self.resting.push_back((now + self.rest_ms, piece));
     }
 
     /// Makes the pieces that rested long enough free, and returns empty
@@ -477,7 +490,7 @@ struct Upload(ID3D12Resource, *mut u8);
 unsafe impl Send for Upload {}
 
 static TEXTURES: Mutex<Pool<ID3D12Heap>> = Mutex::new(Pool::new(64));
-static STAGING: Mutex<Pool<Upload>> = Mutex::new(Pool::new(STAGING_KEPT));
+static STAGING: Mutex<Pool<Upload>> = Mutex::new(Pool::with_rest(STAGING_KEPT, STAGING_REST));
 
 fn lock<T>(m: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -1161,6 +1174,127 @@ mod tests {
         assert!(pool.take(BLOCK, 65536, 30, make).is_none());
         let mut none: Pool<u32> = Pool::new(SPARE);
         assert!(none.take(65536, 65536, 0, || None).is_none());
+    }
+
+    #[test]
+    fn staging_rest_reuses_and_reclaims_sooner_than_default() {
+        let mut staging: Pool<u32> = Pool::with_rest(STAGING_KEPT, STAGING_REST);
+        let mut textures: Pool<u32> = Pool::new(64);
+        let mut next = 0u32;
+        let mut make = || {
+            next += 1;
+            Some(next)
+        };
+
+        // Allocate 8 x 24 MiB pieces (2 per 64 MiB block = 4 blocks) to exercise overflow reclaim.
+        let mut pieces = Vec::new();
+        for _ in 0..8 {
+            let (p, _, _) = staging.take(24 << 20, 65536, 0, &mut make).unwrap();
+            pieces.push(p);
+        }
+        assert_eq!(staging.blocks(), 4);
+
+        let (tex_piece, _, _) = textures.take(24 << 20, 65536, 0, &mut make).unwrap();
+
+        // Return first staging piece and texture piece at t=100.
+        let first = pieces.remove(0);
+        staging.give(first, 100);
+        textures.give(tex_piece, 100);
+
+        // Before STAGING_REST (100 + 249): must NOT reuse `first`.
+        let (early, _, _) = staging
+            .take(first.len, 65536, 100 + STAGING_REST - 1, &mut make)
+            .unwrap();
+        assert_ne!((early.block, early.start), (first.block, first.start));
+        staging.give(early, 100 + STAGING_REST - 1);
+
+        // At STAGING_REST (100 + 250): `first` is recycled immediately.
+        let (reused, _, again) = staging
+            .take(first.len, 65536, 100 + STAGING_REST, &mut make)
+            .unwrap();
+        assert_eq!((reused.block, reused.start, again), (first.block, first.start, true));
+
+        // Meanwhile `textures` still keeps its piece quarantined until 100 + REST.
+        assert!(textures.reclaim(100 + STAGING_REST, 0, true).is_empty());
+        assert_eq!(textures.resting_bytes, tex_piece.len);
+        assert!(textures.reclaim(100 + REST - 1, 0, true).is_empty());
+        assert_eq!(textures.resting_bytes, tex_piece.len);
+        assert_eq!(textures.reclaim(100 + REST, 0, true).len(), 1);
+        assert_eq!(textures.resting_bytes, 0);
+        assert_eq!(textures.blocks(), 0);
+
+        // Return all staging pieces and verify overflow blocks beyond STAGING_KEPT are reclaimed.
+        staging.give(reused, 500);
+        for p in pieces {
+            staging.give(p, 500);
+        }
+        let dropped = staging.reclaim(500 + STAGING_REST, STAGING_KEPT, true);
+        assert!(dropped.len() >= 2);
+        assert_eq!(staging.blocks(), STAGING_KEPT);
+        assert_eq!(staging.resting_bytes, 0);
+    }
+
+    #[test]
+    fn staging_rest_concurrent_borrow_and_return_never_overlaps() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        let pool = Arc::new(Mutex::new(Pool::<u32>::with_rest(STAGING_KEPT, STAGING_REST)));
+        let active: Arc<Mutex<Vec<Piece>>> = Arc::new(Mutex::new(Vec::new()));
+        let clock = Arc::new(AtomicU64::new(0));
+        let next_id = Arc::new(AtomicU64::new(1));
+
+        let mut handles = Vec::new();
+        for tid in 0..8u64 {
+            let pool = Arc::clone(&pool);
+            let active = Arc::clone(&active);
+            let clock = Arc::clone(&clock);
+            let next_id = Arc::clone(&next_id);
+            handles.push(std::thread::spawn(move || {
+                for iter in 0..80u64 {
+                    let len = 65536 * (1 + ((tid + iter) % 16));
+                    let piece = {
+                        let mut p = pool.lock().unwrap();
+                        let now = clock.fetch_add(15, Ordering::Relaxed);
+                        let (piece, _, _) = p
+                            .take(len, 65536, now, || {
+                                Some(next_id.fetch_add(1, Ordering::Relaxed) as u32)
+                            })
+                            .unwrap();
+                        let mut act = active.lock().unwrap();
+                        assert!(act.iter().all(|q| q.block != piece.block
+                            || piece.start + piece.len <= q.start
+                            || q.start + q.len <= piece.start));
+                        act.push(piece);
+                        piece
+                    };
+                    std::thread::yield_now();
+                    {
+                        let mut p = pool.lock().unwrap();
+                        let ret_now = clock.fetch_add(20, Ordering::Relaxed);
+                        let mut act = active.lock().unwrap();
+                        let pos = act
+                            .iter()
+                            .position(|q| q.block == piece.block && q.start == piece.start)
+                            .unwrap();
+                        act.swap_remove(pos);
+                        p.give(piece, ret_now);
+                        if iter % 10 == 0 {
+                            let _ = p.reclaim(ret_now, STAGING_KEPT, false);
+                        }
+                    }
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let end_now = clock.load(Ordering::Relaxed) + STAGING_REST + 1;
+        let mut p = pool.lock().unwrap();
+        assert!(active.lock().unwrap().is_empty());
+        let _ = p.reclaim(end_now, STAGING_KEPT, true);
+        assert!(p.blocks() <= STAGING_KEPT);
+        assert_eq!(p.resting_bytes, 0);
     }
 
     /// A texture placed in a heap holds no reference to it that its count
