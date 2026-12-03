@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T04:30:09Z",
+  "generated_at": "2026-12-03T04:40:15Z",
   "counts": {
     "total_open_scanned": 898,
     "gate_passing_candidates": 437,
@@ -1519,6 +1519,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3637,
+      "title": "D3D12.X: log PresentX waits that time out; XCL_PRESENT_WAIT_MS",
+      "url": "https://github.com/xcl-dev/xcl/pull/3637",
+      "author": "vasanex",
+      "base": "main",
+      "head_sha": "a4893ccc9fcb96148c6dd2311f6461811254cfec",
+      "updated_at": "2026-12-03T04:38:49Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Force a PresentX copy wait timeout and confirm the logged count (first eight, then doublings) and that XCL_PRESENT_WAIT_MS changes only that wait. Check that out-of-range values fall back to 2000 ms and that the 60000 ms",
+      "red_flags": [
+        "Timeout counter is a process-wide static that never resets, so counts span presenters and sessions.",
+        "Raising the wait up to 60 s while holding PRESENTER could stall queue release and shutdown; this needs a stall check at high values."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3621,
       "title": "Recompiler: key translations on XCL_RDNA_FLOAT and XCL_WATERFALL_COLLAPSE",
       "url": "https://github.com/xcl-dev/xcl/pull/3621",
@@ -2957,37 +2990,6 @@
         "report() switched from try_lock to a blocking RECORDS.lock(), which may stall the GPU wait watchdog's report_now path.",
         "cpu_counts_in does an unsafe read_own of title-supplied CPU addresses; the bounds and page-contiguity checks need review.",
         "Diff is truncated mid-sentence, so the full report/write_unlogged and watchdog locking behavior could not be fully verified."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3637,
-      "title": "D3D12.X: log PresentX waits that time out; XCL_PRESENT_WAIT_MS",
-      "url": "https://github.com/xcl-dev/xcl/pull/3637",
-      "author": "vasanex",
-      "base": "main",
-      "head_sha": "a4893ccc9fcb96148c6dd2311f6461811254cfec",
-      "updated_at": "2026-12-03T04:28:42Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Force a PresentX copy wait timeout and confirm the logged count (first eight, then doublings) and that XCL_PRESENT_WAIT_MS changes only that wait. Check that out-of-range values fall back to 2000 ms and that the 60000 ms",
-      "red_flags": [
-        "Timeout counter is a process-wide static that never resets, so counts span presenters and sessions.",
-        "Raising the wait up to 60 s while holding PRESENTER could stall queue release and shutdown; this needs a stall check at high values."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
