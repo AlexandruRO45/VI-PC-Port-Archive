@@ -74,6 +74,11 @@ $settings = @{
     # A rewritten texture slot keeps what it showed until the new texture is up; the texture queue taken as a
     # snapshot (with 24 ms passes and, below, memory pressure by the PC's size: 19.9 -> 25.1 fps median at Recommended)
     VICTORY_KEEP_SHOWN = '2'; VICTORY_QUEUE_SNAPSHOT = '1'
+    # The title's physical pages in sections of 16 MiB instead of one section an allocation: the host walks a
+    # section's views under its lock for each page it moves, and every map and unmap of the title's waits for it
+    # (xmem.rs, section_pages; after mandy: frame mean 111.6 -> 94.4 ms, title memory held for mapping 43 -> 9 ms
+    # a frame). Unset or '0' in -More: one section an allocation. Left out with VICTORY_PORT_CONSTANTS=1.
+    VICTORY_SECTION_MB = '16'
 }
 # More than 16 GB of RAM: memory pressure by the PC's own size (measured with 32 GB; 16 GB keeps the old rule)
 if ((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB -gt 16.5) { $settings.VICTORY_PRESSURE_RELATIVE = '1' }
