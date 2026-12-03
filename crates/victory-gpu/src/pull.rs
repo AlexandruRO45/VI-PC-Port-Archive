@@ -354,6 +354,8 @@ pub(crate) fn read(src: usize, dst: *mut u8, len: usize) -> bool {
     PULLED[0].fetch_add(len as u64, Ordering::Relaxed);
     PULLED[1].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
     judge_copies();
+    #[cfg(feature = "diagnostics")]
+    crate::um::residency::observe_pull(src, len);
     true
 }
 

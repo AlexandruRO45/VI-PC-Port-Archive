@@ -113,11 +113,79 @@ fn next_budget(pages: usize, maximum: usize, move_us: u64, interval_us: u64) -> 
     }
 }
 
+#[cfg(feature = "diagnostics")]
+mod access {
+    use super::*;
+
+    pub(super) const CPU: u8 = 1;
+    pub(super) const GPU_HINT: u8 = 2;
+
+    pub(super) fn enabled() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| crate::switch::on("VICTORY_POOL_ACCESS"))
+    }
+
+    pub(super) struct Pool {
+        generation: u64,
+        pages: Box<[AtomicU8]>,
+    }
+
+    impl Pool {
+        pub(super) fn new(pages: usize) -> Option<Self> {
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            enabled().then(|| Self {
+                generation: NEXT.fetch_add(1, Ordering::Relaxed),
+                pages: (0..pages).map(|_| AtomicU8::new(0)).collect(),
+            })
+        }
+
+        pub(super) fn note(&self, page: usize, bits: u8) {
+            let at = &self.pages[page];
+            if at.load(Ordering::Relaxed) & bits != bits {
+                at.fetch_or(bits, Ordering::Relaxed);
+            }
+        }
+
+        fn groups(&self) -> [usize; 4] {
+            let mut out = [0; 4];
+            for page in &self.pages {
+                out[usize::from(page.load(Ordering::Relaxed))] += 1;
+            }
+            out
+        }
+
+        pub(super) fn report(&self, id: usize, closed: bool) {
+            let [unobserved, cpu_only, gpu_hint_only, both] = self.groups();
+            tracing::info!(
+                pool = id, generation = self.generation, closed, unobserved, cpu_only, gpu_hint_only, both,
+                "observed access by physical title-memory page"
+            );
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn repeated_alias_observations_do_not_count_a_page_twice() {
+        let pool = Pool {
+            generation: 1,
+            pages: (0..5).map(|_| AtomicU8::new(0)).collect(),
+        };
+        pool.note(1, CPU);
+        pool.note(1, CPU);
+        pool.note(2, GPU_HINT);
+        pool.note(3, GPU_HINT);
+        pool.note(3, CPU);
+        assert_eq!(pool.groups(), [2, 1, 1, 1]);
+    }
+}
+
 struct Paged {
     window: usize,
     bytes: u64,
     opened: u64,
     combined: AtomicBool,
+    #[cfg(feature = "diagnostics")]
+    observation: Option<access::Pool>,
     age: Box<[AtomicU8]>,
     hits: Box<[AtomicU8]>,
     flags: Box<[AtomicU8]>,
@@ -190,6 +258,8 @@ pub(super) fn opened(id: usize, window: usize, bytes: u64, card: bool, combined:
         bytes,
         opened: BUSY_TICKS.load(Ordering::Relaxed),
         combined: AtomicBool::new(combined),
+        #[cfg(feature = "diagnostics")]
+        observation: access::Pool::new(pages),
         age: (0..pages).map(|_| AtomicU8::new(u8::MAX)).collect(),
         hits: bytes_of(pages),
         flags: (0..pages)
@@ -221,6 +291,10 @@ pub(super) fn closed(id: usize) -> Option<u64> {
         .unwrap_or_else(|e| e.into_inner())
         .get_mut(id)
         .and_then(Option::take)?;
+    #[cfg(feature = "diagnostics")]
+    if let Some(observation) = &paged.observation {
+        observation.report(id, true);
+    }
     Some(
         (0..paged.pages())
             .filter(|&index| paged.flags[index].load(Ordering::Acquire) & ON_CARD != 0)
@@ -383,6 +457,10 @@ pub(super) fn touched(at: usize) {
     let Some(paged) = pool(id).filter(|p| index < p.pages()) else {
         return;
     };
+    #[cfg(feature = "diagnostics")]
+    if let Some(observation) = &paged.observation {
+        observation.note(index, access::CPU);
+    }
     if paged.combined.load(Ordering::Relaxed) {
         return;
     }
@@ -411,6 +489,30 @@ pub(crate) fn read_through(at: usize, len: usize) {
     if len < READ || !ACTIVE.load(Ordering::Relaxed) || at >= SPACE.1 {
         return;
     }
+    visit_read_pages(at, len, |paged, index| {
+        #[cfg(feature = "diagnostics")]
+        if let Some(observation) = &paged.observation {
+            observation.note(index, access::CPU);
+        }
+        if paged.flags[index].load(Ordering::Relaxed) & (ON_CARD | TOUCHED) == ON_CARD {
+            paged.flags[index].fetch_or(TOUCHED, Ordering::AcqRel);
+        }
+    });
+}
+
+#[cfg(feature = "diagnostics")]
+pub(crate) fn observe_pull(at: usize, len: usize) {
+    if !access::enabled() || !ACTIVE.load(Ordering::Relaxed) || len == 0 || at >= SPACE.1 {
+        return;
+    }
+    visit_read_pages(at, len, |paged, index| {
+        if let Some(observation) = &paged.observation {
+            observation.note(index, access::CPU);
+        }
+    });
+}
+
+fn visit_read_pages(at: usize, len: usize, mut visit: impl FnMut(&Paged, usize)) {
     let end = at.saturating_add(len).min(SPACE.1);
     let mut held: Option<(usize, Arc<Paged>)> = None;
     for page in at >> 16..end.div_ceil(K64) {
@@ -423,9 +525,7 @@ pub(crate) fn read_through(at: usize, len: usize) {
         let Some((_, paged)) = held.as_ref().filter(|(_, p)| index < p.pages()) else {
             continue;
         };
-        if paged.flags[index].load(Ordering::Relaxed) & (ON_CARD | TOUCHED) == ON_CARD {
-            paged.flags[index].fetch_or(TOUCHED, Ordering::AcqRel);
-        }
+        visit(paged, index);
     }
 }
 
@@ -542,6 +642,10 @@ fn tick(ticks: u64, budget: &mut usize) {
         }
     }
     for (paged, index) in warm {
+        #[cfg(feature = "diagnostics")]
+        if let Some(observation) = &paged.observation {
+            observation.note(index, access::GPU_HINT);
+        }
         paged.age[index].store(0, Ordering::Relaxed);
         let h = paged.hits[index].load(Ordering::Relaxed);
         paged.hits[index].store(h.saturating_add(1), Ordering::Relaxed);
@@ -892,6 +996,10 @@ pub(super) fn line() -> Option<String> {
             .iter()
             .filter(|f| f.load(Ordering::Relaxed) & STRIKES != 0)
             .count();
+        #[cfg(feature = "diagnostics")]
+        if let Some(observation) = &paged.observation {
+            observation.report(id, false);
+        }
         pages += paged.pages();
         card += on;
         if paged.pages() >= 64 {
