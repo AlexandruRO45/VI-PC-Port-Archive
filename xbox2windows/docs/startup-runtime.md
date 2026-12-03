@@ -1851,20 +1851,29 @@ is built from a generated copy of `trap.h` that keeps a failed open forever and 
 the two recovery checks are its sole failures),
 `probe_readable` (invalid-pointer and zero-length refusals, multi-page reads, `PAGE_NOACCESS` /
 `MEM_RESERVE` prefix truncation, and `PAGE_GUARD` re-arming verified by `VirtualQuery` and a
-second probe), and `readable`/`writable` boundaries across `PAGE_READONLY`, `PAGE_READWRITE`,
-`PAGE_WRITECOPY`, `PAGE_NOACCESS`, `PAGE_GUARD`, and `MEM_RESERVE`.
+second probe), the probe accounting counters (`#3897`: one call, the bytes requested and one page
+per touch the loop attempts, the page it faulted on included, asserted as exact deltas for
+hand-computed ranges — a single page at different offsets, a 4-page span from an unaligned start,
+a `PAGE_NOACCESS` and a `PAGE_GUARD` truncation, a free tail, 1,000 batched probes and 4 threads x
+100 probes; the QPC tick total is behind `X2W_PROBE_ACCOUNTING`, read once, with the `startup_local_log_accounting_off`
+child asserting that off the counts still advance and the ticks stay 0), and `readable`/`writable` boundaries across
+`PAGE_READONLY`, `PAGE_READWRITE`, `PAGE_WRITECOPY`, `PAGE_NOACCESS`, `PAGE_GUARD`, and `MEM_RESERVE`.
 A first-chance exception stops the whole process while a debugger is attached, so `probe_readable` and the fault-safe
 copies (`guarded_memcpy`: `copy_title_bytes`, the linear-buffer `guarded_copy`) first, when `X2W_PROBE_PRECHECK` is set to anything but `0`, or when it is unset and a debugger is attached (read once; `X2W_PROBE_PRECHECK=0` keeps it off under the debugger that title runs start in, and off, the plain touch / `__try` path runs at no extra cost), ask `VirtualQuery` (one entry per
 region, cached per thread) whether the source is in free address space (`MEM_FREE`) and refuse it with no exception.
 Reserved, committed, guard and no-access pages still go through the touch / `__try` path, because a reserved page may be
 a lazily committed xmem page that the fault handler commits on first touch; `__try` stays the last guard. The render
-totals line prints `reads refused before a fault <n>` after the textures count. The check adds an unmapped range
+totals line prints `reads refused before a fault <n>` after the textures count, then the probe accounting:
+`probes <n> (bytes requested <n>, pages touched <n>, ticks <n> when X2W_PROBE_ACCOUNTING=1)`. A probe is counted after
+the range guard, so a null, low, high, empty or wrapping range adds nothing; a page is counted for every touch the loop
+attempts, so a guard or no-access page that faults counts; the ticks are raw `QueryPerformanceCounter` ticks
+(`QueryPerformanceFrequency` converts them) and stay 0 unless the switch is set. The check adds an unmapped range
 that must return false and 0 with no exception seen by a vectored handler, for the probe and the copy, and counts the
 avoided faults. No GPU is required:
 
 ```powershell
 cmake --build --preset dev --target startup_local_log_check startup_local_log_cache_failure_check
-ctest --preset dev --no-tests=error -R '^startup_local_log(_guard_drop_control|_reopen_control|_cache_failure_control)?$' -V
+ctest --preset dev --no-tests=error -R '^startup_local_log(_guard_drop_control|_reopen_control|_cache_failure_control|_accounting_off)?$' -V
 ```
 
 ## Trap-by-default header check

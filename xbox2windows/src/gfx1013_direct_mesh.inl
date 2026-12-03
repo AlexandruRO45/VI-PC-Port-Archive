@@ -409,7 +409,12 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
     struct ExportCountMask { string limit,wave; };
     std::map<string,ExportCountMask> export_count_masks;
     std::set<string> exact_count_bits;
-    std::optional<std::pair<unsigned,Word>> clip_export;
+    struct ClipExport {
+        unsigned next, channels, row;
+        Word sources;
+        string scope;
+    };
+    std::optional<ClipExport> clip_export;
     std::map<string,unsigned> upper_bound;
     auto bound=[&](const Inst &op,unsigned source) {
         if (auto c=constant32(op,source)) return *c;
@@ -1272,7 +1277,6 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
         exec_value[0]=mask.words[0]; exec_value[1]=mask.words[1];
     };
     constexpr Word ccdist0_vector=1u<<22;
-    constexpr Word full_clip_vector=ccdist0_vector|15;
     struct DistanceChannel { const ShaderSemantic *semantic=nullptr; unsigned column=0; };
     auto pos1_channels=[&](unsigned pc,unsigned channels) {
         const auto control=reflected ? reflected->mesh_clip_control : 0;
@@ -1802,18 +1806,25 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             const bool pos0=target==12 && channels==15 && !position;
             const bool distance=target==13;
             const auto distances=distance ? pos1_channels(pc,channels) : std::array<DistanceChannel,4>{};
-            if (target>=32 && channels==15 && reflected && clip_export==std::make_pair(pc,sources)) {
-                const auto alias=std::find_if(reflected->outputs.begin(),reflected->outputs.end(),[&](const auto &a) {
-                    return a.location==target-32 && a.usage==7 && !a.flags;
-                });
-                // A PARAM copy of the preceding clip vector carries the same
-                // semantic, in the same lanes, with no intervening register write.
-                if (alias!=reflected->outputs.end() && std::any_of(reflected->output_signature.begin(),
-                    reflected->output_signature.end(),[&](const auto &sig) {
-                        return sig.row==alias->row && sig.system==D3D_NAME_CLIP_DISTANCE && sig.mask==15;
-                    }) && parameter_exports.insert(target).second) {
-                    pc+=op.size;
-                    continue;
+            if (target>=32 && clip_export && clip_export->next==pc && clip_export->scope==lane_active) {
+                // A contiguous PARAM export cannot write the source registers.
+                // Keep the proof through unrelated exports in the same scope.
+                clip_export->next=pc+static_cast<unsigned>(op.size);
+                if (channels==clip_export->channels) {
+                    bool same_sources=true;
+                    for (unsigned c=0;c<4;++c)
+                        if ((channels&(1u<<c)) && ((sources^clip_export->sources)&(255u<<(8*c))))
+                            same_sources=false;
+                    const auto &outputs=reflected->outputs;
+                    const auto at_target=[&](const ShaderAttribute &a) { return a.location==target-32; };
+                    const auto alias=std::find_if(outputs.begin(),outputs.end(),at_target);
+                    if (same_sources && alias!=outputs.end() && alias->usage==7 && !alias->flags &&
+                        alias->row==clip_export->row &&
+                        std::count_if(alias,outputs.end(),at_target)==1 && parameter_exports.insert(target).second) {
+                        clip_export.reset();
+                        pc+=op.size;
+                        continue;
+                    }
                 }
             }
             if (packed) {
@@ -1911,8 +1922,18 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                     if (pos0 && !export_scratch.position_written.empty())
                         ir.body<<"  store i32 1, i32 addrspace(3)* "<<export_scratch.position_written<<", align 4\n";
                 },export_lane);
-                if (distance && reflected->mesh_clip_control==full_clip_vector)
-                    clip_export=std::make_pair(pc+static_cast<unsigned>(op.size),sources);
+                if (distance) {
+                    // Only one clip semantic, with matching hardware and
+                    // signature columns, can serve as the reflected alias.
+                    const ShaderSemantic *clip=nullptr;
+                    for (unsigned c=0;c<4;++c)
+                        if (channels&(1u<<c)) { clip=distances[c].semantic; break; }
+                    bool exact=clip && clip->system==D3D_NAME_CLIP_DISTANCE && clip->mask==channels;
+                    for (unsigned c=0;c<4;++c)
+                        if ((channels&(1u<<c)) && (distances[c].semantic!=clip || distances[c].column!=c))
+                            exact=false;
+                    if (exact) clip_export=ClipExport{pc+static_cast<unsigned>(op.size),channels,clip->row,sources,lane_active};
+                }
             } else if (target==20 && channels==1 && !indices) {
                 indices=true;
                 guarded(primitive_count,[&] {

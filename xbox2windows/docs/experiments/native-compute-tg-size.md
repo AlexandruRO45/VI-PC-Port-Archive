@@ -25,3 +25,23 @@ ctest --preset release --no-tests=error -R '^native_compute_tg_size_' -V
 Both GPU tests require host wave32 support. The local WARP run uses the
 x64 `d3d10warp.dll` from the Microsoft WARP 1.0.22 package beside
 `offscreen_check.exe`, as described in the [WARP experiment](native-compute-warp.md).
+
+## HLSL wave requests
+
+On `a44d1967`, the HLSL frontend and the two-wave request fixture both used
+bit 20 for the wave index. Changing the fixture alone gave wave index zero
+at lane 32 on the RTX 5080 and WARP 1.0.22, where the reference expects one.
+The HLSL frontend now writes the wave index to bits 11:6 and the fixture
+extracts it from those bits. The fixture keeps the old extraction as a
+negative readback control.
+
+```powershell
+ctest --preset dev --no-tests=error -j 1 -R '^native_wave_request_' -V
+ctest --preset release --no-tests=error -j 1 -R '^native_wave_request_' -V
+```
+
+The WARP run uses wave32-capable app-local WARP beside `native_wave_request_gpu.exe`.
+Debug and Release both read back the correct wave index in all 64 lanes on the RTX 5080
+(driver 32.0.16.2140) and app-local WARP 1.0.22.0. The old extraction mismatched first at
+lane 32 on both. Windows 11 build 26200.9974 and DXC 1.9.2602.17 (`21d28f727`), with zero
+capability skips and the debug layer disabled for the HLSL request runner.

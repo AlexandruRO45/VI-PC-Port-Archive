@@ -181,6 +181,7 @@ def main(cli, gpu, sdk):
         root = work / "root.bin"
         subprocess.run([Path(sdk) / "dxc.exe", "-T", "rootsig_1_1", "-E", "SIG", "-Fo", root, source], check=True)
         sa = struct.pack("<7I", 0, 0, 0, 8 | (8 << 16), 1 | (1 << 20), 0, 0x8d8c)
+        wave_index_field = 0x00060006  # s_bfe_u32 width 6, offset 6
         # s4 and s5 are the two guest tables. The byte offsets deliberately differ
         # from the desktop registers that the translator assigns to them.
         words = [
@@ -189,7 +190,7 @@ def main(cli, gpu, sdk):
             0xf40c0000 | (40 << 6) | 11, 0xfa0000e0,  # descriptor s40:47, table 1 +224
             0xbe8b0384,                              # s11 = byte offset 4
             0xf4240000 | (11 << 6) | 16, 11 << 25,  # s[11:12] = buffer[s11], mask in second word
-            0x938dff08, 0x00050014,                 # wave in group from TG_SIZE_EN -> s13
+            0x938dff08, wave_index_field,           # TG_SIZE[11:6] wave index -> s13
             0x938eff08, 0x00060000,                 # number of waves -> s14
             0xd7650002, (128 << 9) | 193,           # v2 = mbcnt(-1, 0)
             0xd7650003, (128 << 9) | 12,            # v3 = mbcnt(s12, 0)
@@ -217,6 +218,14 @@ def main(cli, gpu, sdk):
         first = subprocess.run([gpu, sdk, marker, work / "cache"])
         if first.returncode:
             return first.returncode
+
+        legacy = words.copy()
+        legacy[legacy.index(wave_index_field)] = 0x00050014  # prior width 5, offset 20
+        legacy_marker = write_request(work, legacy, root.read_bytes(), sa)
+        subprocess.run([*args, legacy_marker, work / "legacy-wave-index.cso"], capture_output=True, check=True)
+        result = subprocess.run([gpu, sdk, legacy_marker, work / "cache"], capture_output=True, text=True)
+        assert result.returncode == 1 and "lane 32: 0 0 0 2" in result.stderr, result.stderr
+        print("Legacy TG_SIZE wave-index field: lane 32 reported wave 0, expected 1", flush=True)
 
         source.write_text('#define SIG "DescriptorTable(SRV(t0,numDescriptors=16)),'
                           'DescriptorTable(UAV(u0,numDescriptors=16)),RootConstants(num32BitConstants=4,b0)"')

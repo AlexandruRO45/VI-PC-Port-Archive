@@ -46,10 +46,25 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src" / "gfx1013_compute_clear.cpp"
+REGISTERS = ROOT / "src" / "gfx1013_registers.h"
 CPP = ROOT / "tests" / "gfx1013_compute_clear_check.cpp"
 CMAKE = ROOT / "tests" / "cmake" / "gfx1013_compute_clear.cmake"
 DOC = ROOT / "docs" / "experiments" / "gfx1013-compute-clear.md"
 LIST = ROOT / "tests" / "checks" / "python-linux" / "gfx1013_compute_clear.txt"
+
+
+def named_codes(header, space):
+    """Named codes from x2w::gfx1013::<space> in gfx1013_registers.h."""
+    block = re.search(rf"namespace {space} \{{(.*?)\}} // namespace {space}", header, re.S)
+    if block is None:
+        return {}
+    return {name: int(value) for name, value in
+            re.findall(r"inline constexpr unsigned (\w+) = (\d+);", block.group(1))}
+
+
+# The replay names these codes; the numbers are the gfx10 encodings.
+NAMED_CODES = {("reg", "sgpr_count"): 128, ("operand", "zero"): 128,
+               ("operand", "vgpr_base"): 256}
 
 
 def mov(dst, src):
@@ -233,7 +248,7 @@ MUTATIONS = [
      "refuse_zero_clears", {"empty_check": False}),
     ("load_imm", "(imm&0xfff00000)==0xfa000000", "true",
      "refuse_load_bad_imm", {"load_imm_check": False}),
-    ("mbcnt_hi_src", "vector[source-256].kind==Kind::low_count", "true",
+    ("mbcnt_hi_src", "vector[source-gfx1013::operand::vgpr_base].kind==Kind::low_count", "true",
      "refuse_mbcnt_hi_wrong_src", {"mbcnt_hi_src_check": False}),
     ("store_bin", "vector[args&255].kind==Kind::bin", "true",
      "refuse_store_wrong_bin", {"store_bin_check": False}),
@@ -426,9 +441,20 @@ def main():
                    "unsupported group-clear operand or instruction at byte ",
                    "((6u<<1)|(1u<<10))", "0xfc0", "0x10080", "0xe2102000", "0xbf810000",
                    "resource.offset%32", "if(stores.empty())", "Kind::descriptor",
-                   "Kind::tg_size", "Kind::wave_base", "Kind::low_count", "Kind::bin"):
+                   "Kind::tg_size", "Kind::wave_base", "Kind::low_count", "Kind::bin",
+                   '#include "gfx1013_registers.h"',
+                   "std::array<Value,gfx1013::reg::sgpr_count> scalar{};",
+                   "source==gfx1013::operand::zero?Value{Kind::zero}:scalar[source]",
+                   "source<gfx1013::reg::sgpr_count && scalar[source].kind==Kind::wave_base",
+                   "source>=gfx1013::operand::vgpr_base &&"):
         if needle not in source:
             errors.append(f"src/gfx1013_compute_clear.cpp lost contract line {needle!r}")
+    # The source names these codes; the header must keep their encodings.
+    header = REGISTERS.read_text(encoding="utf-8")
+    for (space, name), value in NAMED_CODES.items():
+        found = named_codes(header, space).get(name)
+        if found != value:
+            errors.append(f"src/gfx1013_registers.h: {space}::{name} is {found!r}, expected {value}")
 
     # The C++ check builds synthetic requests, serializes the root
     # signature, calls the replay directly, and fails loudly.

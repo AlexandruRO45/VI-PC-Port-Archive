@@ -401,6 +401,17 @@ use per pipeline key logs `x2w-draw compute <key> input <n> (...) comes from a G
 memory`, and the render totals line counts both paths. Off by default. To turn it on for a run, set `$env:X2W_TRANSLATED_TITLE_INPUT_SNAPSHOT = "1"` in the PowerShell session before
 starting `tools/startup/run.ps1`, which passes the session's environment on to the run. The snapshots have a pool of their own (128 MiB, chunks of 16 MiB, built like the shared upload ring: a chunk is reused once no recording can submit its bytes and every queue that used it has finished), so draw and texture uploads cannot starve them and a long run is not stopped by a full pool; a reservation it cannot serve logs `x2w-draw snapshot pool reservation refused: no unused capacity`. `startup_compute_dispatch_input` covers it with the `dispatch-input-snapshot` case and, for the recycling, `dispatch-input-snapshot-long` (48 frames of an 8 MiB snapshot, 384 MiB in all).
 
+`X2W_INDIRECT_INDEX_SNAPSHOT=1` lets an indexed `ExecuteIndirect` draw bind an index view that has no proven desktop
+backing: no placed buffer owned by the view, no range this list uploaded, and no unique alias. The range is copied from
+title memory into the snapshot pool when the draw is recorded, at most 64 KiB, and the view is bound on that copy. The
+default is to refuse with `index view has no proven desktop buffer range`, because readable storage with no registered GPU
+backing may be stale or unrelated to what the title meant to draw, and the copy is taken at record time: a title that
+rewrites the indices before Submit draws the bytes as they were at the recording, and data a GPU pass wrote into such a
+range is not seen. The switch therefore exists to measure how much of that refusal's census a copy would turn into draws,
+not to change the default. A refused snapshot logs `x2w-render indirect index snapshot refused: <bytes> bytes at <address>
+(above the snapshot bound or not dword-sized|title memory not readable|copy or address refused)`. It shares the title-input
+snapshot pool described above, so it is off by default and enabled per run the same way.
+
 The source-built fixture reproduces a 68-byte request shape with source offset `0xbfffa0`.
 Its compute writer fills the source with contrasting colours. The consumer reads red
 from the second DWORD in the destination while the title-side green sentinel stays

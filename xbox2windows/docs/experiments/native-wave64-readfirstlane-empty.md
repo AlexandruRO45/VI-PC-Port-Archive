@@ -58,4 +58,13 @@ RTX 5080 and app-local WARP 1.0.22. The 64-thread case passed because wave index
 The fixture now reads the wave index from bits 11:6. The WARP entry uses `--direct-warp` and can
 run on wave32-capable [app-local WARP](native-compute-warp.md).
 
-The fixture covers an EXEC of 0 only.
+On `a44d1967`, the corrected fixture passed all three checks in Debug and Release, with no skips.
+Each adapter matched all 2,064 words for each request, including the guards. The run used
+Windows 11 build 26200.9974, an NVIDIA GeForce RTX 5080 with driver 32.0.16.2140 (621.40),
+Microsoft Basic Render Driver with app-local WARP 1.0.22.0, and DXC 1.9.2602.17 (`21d28f727`).
+The replay ran with the D3D12 debug layer disabled.
+
+## Limits
+
+The fixture covers an EXEC of 0 only. A non-empty EXEC with a zero low word (first active lane in the upper half)
+takes the same path as before.

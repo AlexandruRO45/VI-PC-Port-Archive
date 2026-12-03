@@ -117,7 +117,7 @@ def readback(cli, tool, sdk, work, adapter_mode):
         assert result.returncode == 0, (title, result.stdout, result.stderr)
         output = work / f"{threads}.bin"
         run = subprocess.run([tool, sdk, marker, cache, "0", output, adapter_mode], capture_output=True, text=True)
-        if not adapter:  # name the adapter once in the log, also ahead of a capability skip
+        if not adapter:  # forward the hardware adapter report once, before a capability skip
             print("\n".join(line for line in run.stderr.splitlines() if line.startswith(("adapter=", "driver="))))
             adapter = True
         if run.returncode == 77:

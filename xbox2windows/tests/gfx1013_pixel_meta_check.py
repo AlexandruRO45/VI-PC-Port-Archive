@@ -47,10 +47,25 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src" / "gfx1013_pixel.cpp"
+REGISTERS = ROOT / "src" / "gfx1013_registers.h"
 CPP = ROOT / "tests" / "gfx1013_pixel_check.cpp"
 CMAKE = ROOT / "tests" / "cmake" / "gfx1013_pixel.cmake"
 DOC = ROOT / "docs" / "experiments" / "gfx1013-pixel.md"
 LIST = ROOT / "tests" / "checks" / "python-linux" / "gfx1013_pixel.txt"
+
+
+def operand_codes(header):
+    """Named operand encodings from x2w::gfx1013::operand in gfx1013_registers.h."""
+    block = re.search(r"namespace operand \{(.*?)\} // namespace operand", header, re.S)
+    if block is None:
+        return {}
+    return {name: int(value) for name, value in
+            re.findall(r"inline constexpr unsigned (\w+) = (\d+);", block.group(1))}
+
+
+# The v_mov source decode names these operands; the numbers are the gfx10 encodings.
+NAMED_OPERANDS = {"literal": 255, "zero": 128, "int_pos_last": 192,
+                  "int_neg_first": 193, "int_neg_last": 208}
 
 
 def mov(d, s):
@@ -264,7 +279,7 @@ MUTATIONS = [
      "if (op == 0xbf810000 && result.has_value())",
      "refuse_expected_final_trailing_after_endpgm", {"endpgm_trailing": False}),
     ("literal_255",
-     "src == 255", "src == 254",
+     "src == gfx1013::operand::literal", "src == 254",
      "valid_base_distinct", {"literal": False}),
     ("export_opcode",
      "op == 0xf800180f", "op == 0xf800180e",
@@ -414,7 +429,10 @@ def main():
                    "dst = src - 128;", "dst = 192u - src;",
                    "0x3f000000, 0xbf000000, 0x3f800000, 0xbf800000,",
                    "0x40000000, 0xc0000000, 0x40800000, 0xc0800000",
-                   "src >= 256 && vgpr[src - 256]", "src == 255",
+                   "src >= 256 && vgpr[src - 256]", "src == gfx1013::operand::literal",
+                   '#include "gfx1013_registers.h"', "namespace gfx1013 = x2w::gfx1013;",
+                   "src >= gfx1013::operand::zero && src <= gfx1013::operand::int_pos_last",
+                   "src >= gfx1013::operand::int_neg_first && src <= gfx1013::operand::int_neg_last",
                    "op == 0xf800180f", "0xbf810000", "0x7e000200",
                    "target triple = ", "dx.op.storeOutput.f32",
                    "float bitcast (i32 ", '!dx.shaderModel = !{!2}',
@@ -422,6 +440,11 @@ def main():
                    "float4 main() : SV_Target0 { return asfloat(uint4("):
         if needle not in source:
             errors.append(f"src/gfx1013_pixel.cpp lost contract line {needle!r}")
+    # The source names these operands; the header must keep their encodings.
+    codes = operand_codes(REGISTERS.read_text(encoding="utf-8"))
+    for name, value in NAMED_OPERANDS.items():
+        if codes.get(name) != value:
+            errors.append(f"src/gfx1013_registers.h: operand::{name} is {codes.get(name)!r}, expected {value}")
 
     # The C++ check calls both entry points directly and fails
     # loudly, pinning exact HLSL and DXIL for valid cases.

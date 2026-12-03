@@ -3,8 +3,10 @@
 // logf formatting/truncation/X2W_TRAP_LOG append, the X2W_LOG_TIME=1 x2w-time lines (--phase log-time),
 // one X2W_TRAP_LOG open per module under 8 concurrent writers (in a child process), recovery
 // after a first open into a missing directory or of a locked file fails (in child processes),
-// probe_readable page truncation and PAGE_GUARD re-arming, readable/writable boundary checks, and that an
-// unmapped range is refused by the probe and the guarded copies with zero first-chance exceptions.
+// probe_readable page truncation and PAGE_GUARD re-arming, readable/writable boundary checks, that an
+// unmapped range is refused by the probe and the guarded copies with zero first-chance exceptions, and
+// the probe accounting counters (exact calls, requested bytes and page touches for hand-computed ranges,
+// including a free tail; the gated QPC tick total off in a child process).
 #include "startup_stubs/local_log.h"
 
 #include <intrin.h>
@@ -716,6 +718,207 @@ void test_protected_prefix_not_counted()
     check(judged, "one round kept the free tail free to be judged");
 }
 
+struct ProbeCounts {
+    LONG64 calls, bytes, pages, ticks;
+};
+
+ProbeCounts probe_counts()
+{
+    return {x2w_local::read_probe_counter(x2w_local::probe_calls),
+            x2w_local::read_probe_counter(x2w_local::probe_bytes_requested),
+            x2w_local::read_probe_counter(x2w_local::probe_pages_touched),
+            x2w_local::read_probe_counter(x2w_local::probe_ticks)};
+}
+
+// Exact delta of the three always-on counters, with the actual numbers printed on a mismatch so a changed probe
+// shows which of the three moved.
+void check_probe_delta(const ProbeCounts& before, LONG64 calls, LONG64 bytes, LONG64 pages, const char* name)
+{
+    const ProbeCounts after = probe_counts();
+    const LONG64 got_calls = after.calls - before.calls;
+    const LONG64 got_bytes = after.bytes - before.bytes;
+    const LONG64 got_pages = after.pages - before.pages;
+    if (got_calls != calls || got_bytes != bytes || got_pages != pages)
+        std::printf("probe delta for %s: calls %lld (want %lld), bytes %lld (want %lld), pages %lld (want %lld)\n",
+                    name, static_cast<long long>(got_calls), static_cast<long long>(calls),
+                    static_cast<long long>(got_bytes), static_cast<long long>(bytes),
+                    static_cast<long long>(got_pages), static_cast<long long>(pages));
+    check(got_calls == calls && got_bytes == bytes && got_pages == pages, name);
+}
+
+// The probe counters are exact for hand-computable ranges: one call per probe, the bytes the caller asked for, and
+// one page per touch the loop attempts, the page it faulted on included. A range the range guard refuses (null, below
+// 64 KiB, empty, wrapping) never looks at memory and counts nothing; readable() goes through the probe and counts as
+// one. The tick total is on because main sets X2W_PROBE_ACCOUNTING=1.
+void test_probe_accounting()
+{
+    constexpr std::size_t kPage = 0x1000;
+    constexpr std::size_t kPages = 4;
+    check(x2w_local::probe_timing_enabled(), "probe accounting: the tick total is on for this run");
+
+    void* const raw = VirtualAlloc(nullptr, kPages * kPage, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    check(raw != nullptr, "probe accounting: VirtualAlloc 4 pages succeeds");
+    if (!raw) return;
+    const auto base = reinterpret_cast<std::uintptr_t>(raw);
+    std::memset(raw, 0x5A, kPages * kPage);
+    x2w_local::forget_mapped_spans();
+
+    // Ranges the guard refuses are not probes of memory: no calls, no bytes, no pages. The wrapping range is not
+    // counted either, because its length is not a byte count and summing it would corrupt the byte total.
+    ProbeCounts before = probe_counts();
+    check(x2w_local::probe_readable(0, 16) == 0, "probe accounting: null range refused");
+    check(x2w_local::probe_readable(0xFFFFu, 16) == 0, "probe accounting: range below 64 KiB refused");
+    check(x2w_local::probe_readable(0x00007FFFFFFF0000ull, 16) == 0, "probe accounting: range above the user limit refused");
+    check(x2w_local::probe_readable(base, 0) == 0, "probe accounting: empty range refused");
+    check(x2w_local::probe_readable(base, SIZE_MAX - 8) == 0, "probe accounting: wrapping range refused");
+    check_probe_delta(before, 0, 0, 0, "probe accounting: refused ranges count nothing");
+
+    // One page: one touch, whatever the offset or length inside the page.
+    before = probe_counts();
+    check(x2w_local::probe_readable(base + 0x10u, 16) == 16, "probe accounting: 16 bytes in page 0 are readable");
+    check_probe_delta(before, 1, 16, 1, "probe accounting: 16 bytes in one page count 1 call, 16 bytes, 1 touch");
+
+    // 0xF00 + 0x2200 ends at 0x3100: page starts 0, 1, 2, 3, so four touches for a 0x2200-byte request.
+    before = probe_counts();
+    check(x2w_local::probe_readable(base + 0xF00u, 0x2200u) == 0x2200u,
+          "probe accounting: unaligned 0x2200 bytes across the block are readable");
+    check_probe_delta(before, 1, 0x2200, 4, "probe accounting: 0xF00 + 0x2200 spans 4 pages, so 4 touches");
+
+    before = probe_counts();
+    check(x2w_local::probe_readable(base, kPages * kPage) == kPages * kPage, "probe accounting: all 4 pages are readable");
+    check_probe_delta(before, 1, static_cast<LONG64>(kPages * kPage), 4,
+                      "probe accounting: a full 4-page range counts 1 call, 0x4000 bytes, 4 touches");
+
+    before = probe_counts();
+    check(x2w_local::readable(raw, kPages * kPage), "probe accounting: readable() sees the 4-page block");
+    check_probe_delta(before, 1, static_cast<LONG64>(kPages * kPage), 4,
+                      "probe accounting: readable() is one probe of the same 4 pages");
+
+    // PAGE_NOACCESS on page 2: pages 0 and 1 are read, the touch of page 2 faults, so three touches and a 2-page
+    // result. The faulting page counts because the loop attempted its touch, which is what a page fault counts too.
+    DWORD old_prot = 0;
+    check(VirtualProtect(reinterpret_cast<void*>(base + 2 * kPage), kPage, PAGE_NOACCESS, &old_prot) != 0,
+          "probe accounting: VirtualProtect page 2 PAGE_NOACCESS");
+    before = probe_counts();
+    check(x2w_local::probe_readable(base, kPages * kPage) == 2 * kPage,
+          "probe accounting: PAGE_NOACCESS truncates the result at page 2");
+    check_probe_delta(before, 1, static_cast<LONG64>(kPages * kPage), 3,
+                      "probe accounting: pages 0-1 read and page 2 faulted, so 3 touches");
+
+    // Unaligned start in page 0: page starts 0x123, 0x1000, 0x2000 (fault), so still three touches.
+    before = probe_counts();
+    check(x2w_local::probe_readable(base + 0x123u, kPages * kPage - 0x123u) == 2 * kPage - 0x123u,
+          "probe accounting: unaligned PAGE_NOACCESS truncation");
+    check_probe_delta(before, 1, static_cast<LONG64>(kPages * kPage - 0x123), 3,
+                      "probe accounting: the unaligned prefix touches pages 0, 1 and the faulting page 2");
+
+    // PAGE_GUARD on page 1: page 0 is read, the guard page is tripped and re-armed, so two touches for a 1-page
+    // result. A second probe must trip the re-armed guard again and count the same two touches.
+    check(VirtualProtect(reinterpret_cast<void*>(base + 2 * kPage), kPage, PAGE_READWRITE, &old_prot) != 0,
+          "probe accounting: page 2 is PAGE_READWRITE again");
+    check(VirtualProtect(reinterpret_cast<void*>(base + kPage), kPage, PAGE_READWRITE | PAGE_GUARD, &old_prot) != 0,
+          "probe accounting: VirtualProtect page 1 PAGE_GUARD");
+    before = probe_counts();
+    check(x2w_local::probe_readable(base, 2 * kPage) == kPage, "probe accounting: PAGE_GUARD stops the probe at page 1");
+    check_probe_delta(before, 1, static_cast<LONG64>(2 * kPage), 2,
+                      "probe accounting: page 0 read and guard page 1 tripped, so 2 touches");
+    before = probe_counts();
+    check(x2w_local::probe_readable(base, 2 * kPage) == kPage,
+          "probe accounting: the re-armed PAGE_GUARD stops the probe again");
+    check_probe_delta(before, 1, static_cast<LONG64>(2 * kPage), 2,
+                      "probe accounting: the re-armed guard is tripped again, so still 2 touches");
+    check(VirtualProtect(reinterpret_cast<void*>(base + kPage), kPage, PAGE_READWRITE, &old_prot) != 0,
+          "probe accounting: page 1 is PAGE_READWRITE again");
+
+    // Ticks: with the switch on, a batch of probes accumulates a total that never goes back.
+    before = probe_counts();
+    for (int i = 0; i < 1000; ++i) (void)x2w_local::probe_readable(base, kPages * kPage);
+    const ProbeCounts after_batch = probe_counts();
+    check(after_batch.ticks >= before.ticks, "probe accounting: the tick total never goes back");
+    check(after_batch.ticks - before.ticks > 0,
+          "probe accounting: 1,000 four-page probes accumulate ticks when X2W_PROBE_ACCOUNTING=1");
+    check_probe_delta(before, 1000, static_cast<LONG64>(1000 * kPages * kPage), 4000,
+                      "probe accounting: 1,000 four-page probes count 1000 calls, 0x400000 bytes, 4000 touches");
+
+    // The counters are atomic: four threads, 100 one-page probes each, add up exactly.
+    before = probe_counts();
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t) {
+        threads.emplace_back([raw]() {
+            for (int i = 0; i < 100; ++i)
+                (void)x2w_local::probe_readable(reinterpret_cast<std::uintptr_t>(raw), 16);
+        });
+    }
+    for (auto& th : threads) th.join();
+    check_probe_delta(before, 400, 400 * 16, 400,
+                      "probe accounting: 4 threads x 100 one-page probes count exactly");
+
+    VirtualFree(raw, 0, MEM_RELEASE);
+}
+
+// A range whose mapped prefix ends before a free tail: the tail is refused without a touch, so only the pages of the
+// mapped prefix count. The range is one this check allocated itself, judged only while the tail is verified MEM_FREE
+// right before and right after the call (see test_unmapped_no_faults); the probe pre-check is on for this run.
+void test_probe_accounting_free_tail()
+{
+    constexpr std::size_t kPage = 0x1000;
+    bool judged = false;
+    for (int round = 0; round < 40 && !judged; ++round) {
+        void* const block = VirtualAlloc(nullptr, kPage, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (!block) continue;
+        const auto base = reinterpret_cast<std::uintptr_t>(block);
+        if (!range_is_free(base + kPage, kPage)) {
+            VirtualFree(block, 0, MEM_RELEASE);
+            continue;
+        }
+        std::memset(block, 0x5A, kPage);
+        x2w_local::forget_mapped_spans();
+        const LONG faults_before = x2w_local::faults_avoided;
+        const ProbeCounts before = probe_counts();
+        const std::size_t got = x2w_local::probe_readable(base, 2 * kPage);
+        const ProbeCounts after = probe_counts();
+        const LONG counted = x2w_local::faults_avoided - faults_before;
+        const bool still_free = range_is_free(base + kPage, kPage);
+        VirtualFree(block, 0, MEM_RELEASE);
+        if (!still_free) continue;  // the tail was taken meanwhile: this round proves nothing
+        judged = true;
+        check(got == kPage, "probe accounting: the mapped page before a free tail is readable");
+        check(after.calls - before.calls == 1 && after.bytes - before.bytes == static_cast<LONG64>(2 * kPage) &&
+                  after.pages - before.pages == 1,
+              "probe accounting: a free tail counts 1 call, 2 pages requested, 1 touch");
+        check(counted == 1, "probe accounting: the free tail is still one avoided fault");
+    }
+    check(judged, "probe accounting: one round kept the free tail free to be judged");
+}
+
+// With X2W_PROBE_ACCOUNTING unset or 0, the tick total stays 0 while the counts still advance: only the
+// QueryPerformanceCounter pair is gated. The switch is read once, so it is judged in a fresh process before any probe
+// runs there (the parent runs the on cases, this child sets 0 itself and ctest passes 0 as well).
+int probe_accounting_off_child()
+{
+    SetEnvironmentVariableA("X2W_PROBE_ACCOUNTING", "0");
+    check(!x2w_local::probe_timing_enabled(), "accounting off: the switch reads as off");
+    constexpr std::size_t kPage = 0x1000;
+    void* const block = VirtualAlloc(nullptr, 3 * kPage, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    check(block != nullptr, "accounting off: VirtualAlloc 3 pages succeeds");
+    if (!block) return 1;
+    const auto base = reinterpret_cast<std::uintptr_t>(block);
+    std::memset(block, 0x5A, 3 * kPage);
+    x2w_local::forget_mapped_spans();
+    const ProbeCounts before = probe_counts();
+    // 0x10 + 0x2100 = 0x2110: page starts 0x10, 0x1000, 0x2000, so three touches.
+    const std::size_t got = x2w_local::probe_readable(base + 0x10u, 0x2100u);
+    const ProbeCounts after = probe_counts();
+    VirtualFree(block, 0, MEM_RELEASE);
+    check(got == 0x2100u, "accounting off: the probe still reads 0x2100 bytes across 3 pages");
+    check(after.calls - before.calls == 1, "accounting off: the call is still counted");
+    check(after.bytes - before.bytes == 0x2100, "accounting off: the requested bytes are still counted");
+    check(after.pages - before.pages == 3, "accounting off: the touched pages are still counted");
+    check(after.ticks == before.ticks && after.ticks == 0, "accounting off: the gated tick total stays 0");
+    std::printf("startup_local_log accounting off: %d of %d FAILED\n", failures, cases);
+    return failures ? 1 : 0;
+}
+
 // With X2W_PROBE_PRECHECK=0 the pre-check is off: a free range is still refused, but by the touch / __try path
 // (nothing counted in faults_avoided) and the touch is a real first-chance fault. simulate_debugger sets the PEB's
 // BeingDebugged byte first, which is what IsDebuggerPresent reads, so the explicit 0 must win over an attached
@@ -866,6 +1069,7 @@ int main(int argc, char** argv)
     const bool two_args = argc == 3;
     if (two_args && std::strcmp(argv[1], "--phase") == 0) {
         if (std::strcmp(argv[2], "precheck-off") == 0) return precheck_off_child(false);
+        if (std::strcmp(argv[2], "probe-accounting-off") == 0) return probe_accounting_off_child();
         if (std::strcmp(argv[2], "precheck-off-debugger") == 0) return precheck_off_child(true);
         if (std::strcmp(argv[2], "concurrency") == 0) return concurrency_child(false);
         if (std::strcmp(argv[2], "concurrency-reopen") == 0) return concurrency_child(true);
@@ -907,6 +1111,7 @@ int main(int argc, char** argv)
         return failures ? 1 : 0;
     }
     SetEnvironmentVariableA("X2W_PROBE_PRECHECK", "1");  // the pre-check cases below need it on (read once)
+    SetEnvironmentVariableA("X2W_PROBE_ACCOUNTING", "1");  // the tick-total cases below need it on (read once)
     test_env_on();
     test_first_calls();
     test_first_calls_wrap(false);
@@ -924,6 +1129,8 @@ int main(int argc, char** argv)
     test_probe_and_access(guard_drop_mutate);
     test_unmapped_no_faults();
     test_protected_prefix_not_counted();
+    test_probe_accounting();
+    test_probe_accounting_free_tail();
 
     if (cache_failure_mutate) {
         std::printf("startup_local_log cache-failure control: parent failures %d\n", failures);

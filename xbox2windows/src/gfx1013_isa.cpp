@@ -1,4 +1,5 @@
 #include "gfx1013_isa.h"
+#include "gfx1013_registers.h"
 #include <cstring>
 #include <iterator>
 #include <string>
@@ -41,7 +42,7 @@ Instruction probe_instruction(std::string_view code, unsigned pc) {
         form = major == 63 ? Form::vop1 : major == 62 ? Form::vopc : Form::vop2;
         op = form == Form::vop1 ? (a >> 9) & 255 : form == Form::vopc ? (a >> 17) & 255 : major;
         const auto src = a & 511;
-        bool extension = src == 233 || src == 234 || src == 249 || src == 250 || src == 255;
+        bool extension = src == 233 || src == 234 || src == 249 || src == 250 || src == operand::literal;
         if (form == Form::vop2) {
             const auto name = lookup(form, op);
             extension |= name.find("madmk") != name.npos || name.find("madak") != name.npos ||
@@ -53,12 +54,12 @@ Instruction probe_instruction(std::string_view code, unsigned pc) {
         case 0x17d:
             form = Form::sop1;
             op = (a >> 8) & 255;
-            count += (a & 255) == 255;
+            count += (a & 255) == operand::literal;
             break;
         case 0x17e:
             form = Form::sopc;
             op = (a >> 16) & 127;
-            count += (a & 255) == 255 || ((a >> 8) & 255) == 255;
+            count += (a & 255) == operand::literal || ((a >> 8) & 255) == operand::literal;
             break;
         case 0x17f:
             form = Form::sopp;
@@ -72,7 +73,7 @@ Instruction probe_instruction(std::string_view code, unsigned pc) {
             } else {
                 form = Form::sop2;
                 op = (a >> 23) & 127;
-                count += (a & 255) == 255 || ((a >> 8) & 255) == 255;
+                count += (a & 255) == operand::literal || ((a >> 8) & 255) == operand::literal;
             }
         }
     } else {
@@ -88,7 +89,8 @@ Instruction probe_instruction(std::string_view code, unsigned pc) {
             form = top == 0x33 ? Form::vop3p : Form::vop3;
             op = (a >> 16) & (top == 0x33 ? 127 : 1023);
             auto b = word(1);
-            count += ((b & 511) == 255 || ((b >> 9) & 511) == 255 || ((b >> 18) & 511) == 255);
+            count += ((b & 511) == operand::literal || ((b >> 9) & 511) == operand::literal ||
+                      ((b >> 18) & 511) == operand::literal);
             break;
         }
         case 0x36:

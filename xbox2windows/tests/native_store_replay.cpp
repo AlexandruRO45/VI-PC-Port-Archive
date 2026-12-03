@@ -61,6 +61,7 @@ void report_adapter(ID3D12Device* device) {
 
 // A reference directory supplies independently compiled DXIL and its user-data layout.
 // --direct exercises the same direct DXIL frontend used by the runtime.
+// --direct-warp runs the direct readback on WARP. The hardware path reports the adapter and driver.
 int wmain(int argc, wchar_t **argv) {
     if (argc < 6 || argc > 8) return 2;
     try {
@@ -76,7 +77,6 @@ int wmain(int argc, wchar_t **argv) {
         }
         ComPtr<ID3D12Device> device;
         if (warp) {
-            // --direct-warp: the WARP adapter chosen above.
             const auto device_hr = D3D12CreateDevice(adapter.Get(),D3D_FEATURE_LEVEL_12_0,IID_PPV_ARGS(&device));
             if (device_hr == DXGI_ERROR_UNSUPPORTED) return 77;
             check(device_hr, "device");

@@ -2161,10 +2161,13 @@ if(TARGET compile_dxil AND EXISTS "${DXC_BIN_DIR}/dxcompiler.dll" AND EXISTS "${
     add_executable(native_wave_request_gpu tests/native_wave_request_gpu.cpp tests/native_compute_grid.cpp tests/native_half_grid.cpp tests/desktop_gpu.cpp)
     target_link_libraries(native_wave_request_gpu PRIVATE x2w_shader_compiler d3d12 dxgi)
     set_target_properties(native_wave_request_gpu PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-    add_test(NAME native_wave_request_hardware COMMAND "${INTAKE_PYTHON}" -B
-        "${CMAKE_SOURCE_DIR}/tests/native_wave_request_check.py" "$<TARGET_FILE:compile_dxil>"
-        "$<TARGET_FILE:native_wave_request_gpu>" "${DXC_BIN_DIR}")
-    set_tests_properties(native_wave_request_hardware PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+    foreach(backend IN ITEMS warp hardware)
+        add_test(NAME native_wave_request_${backend} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_SOURCE_DIR}/tests/native_wave_request_check.py" "$<TARGET_FILE:compile_dxil>"
+            "$<TARGET_FILE:native_wave_request_gpu>" "${DXC_BIN_DIR}")
+        set_tests_properties(native_wave_request_${backend} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+    endforeach()
+    set_tests_properties(native_wave_request_warp PROPERTIES ENVIRONMENT "X2W_TEST_NATIVE_WAVE_REQUEST_WARP=1")
     add_executable(native_lds_gpu tests/native_lds_gpu.cpp tests/desktop_gpu.cpp)
     target_link_libraries(native_lds_gpu PRIVATE x2w_shader_compiler d3d12 dxgi)
     set_target_properties(native_lds_gpu PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -2869,6 +2872,9 @@ add_test(NAME startup_local_log_precheck_off COMMAND startup_local_log_check --p
 set_tests_properties(startup_local_log_precheck_off PROPERTIES ENVIRONMENT "X2W_PROBE_PRECHECK=0")
 add_test(NAME startup_local_log_precheck_off_debugger COMMAND startup_local_log_check --phase precheck-off-debugger)
 set_tests_properties(startup_local_log_precheck_off_debugger PROPERTIES ENVIRONMENT "X2W_PROBE_PRECHECK=0")
+# The tick total is gated by X2W_PROBE_ACCOUNTING; off, the counts still advance and the ticks stay 0.
+add_test(NAME startup_local_log_accounting_off COMMAND startup_local_log_check --phase probe-accounting-off)
+set_tests_properties(startup_local_log_accounting_off PROPERTIES ENVIRONMENT "X2W_PROBE_ACCOUNTING=0")
 add_test(NAME startup_local_log_guard_drop_control COMMAND startup_local_log_check --mutate guard-drop)
 set_tests_properties(startup_local_log_guard_drop_control PROPERTIES WILL_FAIL TRUE)
 add_test(NAME startup_local_log_reopen_control COMMAND startup_local_log_check --mutate reopen)

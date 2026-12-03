@@ -37,6 +37,7 @@ extern "C" __declspec(dllimport) HRESULT WINAPI D3D12XboxCreateDevice(IUnknown*,
 extern "C" __declspec(dllimport) BOOL x2w_d3d12_distinct_rect_scratch(void*, void*);
 extern "C" __declspec(dllimport) std::size_t x2w_d3d12_census_report(char* out, std::size_t capacity);
 extern "C" __declspec(dllimport) void x2w_d3d12_mesh57_profile_stats(LONG* lookups, LONG* opens);
+extern "C" __declspec(dllimport) std::uint64_t x2w_d3d12_snapshot_pool_used();
 
 #if defined(OFFSCREEN_AGILITY_620)
 extern "C" {
@@ -616,7 +617,7 @@ enum class Refusal { none, index_upload_cross, index_upload_foreign, index_uploa
                      indexed_base_overrun, indexed_vertex_range, invalid_mesh_tag,
                      rect_bad_index, rect_bad_count, rect_bad_w, rect_bad_shape,
                      mesh_pixel_array, mesh_pixel_hole, mesh_wrong_heap_format, mesh_empty_heap_slot, mesh_outside_heap, mesh_short_table, mesh_bad_root_address, incomplete_mesh_constants, mesh_attachment_count, mesh_pending, overflowing_count, rect_live_compute,
-                     mesh_bad_input };
+                     mesh_bad_input, index_snapshot_off, index_snapshot_bound, index_snapshot_unreadable };
 enum class DrawKind { indexed, vertices, mesh, indexed_rect, rect };
 
 ComPtr<ID3D12Resource> make_gpu_table_buffer(ID3D12Device* guest, UINT64 bytes)
@@ -1158,8 +1159,11 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
          const MeshLeaseDraw* leased = nullptr, Gate* gate = nullptr, bool cached_depth_pixel = false,
          int fixed_mesh_pixels = 0, const x2w_startup::Mesh57Profile* fixed_profile = nullptr,
          const Mesh86HeapDraw* heap86 = nullptr, const Mesh86IndexedRawDraw* indexed_raw = nullptr,
-         Mesh57Input mesh57_input = Mesh57Input::ordinary)
+         Mesh57Input mesh57_input = Mesh57Input::ordinary, bool snapshot_index = false)
 {
+    if (snapshot_index)
+        check(SetEnvironmentVariableA("X2W_INDIRECT_INDEX_SNAPSHOT",
+            refusal == Refusal::index_snapshot_off ? nullptr : "1") ? S_OK : E_FAIL, "set index snapshot opt-in");
     std::unique_lock<std::mutex> recording;
     if (gate) recording = std::unique_lock<std::mutex>(gate->state);
     const bool indexed = kind == DrawKind::indexed || kind == DrawKind::indexed_rect;
@@ -1186,7 +1190,7 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
     std::optional<PlacedBuffer> arguments, index_buffer;
     if (!external_arguments)
         arguments.emplace(device, guest, static_cast<UINT>(sizeof(initial_words)), D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-    if (indexed && !upload_index && !alias_index) index_buffer.emplace(device, guest, index_bytes, D3D12_RESOURCE_FLAG_NONE);
+    if (indexed && !upload_index && !alias_index && !snapshot_index) index_buffer.emplace(device, guest, index_bytes, D3D12_RESOURCE_FLAG_NONE);
     ComPtr<ID3D12Resource> upload, arg_readback;
     void* memory = nullptr;
     const D3D12_RANGE untouched{0, 0};
@@ -1270,7 +1274,7 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
     static std::vector<std::unique_ptr<void, FreeMemory>> alias_owners;
     char* alias_cpu = nullptr;
     ComPtr<IUnknown> alias_seed, alias_overlap;
-    if (alias_index) {
+    if (alias_index || snapshot_index) {
         void* base = VirtualAlloc(nullptr, 2 * alias_page_bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
         if (!base) return false;
         alias_owners.emplace_back(base);
@@ -1282,10 +1286,24 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
             return slot<Place>(guest, 133)(guest, alias_cpu + offset, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
                 __uuidof(ID3D12Resource), reinterpret_cast<void**>(result));
         };
-        if (refusal != Refusal::alias_no_heap)
-            check(place(alias_page_bytes, alias_seed.GetAddressOf()), "create reference placed alias in second page");
-        if (refusal == Refusal::alias_overlaps)
-            check(place(0, alias_overlap.GetAddressOf()), "create overlapping alias on first page");
+        // #3899: the snapshot case keeps this page outside the placement index, so the existing-heap alias
+        // route cannot resolve it even while that route is on and only the private copy can back the draw.
+        if (!snapshot_index) {
+            if (refusal != Refusal::alias_no_heap)
+                check(place(alias_page_bytes, alias_seed.GetAddressOf()), "create reference placed alias in second page");
+            if (refusal == Refusal::alias_overlaps)
+                check(place(0, alias_overlap.GetAddressOf()), "create overlapping alias on first page");
+        }
+    }
+    char* snapshot_unreadable = nullptr;
+    char* snapshot_stale = nullptr;
+    UINT snapshot_stale_bytes = 0;
+    if (snapshot_index && refusal == Refusal::index_snapshot_unreadable) {
+        // A reserved page has no committing mapping, so the readability probe refuses the snapshot.
+        void* reserved = VirtualAlloc(nullptr, alias_page_bytes, MEM_RESERVE, PAGE_NOACCESS);
+        if (!reserved) return false;
+        alias_owners.emplace_back(reserved);
+        snapshot_unreadable = static_cast<char*>(reserved);
     }
     if (upload_table) {
         using Allocate = void* (WINAPI*)(IUnknown*, UINT64, UINT64);
@@ -1456,7 +1474,8 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
         if (refusal == Refusal::rect_bad_w) rectangle[1].w = 2;
         if (refusal == Refusal::rect_bad_shape) rectangle[0].y = -0.25f;
         const UINT vertex_bytes = rect ? sizeof(rectangle) : sizeof(vertex_values);
-        void* allocation = alias_cpu ? alias_cpu + alias_vb_offset : slot<Allocate>(wrapped, 148)(wrapped, vertex_bytes, 16);
+        void* allocation = alias_cpu && !snapshot_index ? alias_cpu + alias_vb_offset
+            : slot<Allocate>(wrapped, 148)(wrapped, vertex_bytes, 16);
         if (!allocation) return false;
         const void* contents = rect ? static_cast<const void*>(rectangle) : vertex_values;
         std::memcpy(allocation, contents, vertex_bytes);
@@ -1484,6 +1503,30 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
         if (draw_right) std::memcpy(alias_cpu + at, wide_alias, size);
         else std::memcpy(alias_cpu + at, narrow_alias, size);
         const D3D12_INDEX_BUFFER_VIEW view{reinterpret_cast<UINT64>(alias_cpu + at), size,
+            draw_right ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT};
+        slot<Index>(wrapped, 47)(wrapped, &view);
+    }
+    if (snapshot_index) {
+        constexpr std::uint16_t narrow_snapshot[]{99, 0, 1, 2};
+        constexpr std::uint32_t wide_snapshot[]{99, 0, 1, 2};
+        // Above the 64 KiB snapshot bound the view is refused; the control only needs the readable bytes behind it.
+        const UINT size = refusal == Refusal::index_snapshot_bound ? 64 * 1024 + 8
+            : draw_right ? sizeof(wide_snapshot) : sizeof(narrow_snapshot);
+        char* const at = refusal == Refusal::index_snapshot_unreadable ? snapshot_unreadable : alias_cpu + alias_ib_offset;
+        // Valid indices in every readable case: the default-off control must fail if the switch leaks in.
+        // The bound control only needs a size above 64 KiB; it must not copy that many bytes out of an
+        // eight-byte array, and the shim refuses on the size before it probes readability anyway.
+        if (refusal != Refusal::index_snapshot_unreadable) {
+            const std::size_t copied = (std::min)(static_cast<std::size_t>(size),
+                                                  draw_right ? sizeof(wide_snapshot) : sizeof(narrow_snapshot));
+            std::memcpy(at, draw_right ? static_cast<const void*>(wide_snapshot) : static_cast<const void*>(narrow_snapshot),
+                        copied);
+            if (refusal == Refusal::none) {
+                snapshot_stale = at;
+                snapshot_stale_bytes = size;
+            }
+        }
+        const D3D12_INDEX_BUFFER_VIEW view{reinterpret_cast<UINT64>(at), size,
             draw_right ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT};
         slot<Index>(wrapped, 47)(wrapped, &view);
     }
@@ -1542,8 +1585,20 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
     }
     const UINT64 offset = refusal == Refusal::short_argument
         ? sizeof(initial_words) - command_stride(kind) + sizeof(std::uint32_t) : indexed_argument_offset;
+    const UINT64 snapshot_used_before = snapshot_index ? x2w_d3d12_snapshot_pool_used() : 0;
     slot<Execute>(wrapped, 61)(wrapped, signature, 1, external_arguments ? leased->argument : arguments->wrapped.Get(),
                                external_arguments ? leased->argument_offset : offset, nullptr, 0);
+    if (snapshot_index) {
+        // Only the snapshot branch can take these bytes during slot 61: this list's recording uploads are the
+        // other pool and the alias route never reserves. 8 and 16 bytes round to the same 512-byte chunk unit.
+        const UINT64 snapshot_used = x2w_d3d12_snapshot_pool_used() - snapshot_used_before;
+        const UINT64 snapshot_expected = refusal == Refusal::none ? 512 : 0;
+        if (snapshot_used != snapshot_expected) {
+            std::fprintf(stderr, "%s: snapshot pool grew by %llu bytes, expected %llu\n", label,
+                         static_cast<unsigned long long>(snapshot_used), static_cast<unsigned long long>(snapshot_expected));
+            return false;
+        }
+    }
     // Slot 61 has already frozen the desktop heap and retained its backing. Release the guest
     // resource before closing/submitting the list, including for the positive readbacks.
     fixed_source_heap.Reset();
@@ -1564,6 +1619,9 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
         if (draw_right) std::memcpy(late_index_write, wide_upload, sizeof(wide_upload));
         else std::memcpy(late_index_write, narrow_upload, sizeof(narrow_upload));
     }
+    // The copy is taken while ExecuteIndirect records, so corrupting the title bytes before the submit must
+    // not change the draw: a draw that still paints here read the snapshot, not title memory.
+    if (snapshot_stale) std::memset(snapshot_stale, 0x4d, snapshot_stale_bytes);
     if (foreign_list) check(slot<HRESULT (WINAPI*)(IUnknown*)>(foreign_list.Get(), 9)(foreign_list.Get()),
         "close other recording");
     const HRESULT closed = slot<HRESULT (WINAPI*)(IUnknown*)>(wrapped, 9)(wrapped);
@@ -2232,6 +2290,57 @@ bool check_indirect_other_refusal_census(const std::wstring& log_path)
     }
     std::printf("%s\n", summary.c_str());
     for (const auto& line : entries) std::printf("%s\n", line.c_str());
+    return true;
+}
+
+// #3899: the two snapshot draws must not be refused at all, and the three controls (opt-in unset,
+// above the bound, unreadable) must be the only indirect-other refusals: one (key, reason) pair of
+// index_no_desktop_range with calls 3.
+bool check_index_snapshot_census()
+{
+    const std::size_t needed = x2w_d3d12_census_report(nullptr, 0);
+    std::string report(needed + 1, '\0');
+    x2w_d3d12_census_report(report.data(), report.size());
+    report.resize(std::strlen(report.c_str()));
+    std::string summary;
+    unsigned rows = 0;
+    unsigned long long bound_calls = 0;
+    // Calls per pipeline key, so the assertion can name the two groups the fixture actually records.
+    std::vector<unsigned long long> calls_per_key;
+    std::size_t pos = 0;
+    while (pos < report.size()) {
+        std::size_t end = report.find('\n', pos);
+        if (end == std::string::npos) end = report.size();
+        std::string line = report.substr(pos, end - pos);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind("x2w-d3d12 indirect-other refusals:", 0) == 0) summary = line;
+        else if (line.rfind("x2w-d3d12 indirect-other refusal ", 0) == 0) {
+            ++rows;
+            char reason[64]{};
+            unsigned long long calls = 0;
+            if (std::sscanf(line.c_str(), "x2w-d3d12 indirect-other refusal %*u: key=%*16[0-9a-f] reason=%63s calls=%llu",
+                            reason, &calls) == 2 && std::strcmp(reason, "index_no_desktop_range") == 0) {
+                bound_calls += calls;
+                calls_per_key.push_back(calls);
+            }
+        }
+        pos = end + 1;
+    }
+    // The fixture records two groups on purpose: the default-off control draws the left pipeline, so it is
+    // refused alone on that key, while the above-bound and unreadable controls both run the right pipeline and
+    // share its key.  Assert that shape and those counts, so a control that starts failing for a different
+    // reason, or two controls drifting onto separate keys, still fails here.  (Named keys as measured on
+    // Windows 11 + WARP: 14192ae7230ab757 for the default-off draw, dffa3f8eb5229d79 for both opt-in controls.)
+    std::sort(calls_per_key.begin(), calls_per_key.end());
+    const bool summary_ok = summary.find("total 3;") != std::string::npos;
+    const bool shape_ok = rows == 2 && calls_per_key.size() == 2 && calls_per_key[0] == 1 && calls_per_key[1] == 2;
+    if (!summary_ok || !shape_ok || bound_calls != 3) {
+        std::fprintf(stderr, "index snapshot census mismatch:\n  got      '%s' (%u rows, %llu index-no-range calls)\n"
+                             "  expected 'total 3' over two index_no_desktop_range groups of 1 and 2 calls\n",
+                     summary.c_str(), rows, bound_calls);
+        return false;
+    }
+    std::printf("%s\n", summary.c_str());
     return true;
 }
 
@@ -3940,7 +4049,8 @@ static int mesh86_present_fixture(ID3D12Device* device, ID3D12Device* guest, con
     const auto read_target = [&](ID3D12Resource* texture) {
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
         UINT64 bytes = 0;
-        device->GetCopyableFootprints(&texture->GetDesc(), 0, 1, 0, &footprint, nullptr, nullptr, &bytes);
+        const auto desc = texture->GetDesc();
+        device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &bytes);
         const auto readback = make_buffer(device, bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
         ComputeCommands copy(device, kept_direct_queue(device), nullptr);
         transition(copy.list.Get(), texture, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -4095,9 +4205,10 @@ int main(int argc, char** argv) try
     }
     const bool upload_index = argc == 3 && std::strcmp(argv[2], "translated-indexed-upload") == 0;
     const bool rect = argc == 3 && std::strcmp(argv[2], "translated-indexed-rect") == 0;
+    const bool snapshot_index = argc == 3 && std::strcmp(argv[2], "translated-indexed-snapshot") == 0;
     const bool alias_disabled = argc == 3 && std::strcmp(argv[2], "translated-indexed-alias-off") == 0;
     const bool alias_index = alias_disabled || (argc == 3 && std::strcmp(argv[2], "translated-indexed-alias") == 0);
-    const bool translated_indexed = alias_index || upload_index || rect || (argc == 3 && std::strcmp(argv[2], "translated-indexed") == 0);
+    const bool translated_indexed = alias_index || upload_index || snapshot_index || rect || (argc == 3 && std::strcmp(argv[2], "translated-indexed") == 0);
     const bool translated = copy_on || copy_off || refusal_census || other_refusal_census || translated_targets ||
         fallback_fixture || translated_indexed || (argc == 3 && std::strcmp(argv[2], "translated") == 0);
     // "count-control" is the negative control: it expects one forwarded call too many.
@@ -4698,7 +4809,7 @@ int main(int argc, char** argv) try
         const auto cache = std::filesystem::current_path() / ("indirect-translated-" + std::to_string(GetCurrentProcessId()));
         std::filesystem::create_directory(cache);
         check(SetEnvironmentVariableW(L"X2W_SHADER_CACHE", cache.c_str()) ? S_OK : E_FAIL, "set fixture cache");
-        if (alias_index)
+        if (alias_index || snapshot_index)
             check(SetEnvironmentVariableA("X2W_TRANSLATED_INDIRECT_ADDRESS_ALIAS", alias_disabled ? "0" : "1"),
                 "set existing heap alias control");
         check(SetEnvironmentVariableA("X2W_TRANSLATED_INDIRECT_DRAW", "1") ? S_OK : E_FAIL, "enable fixture path");
@@ -4725,7 +4836,8 @@ int main(int argc, char** argv) try
             const auto verify = [&](ID3D12PipelineState* producer, bool green, Refusal refusal, const char* label, bool restore_compute = false) {
                 return run(device.Get(), guest.Get(), writer.Get(), producer, title_root.Get(), pso.Get(), signature.Get(),
                     kind, green, refusal, label, green ? &green_binding : &red_binding, false, nullptr,
-                    upload_index, alias_index, 0, false, restore_compute);
+                    upload_index, alias_index, 0, false, restore_compute, nullptr, nullptr, false, 0, nullptr,
+                    nullptr, nullptr, Mesh57Input::ordinary, snapshot_index);
             };
             if (alias_index) {
                 const bool ok = alias_disabled
@@ -4735,6 +4847,17 @@ int main(int argc, char** argv) try
                       verify(left.Get(), false, Refusal::alias_cross_page, "raw index view crosses its imported page") &&
                       verify(left.Get(), false, Refusal::none, "R16 eight-byte index and VB0 from one unregistered GPU-aliased page") &&
                       verify(right.Get(), true, Refusal::none, "R32 with base 3 and both inputs on one GPU-aliased page");
+                if (ok) std::filesystem::remove_all(cache);
+                return ok && (!info || !info->GetNumStoredMessages()) ? 0 : 1;
+            }
+            if (snapshot_index) {
+                const bool ok =
+                    verify(left.Get(), false, Refusal::index_snapshot_off, "untracked index is refused while the snapshot opt-in is unset") &&
+                    verify(left.Get(), false, Refusal::none, "R16 eight-byte untracked index draws from its record-time snapshot") &&
+                    verify(right.Get(), true, Refusal::none, "R32 base 3 untracked index draws from its record-time snapshot") &&
+                    verify(left.Get(), false, Refusal::index_snapshot_bound, "index view above the 64 KiB snapshot bound is refused") &&
+                    verify(left.Get(), false, Refusal::index_snapshot_unreadable, "unreadable index memory is refused") &&
+                    check_index_snapshot_census();
                 if (ok) std::filesystem::remove_all(cache);
                 return ok && (!info || !info->GetNumStoredMessages()) ? 0 : 1;
             }

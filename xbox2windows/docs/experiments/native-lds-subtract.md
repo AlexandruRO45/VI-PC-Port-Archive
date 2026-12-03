@@ -27,3 +27,11 @@ ctest --preset release --no-tests=error -j 1 -R '^native_scalar_lds_' -V
 
 The `_warp` test uses `--direct-warp` and needs wave32-capable
 [app-local WARP](native-compute-warp.md).
+
+## Debug and Release readback
+
+On `a44d1967` with the corrected LDS wait order, both tests passed in Debug and Release. Each
+adapter matched all 64 old values, both final words, and the guards in the contended case.
+Windows 11 build 26200.9974, NVIDIA GeForce RTX 5080 driver 32.0.16.2140 (621.40),
+Microsoft Basic Render Driver with app-local WARP 1.0.22.0, and DXC 1.9.2602.17
+(`21d28f727`). The replay ran with the D3D12 debug layer disabled. There were zero capability skips.

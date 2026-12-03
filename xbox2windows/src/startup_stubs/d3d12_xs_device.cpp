@@ -5037,14 +5037,51 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
             } else {
                 const auto alias = translated && !indices.owner && !list_upload_range(self, view.BufferLocation, 1).resource
                     ? indirect_address_alias(self->own().list_device, view.BufferLocation, view.SizeInBytes) : IndirectAddressAlias{};
-                if (!alias.resource)
-                    return refuse("index view has no proven desktop buffer range", indirect_other, indirect_other_refusal_code::index_no_desktop_range);
-                const auto gpu = alias.resource->GetGPUVirtualAddress();
-                if (!gpu || ((alias.offset | view.SizeInBytes) & 3))
-                    return refuse("aliased index view is not dword-aligned and dword-sized",
-                                  indirect_other, indirect_other_refusal_code::aliased_index_unaligned);
-                view.BufferLocation = gpu + alias.offset;
-                index_view = {view, alias.resource, alias.offset};
+                if (!alias.resource) {
+                    // #3899: an index range the shim cannot prove a desktop backing for is refused
+                    // by default.  Refusing is deliberate (docs/experiments.md: readable memory with
+                    // no registered GPU backing may be stale or unrelated, so copying it into the
+                    // draw ring would draw memory the title never uploaded), and the fixture's
+                    // negative controls pin it.  This opt-in path snapshots such a range from title
+                    // memory at *recording* time so a run can measure how many of the census's
+                    // refusals a copy would actually turn into draws; it is off by default.
+                    constexpr UINT64 max_index_snapshot_bytes = 64 * 1024;
+                    const bool snapshot_opted_in = translated && x2w_local::env_on("X2W_INDIRECT_INDEX_SNAPSHOT");
+                    u64 snapshot_offset = 0;
+                    ID3D12Resource* snapshot_resource = nullptr;
+                    int snapshot_refusal = 0;  // 1 above the bound, 2 unreadable, 3 copy or address
+                    if (snapshot_opted_in) {
+                        if (view.SizeInBytes > max_index_snapshot_bytes || (view.SizeInBytes & 3))
+                            snapshot_refusal = 1;
+                        else if (readable_window(view.BufferLocation, view.SizeInBytes) < view.SizeInBytes)
+                            snapshot_refusal = 2;
+                        else if (!ring_copy(self, view.BufferLocation, view.SizeInBytes, &snapshot_offset,
+                                            &snapshot_resource, true) || !snapshot_resource ||
+                                 !snapshot_resource->GetGPUVirtualAddress())
+                            snapshot_refusal = 3;
+                        if (!snapshot_refusal) {
+                            view.BufferLocation = snapshot_resource->GetGPUVirtualAddress() + snapshot_offset;
+                            index_view = {view, snapshot_resource, snapshot_offset, true};
+                        }
+                    }
+                    if (!snapshot_opted_in || snapshot_refusal) {
+                        static LONG snapshot_refusals;
+                        if (snapshot_opted_in && first_calls(snapshot_refusals, 8))
+                            log("x2w-render indirect index snapshot refused: %u bytes at 0x%llx (%s)",
+                                view.SizeInBytes, view.BufferLocation,
+                                snapshot_refusal == 1 ? "above the snapshot bound or not dword-sized" :
+                                snapshot_refusal == 2 ? "title memory not readable" : "copy or address refused");
+                        return refuse("index view has no proven desktop buffer range", indirect_other,
+                                      indirect_other_refusal_code::index_no_desktop_range);
+                    }
+                } else {
+                    const auto gpu = alias.resource->GetGPUVirtualAddress();
+                    if (!gpu || ((alias.offset | view.SizeInBytes) & 3))
+                        return refuse("aliased index view is not dword-aligned and dword-sized",
+                                      indirect_other, indirect_other_refusal_code::aliased_index_unaligned);
+                    view.BufferLocation = gpu + alias.offset;
+                    index_view = {view, alias.resource, alias.offset};
+                }
             }
         }
     }
@@ -9308,13 +9345,18 @@ HRESULT __stdcall queue_present(Wrapper* self, UINT planes, const void* plane_pa
     if (render_mode() && frame % 300 == 0)
         log("x2w-render totals: resets %ld (failed %ld), closes %ld, clears %ld, target binds %ld (unresolved %ld), executes %ld, draws %ld (skipped %ld), "
             "translated draws %ld (not drawn %ld), pipelines translated %ld / missing %ld, null bindings %ld (entry %ld, buffer %ld, token %ld, wrapper %ld, dimension %ld, ring_full %ld), "
-            "formatted-load draws refused %ld, textures uploaded %ld (%ld KiB, unreadable %ld), reads refused before a fault %ld, heap-indexed roots deferred %ld (real draws refused: view heap %ld, "
+            "formatted-load draws refused %ld, textures uploaded %ld (%ld KiB, unreadable %ld), reads refused before a fault %ld, "
+            "probes %lld (bytes requested %lld, pages touched %lld, ticks %lld when X2W_PROBE_ACCOUNTING=1), heap-indexed roots deferred %ld (real draws refused: view heap %ld, "
             "sampler heap %ld, both heaps %ld, state %ld), pipelines first looked up by ExecuteIndirect %ld, compute requests published %ld (already present %ld, failed %ld, pointer-like blob qwords %ld), "
             "missing shader fallback draws %ld", render_resets,
             render_reset_failures, render_closes, render_clears, render_target_binds, render_target_unresolved, render_executes, render_draws, render_draws_skipped,
             translated_draws, untranslated_draws, translation_ready, translation_missing, null_total,
             null_causes[0], null_causes[1], null_causes[2], null_causes[3], null_causes[4], null_causes[5], formatted_draws_refused, textures_uploaded,
-            texture_bytes_uploaded, textures_unreadable, static_cast<long>(x2w_local::faults_avoided), heap_roots_deferred,
+            texture_bytes_uploaded, textures_unreadable, static_cast<long>(x2w_local::faults_avoided),
+            static_cast<long long>(x2w_local::read_probe_counter(x2w_local::probe_calls)),
+            static_cast<long long>(x2w_local::read_probe_counter(x2w_local::probe_bytes_requested)),
+            static_cast<long long>(x2w_local::read_probe_counter(x2w_local::probe_pages_touched)),
+            static_cast<long long>(x2w_local::read_probe_counter(x2w_local::probe_ticks)), heap_roots_deferred,
             heap_root_refusals[static_cast<int>(x2w_startup::RealRootDecision::view_heap_missing)],
             heap_root_refusals[static_cast<int>(x2w_startup::RealRootDecision::sampler_heap_missing)],
             heap_root_refusals[static_cast<int>(x2w_startup::RealRootDecision::both_heaps_missing)],

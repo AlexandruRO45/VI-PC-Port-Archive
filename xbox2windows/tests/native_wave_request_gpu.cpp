@@ -13,14 +13,19 @@ int wmain(int argc, wchar_t **argv) {
     try {
         ComPtr<IDXGIFactory4> factory;
         check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "factory");
+        const bool warp = GetEnvironmentVariableW(L"X2W_TEST_NATIVE_WAVE_REQUEST_WARP", nullptr, 0) != 0;
         ComPtr<ID3D12Device> device;
         for (UINT i = 0; !device; ++i) {
             ComPtr<IDXGIAdapter1> adapter;
-            if (factory->EnumAdapters1(i, &adapter) != S_OK)
+            if (warp) {
+                if (i != 0 || factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter)) != S_OK)
+                    return 77;
+            } else if (factory->EnumAdapters1(i, &adapter) != S_OK) {
                 return 77;
+            }
             DXGI_ADAPTER_DESC1 description{};
             check(adapter->GetDesc1(&description), "adapter description");
-            if (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)
+            if (!warp && (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE))
                 continue;
             ComPtr<ID3D12Device> candidate;
             if (FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&candidate))))
@@ -33,6 +38,7 @@ int wmain(int argc, wchar_t **argv) {
                 !waves.WaveOps || waves.WaveLaneCountMin > 32 || waves.WaveLaneCountMax < 32)
                 continue;
             device = candidate;
+            std::fprintf(stderr, "adapter=%ls\n", description.Description);
         }
         x2w::ShaderDxilCompiler compiler(argv[1]);
         if (argc == 5 && std::wstring(argv[4]).find(L"half-") == 0)

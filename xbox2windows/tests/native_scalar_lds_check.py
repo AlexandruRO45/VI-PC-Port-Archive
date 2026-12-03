@@ -240,7 +240,7 @@ def contended_subtract_readback(work, replay, root, sa):
              sop1(3, 126, 193),
              scalar(0x00, 9, 5, 129), vmove(11, 9), # subtract group.x + 1
              *ds(0x21, 10, 11, dst=11),             # returned old value aliases data
-             0xe0701000, 0x80080b08, 0xbf8cc07f, 0xbf8a0000,
+             0xbf8cc07f, 0xe0701000, 0x80080b08, 0xbf8a0000,
              vmove(11, 129), *ds(0x01, 10, 11),     # subtract one, no return
              0xbf8cc07f, 0xbf8a0000, sop1(3, 126, 129),
              *ds(0x36, 10, dst=12), 0xbf8cc07f,

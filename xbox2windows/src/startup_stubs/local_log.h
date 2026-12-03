@@ -158,6 +158,44 @@ inline std::size_t mapped_prefix(std::uintptr_t start, std::size_t bytes) noexce
     return bytes;
 }
 
+// Probe accounting (#3897): the native draws hold the exclusive draw lock for most of their wall time, and
+// readable-memory probes take most of the hold, so the totals line of the render heartbeat says what the probes did.
+// probe_calls, probe_bytes_requested and probe_pages_touched are always on: one Interlocked operation each, which is
+// far below the cost of the pages a probe touches. A page counts as touched when the loop attempted its touch, so
+// a page whose touch faulted (a guard page, a no-access page) counts. probe_ticks, the QueryPerformanceCounter total,
+// is behind X2W_PROBE_ACCOUNTING (read once, a leading 1, like env_on): a clock pair per probe would itself show up in
+// the ~90 us a probe can cost under memory pressure, so a run that measures the hold does not pay for it unless the
+// switch asks for it. Off, probe_readable reads one cached bool and calls no clock. Ticks are raw QPC ticks;
+// QueryPerformanceFrequency converts them. Counting starts after the range guard (a null, low, high or empty range
+// never looks at memory) and a range that wraps start + bytes is not counted either: it asks for a length that is not
+// a byte count, so summing it would corrupt probe_bytes_requested.
+inline volatile LONG64 probe_calls = 0;
+inline volatile LONG64 probe_bytes_requested = 0;
+inline volatile LONG64 probe_pages_touched = 0;
+inline volatile LONG64 probe_ticks = 0;
+inline bool probe_timing_enabled() noexcept
+{
+    static const bool enabled = env_on("X2W_PROBE_ACCOUNTING");
+    return enabled;
+}
+inline LONG64 read_probe_counter(const volatile LONG64& value) noexcept
+{
+    return InterlockedCompareExchange64(const_cast<volatile LONG64*>(&value), 0, 0);
+}
+// Records one probe that got past the range guard: the bytes it was asked for, the pages its loop attempted, and the
+// ticks from the caller's entry to this point (mapped_prefix, the touch loop and the guard re-arm included).
+inline void account_probe(std::size_t bytes, std::size_t pages, const LARGE_INTEGER& started, bool timed) noexcept
+{
+    InterlockedIncrement64(&probe_calls);
+    InterlockedAdd64(&probe_bytes_requested, static_cast<LONG64>(bytes));
+    InterlockedAdd64(&probe_pages_touched, static_cast<LONG64>(pages));
+    if (timed) {
+        LARGE_INTEGER finished{};
+        QueryPerformanceCounter(&finished);
+        InterlockedAdd64(&probe_ticks, finished.QuadPart - started.QuadPart);
+    }
+}
+
 // Number of contiguous readable bytes at start, up to bytes, found by touching one byte per page.
 // VirtualQuery is not used for this: on the title's multi-gigabyte regions one query takes about a
 // millisecond (it walks the region to size it). A bad pointer costs a first-chance exception, so
@@ -166,7 +204,12 @@ inline std::size_t mapped_prefix(std::uintptr_t start, std::size_t bytes) noexce
 inline std::size_t probe_readable(std::uintptr_t start, std::size_t bytes) noexcept
 {
     if (start < 0x10000 || start > 0x00007FFFFFFEFFFFull || bytes == 0) return 0;
+    const bool counted = bytes <= ~std::uintptr_t{0} - start;  // a wrapping range is not a byte range
+    const bool timed = counted && probe_timing_enabled();
+    LARGE_INTEGER started{};
+    if (timed) QueryPerformanceCounter(&started);
     std::size_t done = 0;
+    std::size_t pages = 0;
     DWORD code = 0;
     std::uintptr_t at = start;
     // Free address space is refused without touching it; the touch below only sees mapped pages.
@@ -174,12 +217,14 @@ inline std::size_t probe_readable(std::uintptr_t start, std::size_t bytes) noexc
     const bool refused_tail = mapped < bytes;
     if (mapped == 0) {
         if (refused_tail) InterlockedIncrement(&faults_avoided);
+        if (counted) account_probe(bytes, 0, started, timed);
         return 0;
     }
     const std::uintptr_t end = start + mapped;
     __try {
         volatile unsigned char sink = 0;
         while (at < end) {
+            ++pages;  // one attempted page touch per iteration, counted before the touch so a faulting page counts
             sink = *reinterpret_cast<const volatile unsigned char*>(at);
             const std::uintptr_t next = (at | 0xFFF) + 1;
             done = static_cast<std::size_t>((next < end ? next : end) - start);
@@ -198,6 +243,7 @@ inline std::size_t probe_readable(std::uintptr_t start, std::size_t bytes) noexc
     // A free tail only counts as an avoided fault when the mapped prefix was walked without one: a protected page
     // inside the prefix faults exactly as it did before the free tail was refused.
     else if (refused_tail) InterlockedIncrement(&faults_avoided);
+    if (counted) account_probe(bytes, pages, started, timed);
     return done;
 }
 

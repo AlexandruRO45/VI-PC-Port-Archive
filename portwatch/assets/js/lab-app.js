@@ -10,12 +10,14 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const state = { me: null, builds: [], community: null, log: null, gate: null };
 // Small line icons (24×24, drawn in currentColor), so the cards show counts with a picture instead of words.
 const svg = (d, cls = '') => `<svg class="ic${cls ? ` ${cls}` : ''}" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
-// A build's code: GitHub `owner/name`, or `host/owner/name` when its official repository is elsewhere
-// (2026-12-02: Darner on codefloe.com; its GitHub copy is an unofficial mirror).
+// A build's code: GitHub `owner/name`, or `host/owner/name` (optionally followed by a page such as /releases)
+// when its official repository is elsewhere. 2026-12-02: Darner on codefloe.com (its GitHub copy is an unofficial
+// mirror); 2026-12-03: that's gone, so it links to GTA HUB's mirror (owner's ask).
+const HOST_NAMES = { 'git.gtahub.st': 'GTA HUB' };
 const repoLink = (repo) => {
-  const other = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/i.test(repo);
+  const other = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/[A-Za-z0-9_.-]+){2,4}$/i.test(repo);
   const host = other ? repo.split('/')[0].toLowerCase() : 'github.com';
-  const name = other ? host.replace(/\.[^.]+$/, '').replace(/^./, (c) => c.toUpperCase()) : 'GitHub';
+  const name = other ? HOST_NAMES[host] || host.replace(/^(?:git|www)\./, '').replace(/\.[^.]+$/, '').replace(/^./, (c) => c.toUpperCase()) : 'GitHub';
   return { url: `https://${other ? repo : `github.com/${repo}`}`, label: other ? repo : `github.com/${repo}`, name, icon: other ? ICON.code : ICON.gh };
 };
 const ICON = {

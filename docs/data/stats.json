@@ -2,7 +2,7 @@
  "leonida-new": {
   "issues": 213,
   "prs": 3060,
-  "comments": 20207,
+  "comments": 20234,
   "updated": 1796296497
  },
  "leonida-old": {
@@ -12,9 +12,9 @@
   "updated": 1795474338
  },
  "xcl": {
-  "issues": 649,
+  "issues": 650,
   "prs": 658,
-  "comments": 25594,
+  "comments": 25614,
   "updated": 1796302114
  },
  "victory": {
@@ -26,13 +26,13 @@
  "xbox2windows": {
   "issues": 522,
   "prs": 1137,
-  "comments": 8825,
-  "updated": 1796302879
+  "comments": 8843,
+  "updated": 1796307634
  },
  "tuxbox": {
   "issues": 69,
   "prs": 68,
-  "comments": 1168,
+  "comments": 1171,
   "updated": 1796253651
  },
  "hyphenn": {
@@ -90,9 +90,9 @@
   "updated": 1796152291
  },
  "victory-xmem": {
-  "issues": 119,
+  "issues": 120,
   "prs": 163,
-  "comments": 348,
+  "comments": 359,
   "updated": 1796270294
  },
  "revictory": {
@@ -102,9 +102,9 @@
   "updated": 1796283530
  },
  "foxhound": {
-  "issues": 332,
+  "issues": 334,
   "prs": 198,
-  "comments": 780,
-  "updated": 1796207142
+  "comments": 782,
+  "updated": 1796307767
  }
 }

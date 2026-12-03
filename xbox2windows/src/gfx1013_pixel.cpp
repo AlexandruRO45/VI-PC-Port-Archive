@@ -1,10 +1,13 @@
 #include "gfx1013_pixel.h"
+#include "gfx1013_registers.h"
 #include <array>
 #include <cstdint>
 #include <cstring>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
+
+namespace gfx1013 = x2w::gfx1013;
 
 static std::array<uint32_t, 4> decode_color(std::string_view code) {
     std::array<std::optional<uint32_t>, 256> vgpr{};
@@ -30,11 +33,11 @@ static std::array<uint32_t, 4> decode_color(std::string_view code) {
             auto &dst = vgpr[(op >> 17) & 255];
             if (src >= 256 && vgpr[src - 256])
                 dst = vgpr[src - 256];
-            else if (src == 255)
+            else if (src == gfx1013::operand::literal)
                 dst = word();
-            else if (src >= 128 && src <= 192)
+            else if (src >= gfx1013::operand::zero && src <= gfx1013::operand::int_pos_last)
                 dst = src - 128;
-            else if (src >= 193 && src <= 208)
+            else if (src >= gfx1013::operand::int_neg_first && src <= gfx1013::operand::int_neg_last)
                 dst = 192u - src;
             else if (src >= 240 && src <= 247) {
                 constexpr uint32_t floats[]{0x3f000000, 0xbf000000, 0x3f800000, 0xbf800000,

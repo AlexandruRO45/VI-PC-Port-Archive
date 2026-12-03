@@ -2615,7 +2615,7 @@ uint fpClass(uint v){
         if (rsrc2 & (1u << (7 + axis)))
             h << "s" << sys++ << "=g." << "xyz"[axis] << ";\n";
     if (rsrc2 & 1024)
-        h << "s" << sys << "=" << (threads + 31) / 32 << "u|(wave<<20)|(wave==0u?0x80000000u:0u);\n";
+        h << "s" << sys << "=" << (threads + 31) / 32 << "u|(wave<<6)|(wave==0u?0x80000000u:0u);\n";
     unsigned offset = 0;
     for (const auto &block : constants)
         for (unsigned j = 0; j < block.count; ++j, ++offset)

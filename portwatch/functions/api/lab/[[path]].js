@@ -635,7 +635,7 @@ async function flagBuild(req, env, user, ctx) {
   const pts = sum?.pts || 0;
   const held = pts >= FLAGS_TO_HOLD && !build.effort_id;
   if (held) await env.LAB_DB.prepare("UPDATE builds SET status = 'held' WHERE id = ?").bind(build.id).run();
-  const text = `🚩 **${user.name}** flagged **${build.name}** (${String(build.repo || "").split("/").length === 3 ? build.repo : `github.com/${build.repo}`}): ${FLAG_REASONS[reason]}.${note ? ` "${note}"` : ''} ${pts} flag point${pts === 1 ? '' : 's'}.`
+  const text = `🚩 **${user.name}** flagged **${build.name}** (${/^[^/]+\.[^/]+\//.test(build.repo || '') ? build.repo : `github.com/${build.repo}`}): ${FLAG_REASONS[reason]}.${note ? ` "${note}"` : ''} ${pts} flag point${pts === 1 ? '' : 's'}.`
     + (held ? ` It's now **on hold**: \`!open ${build.id}\` or \`!reject ${build.id}\`.` : build.effort_id ? ' It\'s on PortWatch, so it stays open.' : '');
   ctx.waitUntil(fluxer(env, `/channels/${STAFF_CHANNEL(env)}/messages`, { method: 'POST', body: JSON.stringify({ content: text.slice(0, 1900), allowed_mentions: { parse: [] } }) }).catch(() => {}));
   return json({ ok: true, points: pts, held });

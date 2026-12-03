@@ -49,6 +49,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src" / "gfx1013_isa.cpp"
+REGISTERS = ROOT / "src" / "gfx1013_registers.h"
 TABLES = ROOT / "src" / "gfx1013_isa_tables.inl"
 CPP = ROOT / "tests" / "gfx1013_isa_check.cpp"
 CMAKE = ROOT / "tests" / "cmake" / "gfx1013_isa.cmake"
@@ -257,12 +258,13 @@ MUTATIONS = [
      "valid_vop2_madmk", {"vop2_madmk": False}),
     ("flat_segment", "if (segment == 3)", "if (false)",
      "refuse_flat_reserved_segment", {"flat_segment": False}),
-    ("ext_src255", "src == 233 || src == 234 || src == 249 || src == 250 || src == 255",
+    ("ext_src255", "src == 233 || src == 234 || src == 249 || src == 250 || src == operand::literal",
      "src == 233 || src == 234 || src == 249 || src == 250",
      "valid_vop1_ext_255", {"ext_src255": False}),
     ("sopk_setreg", 'count += lookup(form, op) == "s_setreg_imm32_b32";', "count += false;",
      "valid_sopk_setreg_imm32", {"sopk_setreg": False}),
-    ("vop3_literal", "count += ((b & 511) == 255 || ((b >> 9) & 511) == 255 || ((b >> 18) & 511) == 255);",
+    ("vop3_literal", "count += ((b & 511) == operand::literal || ((b >> 9) & 511) == operand::literal ||\n"
+                     "                      ((b >> 18) & 511) == operand::literal);",
      "count += 0;", "valid_vop3_literal_src0", {"vop3_literal": False}),
 ]
 
@@ -284,6 +286,15 @@ _USER_PATH = re.compile("".join(
 DEFAULT_FLAGS = {"mtbuf_bit3": True, "mimg_nsa": True, "vop3_fallback": True,
                  "vop2_madmk": True, "flat_segment": True, "ext_src255": True,
                  "sopk_setreg": True, "vop3_literal": True}
+
+
+def operand_codes(header):
+    """Named operand encodings from x2w::gfx1013::operand in gfx1013_registers.h."""
+    block = re.search(r"namespace operand \{(.*?)\} // namespace operand", header, re.S)
+    if block is None:
+        return {}
+    return {name: int(value) for name, value in
+            re.findall(r"inline constexpr unsigned (\w+) = (\d+);", block.group(1))}
 
 
 def pack(words, byte_len=0):
@@ -420,15 +431,22 @@ def main():
     for needle in ("truncated or misaligned gfx1013 instruction at byte ",
                    "reserved FLAT segment at byte ",
                    "unknown gfx1013 instruction format at byte ",
-                   "src == 233 || src == 234 || src == 249 || src == 250 || src == 255",
+                   '#include "gfx1013_registers.h"',
+                   "src == 233 || src == 234 || src == 249 || src == 250 || src == operand::literal",
+                   "count += (a & 255) == operand::literal;",
+                   "count += (a & 255) == operand::literal || ((a >> 8) & 255) == operand::literal;",
                    '"madmk"', '"madak"', '"fmamk"', '"fmaak"',
                    'lookup(form, op) == "s_setreg_imm32_b32"',
-                   "((b & 511) == 255", "((word(1) >> 18) & 8)",
+                   "((b & 511) == operand::literal", "((word(1) >> 18) & 8)",
                    "count += (a >> 1) & 3;", "segment == 3",
                    "if (form == Form::vop3 && name.empty())",
                    "op < 0x100", "op < 0x140", "op >= 0x180 && op < 0x200"):
         if needle not in source:
             errors.append(f"src/gfx1013_isa.cpp lost contract line {needle!r}")
+    # The source names the literal operand; the header must keep its encoding.
+    literal = operand_codes(REGISTERS.read_text(encoding="utf-8")).get("literal")
+    if literal != 255:
+        errors.append(f"src/gfx1013_registers.h: operand::literal is {literal!r}, expected 255")
 
     # The C++ check calls instruction() directly and fails loudly.
     for needle in ('#include "gfx1013_isa.h"', "instruction(",
