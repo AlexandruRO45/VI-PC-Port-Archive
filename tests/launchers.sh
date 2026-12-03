@@ -10,6 +10,9 @@ fixture=$tmp/checkout
 bin=$tmp/bin
 mkdir -p "$fixture/tools" "$fixture/deps/msvc/VC" "$fixture/game folder" "$bin"
 cp "$root/"{build.sh,run.sh,env.sh,run.conf.default} "$fixture/"
+# Redirect only sysfs paths in the copied launcher, so GPU discovery and the
+# guard use synthetic files and never touch the host's GPU power settings.
+sed -i "s|/sys/class/drm|$tmp/drm|g; s|/sys/bus/pci/devices|$tmp/pci|g" "$fixture/run.sh"
 # A private PATH makes the missing-systemd case independent of the host init.
 for tool in bash cat chmod cp cut date dirname env grep head ln mkdir nice nproc ps readlink rm sed seq sha1sum sleep sync tail tee timeout touch; do
   printf '#!/bin/bash\nexec %q "$@"\n' "$(command -v "$tool")" > "$bin/$tool"
@@ -62,16 +65,18 @@ if [ "$1" = true ]; then exit 0; fi
 shift 2
 exec "$@"
 EOF
-cat > "$bin/systemctl" <<'EOF'
+cat > "$tmp/systemctl" <<'EOF'
 #!/bin/bash
-echo called >> "$SYSTEMCTL_CALLS"
+printf '%s\n' "$*" >> "$SYSTEMCTL_CALLS"
+case "$*" in *list-units*) printf '%s\n' "${DUPLICATE_UNIT:-}";; esac
 exit 1
 EOF
 cat > "$tmp/no-wait" <<'EOF'
 #!/bin/bash
 exit 0
 EOF
-chmod +x "$bin/"* "$tmp/"{systemd-run,systemd-inhibit,no-wait} "$fixture/"{build.sh,run.sh} "$fixture/tools/play-wine.sh"
+chmod +x "$bin/"* "$tmp/"{systemd-run,systemd-inhibit,systemctl,no-wait} "$fixture/"{build.sh,run.sh} "$fixture/tools/play-wine.sh"
+cp "$tmp/systemctl" "$bin/systemctl"
 mkdir -p "$fixture/deps/mesa-inst/share/vulkan/icd.d" "$tmp/proton/files/bin"
 touch "$fixture/deps/mesa-inst/share/vulkan/icd.d/radeon_icd.x86_64.json" "$fixture/victory app.exe"
 cp "$tmp/no-wait" "$tmp/proton/files/bin/wine"
@@ -136,6 +141,7 @@ grep -qx 'game input with spaces' "$CHILD_STDIN"
 has_arg "$EXE"
 has_arg "Z:${GAME//\//\\}\\game_scarlett_master.exe"
 [ ! -s "$UNSHARE_ARGS" ]
+[ ! -s "$SYSTEMCTL_CALLS" ]
 grep -qx "$TEST_MARKER" "$CHILD_ENV"
 
 cp "$tmp/systemd-run" "$bin/systemd-run"
@@ -151,6 +157,11 @@ check 'Proton with systemd scope and inhibitor' 37 bash "$fixture/run.sh" play
 child_once
 grep -q -- '--unit um-play-.*MemoryMax=24576M.*MemorySwapMax=2G' "$SCOPE_ARGS"
 grep -q -- '--why=game running (play)' "$INHIBIT_ARGS"
+export DUPLICATE_UNIT=um-existing.scope
+check 'existing systemd run is still rejected' 1 bash "$fixture/run.sh" play
+[ ! -s "$CALLS" ]
+grep -q 'already running (um-existing.scope)' "$tmp/stdout"
+unset DUPLICATE_UNIT
 
 rm "$bin/systemd-run" "$bin/systemd-inhibit"
 unset PROTON
@@ -158,6 +169,40 @@ check 'Wine retains namespace without systemd' 37 bash "$fixture/run.sh" shaders
 child_once
 grep -q -- '-rnm --propagation private' "$UNSHARE_ARGS"
 has_arg "Z:${GAME//\//\\}\\shaders.rpf"
+
+check 'requested guard without a GPU keeps fallback' 37 bash "$fixture/run.sh" play VICTORY_GPU_GUARD=1
+child_once
+gpu=$tmp/drm/card0/device
+mkdir -p "$gpu"
+printf '%s\n' 0x1002 > "$gpu/vendor"
+printf '%s\n' 17179869184 > "$gpu/mem_info_gtt_total"
+printf '%s\n' 0 > "$gpu/mem_info_gtt_used"
+check 'GPU without a guard keeps fallback' 37 bash "$fixture/run.sh" play
+child_once
+check 'enabled GPU guard requires a scope' 1 bash "$fixture/run.sh" play VICTORY_GPU_GUARD=1
+[ ! -s "$CALLS" ]
+[ ! -s "$SYSTEMCTL_CALLS" ]
+grep -q 'GPU memory guard needs a working systemd user scope and systemctl' "$tmp/stdout"
+check 'Steam Deck guard requires a scope' 1 bash "$fixture/run.sh" play VICTORY_STEAMDECK=1
+[ ! -s "$CALLS" ]
+grep -q 'disable the guard' "$tmp/stdout"
+check 'explicitly disabled guard keeps fallback' 37 bash "$fixture/run.sh" play VICTORY_GPU_GUARD=1 GPU_GUARD_PERCENT=0
+child_once
+cp "$tmp/systemd-run" "$bin/systemd-run"
+export PROBE_EXIT=1
+check 'guard rejects an unusable user manager' 1 bash "$fixture/run.sh" play VICTORY_GPU_GUARD=1
+[ ! -s "$CALLS" ]
+grep -q 'GPU memory guard needs a working systemd user scope' "$tmp/stdout"
+export PROBE_EXIT=0
+rm "$bin/systemctl"
+check 'guard requires systemctl as well as a scope' 1 bash "$fixture/run.sh" play VICTORY_GPU_GUARD=1
+[ ! -s "$CALLS" ]
+grep -q 'GPU memory guard needs a working systemd user scope and systemctl' "$tmp/stdout"
+cp "$tmp/systemctl" "$bin/systemctl"
+check 'guard with a working systemd scope still launches' 37 bash "$fixture/run.sh" play VICTORY_GPU_GUARD=1
+child_once
+grep -q -- '--unit um-play-.*MemoryMax=24576M.*MemorySwapMax=2G' "$SCOPE_ARGS"
+rm "$bin/systemd-run"
 
 cp "$tmp/no-wait" "$bin/sleep"
 cp "$tmp/no-wait" "$bin/sync"

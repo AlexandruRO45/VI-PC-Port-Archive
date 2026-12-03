@@ -22,6 +22,11 @@ a working user manager, they run directly and print a warning: no cgroup memory
 cap is enforced. The launcher's free-memory checks still run. Sleep/idle
 inhibition is used only when `systemd-inhibit` works.
 
+The optional GPU memory guard (`VICTORY_GPU_GUARD=1` or `VICTORY_STEAMDECK=1`)
+needs a working systemd user scope and `systemctl` to stop the game. When it is
+enabled on a host with a supported GPU but no scope, `play` refuses to start
+and explains how to disable the guard or use a systemd user session.
+
 Mesa `pkg-config` requirements:
 
 ```text
