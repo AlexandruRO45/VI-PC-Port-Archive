@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T14:03:15Z",
+  "generated_at": "2026-12-03T14:08:55Z",
   "counts": {
     "total_open_scanned": 901,
     "gate_passing_candidates": 438,
@@ -1382,39 +1382,6 @@
         "runner.rs adds a sampler descriptor heap to the GPU test dispatch path; the summary does not explain why it is needed.",
         "set_test_arena installs a process-global UMA via OnceLock, so the test depends on subprocess isolation and env removal.",
         "The test swaps the device vtable through adopt/vt, which is fragile and may interact badly with the Debug Layer."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3643,
-      "title": "Recompiler: collapse 1-dword bindless waterfall loops",
-      "url": "https://github.com/xcl-dev/xcl/pull/3643",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "e56629641c05c6f372864d72f36c8afdd1914a35",
-      "updated_at": "2026-12-03T00:59:20Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "jsalzy"
-      ],
-      "disagrees": false,
-      "testing_hint": "Verify shaders with 1-dword and 4-dword bindless waterfall loops (single and nested, wave32 and wave64, WREXEC and SAVEEXEC forms) render identically to the pre-change output, and that Entry::Kernel register dumps remain",
-      "red_flags": [
-        "Diff spans 8 recompiler files and is truncated; the lower_image and lower_valu changes are not fully visible for review",
-        "New non-uniform SGPR tracking in uniform_reads_with_rfl adds subtle dataflow logic with limited test coverage shown",
-        "Waterfall collapse is disabled for Entry::Kernel, a behavior change that needs confirmation it does not regress kernel-path shaders"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3515,6 +3482,40 @@
       "red_flags": [
         "Test returns early via skip_test when wave32 or DXC is unavailable, so it can pass without executing the GPU checks",
         "Test coverage of the mix forms overlaps with pending #842, which changes to_f16 itself; the two PRs must be sequenced to avoid divergent rou"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3643,
+      "title": "Recompiler: collapse 1-dword bindless waterfall loops",
+      "url": "https://github.com/xcl-dev/xcl/pull/3643",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "e56629641c05c6f372864d72f36c8afdd1914a35",
+      "updated_at": "2026-12-03T14:07:39Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 2,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass",
+        "jsalzy"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify shaders with 1-dword and 4-dword bindless waterfall loops (single and nested, wave32 and wave64, WREXEC and SAVEEXEC forms) render identically to the pre-change output, and that Entry::Kernel register dumps remain",
+      "red_flags": [
+        "Diff spans 8 recompiler files and is truncated; the lower_image and lower_valu changes are not fully visible for review",
+        "New non-uniform SGPR tracking in uniform_reads_with_rfl adds subtle dataflow logic with limited test coverage shown",
+        "Waterfall collapse is disabled for Entry::Kernel, a behavior change that needs confirmation it does not regress kernel-path shaders"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
