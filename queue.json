@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T03:21:58Z",
+  "generated_at": "2026-12-03T03:29:16Z",
   "counts": {
     "total_open_scanned": 895,
-    "gate_passing_candidates": 439,
-    "needing_tests": 168,
-    "ready_to_merge": 17,
-    "llm_cached": 168,
+    "gate_passing_candidates": 437,
+    "needing_tests": 167,
+    "ready_to_merge": 16,
+    "llm_cached": 167,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -2629,37 +2629,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3728,
-      "title": "Direct DXIL: MIMG operand layout fixes (A16 bias VGPR, S# FORCE_UNORMALIZED)",
-      "url": "https://github.com/xcl-dev/xcl/pull/3728",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "262c8445799a0c44de3112c3f904dde7086bc7ad",
-      "updated_at": "2026-12-03T02:58:36Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify sampled and gathered image reads with A16 bias and unnormalized (FORCE_UNORMALIZED) samplers, including image_sample_d gradients, on both static and heap samplers. Confirm the new mimg_layout_tests pass and emitte",
-      "red_flags": [
-        "Diff is truncated before the mimg_layout_tests body, so the 5 unit tests cannot be reviewed.",
-        "Dynamic heap samplers now emit a runtime branch with GetDimensions on every sampled read, which may add cost to hot shader paths.",
-        "Gradient scaling is applied in two places (the static-sampler path and the dynamic guarded path); confirm they do not double-scale."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3725,
       "title": "D3D12.X: streamed textures read through their pages are rechecked there",
       "url": "https://github.com/xcl-dev/xcl/pull/3725",
@@ -5083,7 +5052,7 @@
       "author": "einfachama",
       "base": "main",
       "head_sha": "9e4ff7607ae6c0451cf3756ccca8ac584f424476",
-      "updated_at": "2026-12-01T04:51:09Z",
+      "updated_at": "2026-12-03T03:24:48Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5473,17 +5442,6 @@
         "Decodere",
         "cj-tomlin",
         "throny",
-        "tiagonleal"
-      ]
-    },
-    {
-      "number": 2127,
-      "title": "Shaders: under Wine, at most 4 DXC compile threads by default",
-      "url": "https://github.com/xcl-dev/xcl/pull/2127",
-      "head_sha": "0e84e7406356f8b7d6d60021a81d014a7c77d06b",
-      "checked_by": [
-        "BBareth",
-        "saintwolf",
         "tiagonleal"
       ]
     },

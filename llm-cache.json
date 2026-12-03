@@ -1977,20 +1977,6 @@
       "test_tier": 2,
       "testing_hint": "Verify that newer-layout command lists route #126 and #127 to PC RSSetShadingRate and RSSetShadingRateImage, not DispatchMesh, and that #148 returns non-null, aligned memory when size and alignment arguments have poisone"
     },
-    "3728:262c8445799a0c44de3112c3f904dde7086bc7ad": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated before the mimg_layout_tests body, so the 5 unit tests cannot be reviewed.",
-        "Dynamic heap samplers now emit a runtime branch with GetDimensions on every sampled read, which may add cost to hot shader paths.",
-        "Gradient scaling is applied in two places (the static-sampler path and the dynamic guarded path); confirm they do not double-scale."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify sampled and gathered image reads with A16 bias and unnormalized (FORCE_UNORMALIZED) samplers, including image_sample_d gradients, on both static and heap samplers. Confirm the new mimg_layout_tests pass and emitte"
-    },
     "3730:1f2b9f04520fb58f4cfacd542506c5da34c3bd54": {
       "gpu_targets": [
         "nvidia",
