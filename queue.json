@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T10:37:48Z",
+  "generated_at": "2026-12-03T10:47:59Z",
   "counts": {
     "total_open_scanned": 902,
     "gate_passing_candidates": 431,
-    "needing_tests": 162,
+    "needing_tests": 161,
     "ready_to_merge": 14,
-    "llm_cached": 162,
+    "llm_cached": 161,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -5130,38 +5130,6 @@
         "Diff and test bodies are truncated (llvm_gfx10_buffer_text cuts off mid-loop), so the full change cannot be verified from the excerpt",
         "Intentional deviation from LLVM for LDS loads keeps the data register, so per-line LLVM matching tests will not fully pass for that family",
         "Flat test reads gfx1030_new.txt and the corpus files are assumed present; missing data would fail the count asserts"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 842,
-      "title": "Recompiler: f16 results round to nearest even in the default mode (#111)",
-      "url": "https://github.com/xcl-dev/xcl/pull/842",
-      "author": "joeypercia",
-      "base": "main",
-      "head_sha": "86c32c314c0dfff72500893ed776357ab414e8ed",
-      "updated_at": "2026-12-03T10:36:04Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that default-mode f16 results (add, sqrt, rcp, ldexp, fract) narrow to nearest even on both the recompiler and direct DXIL paths, and that v_fract_f16 caps at 0x3BFF. Run the census test with --nocapture.",
-      "red_flags": [
-        "Default-mode narrowing change alters f16 results in every shader that uses them, including interp and mix ops, so rendering output may shift",
-        "The direct DXIL to_f16 path is changed too, so both shader backends need validation against each other.",
-        "Census test compares approximate sqrt/rcp/rsq/exp/log results against an f64 reference; tolerance and approximation assumptions need review."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

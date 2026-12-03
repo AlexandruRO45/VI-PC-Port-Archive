@@ -2014,20 +2014,6 @@
       "test_tier": 1,
       "testing_hint": "Run div_f64_translates and gpu_div_f64 in both wave32 and wave64 modes and confirm bit-exact results against CPU division, especially denormal, overflow, and special-case pairs."
     },
-    "842:86c32c314c0dfff72500893ed776357ab414e8ed": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Default-mode narrowing change alters f16 results in every shader that uses them, including interp and mix ops, so rendering output may shift",
-        "The direct DXIL to_f16 path is changed too, so both shader backends need validation against each other.",
-        "Census test compares approximate sqrt/rcp/rsq/exp/log results against an f64 reference; tolerance and approximation assumptions need review."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify that default-mode f16 results (add, sqrt, rcp, ldexp, fract) narrow to nearest even on both the recompiler and direct DXIL paths, and that v_fract_f16 caps at 0x3BFF. Run the census test with --nocapture."
-    },
     "915:15a9aa3395efeafe5614ef65324715c5042de3f9": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
