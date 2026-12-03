@@ -5998,7 +5998,7 @@ impl Shadow {
         // summary match the early returns of `nothing_new_in`; they are
         // cheap atomics and the duplication saves the lock acquisition on
         // the hot path where most copies are unchanged.
-        if !self.place.is_some() {
+        if self.place.is_none() {
             let (start, end) = (self.start as usize, (self.start + self.len) as usize);
             let (from, to) = (address.max(start), (address + len).min(end));
             if from < to
@@ -6022,6 +6022,8 @@ impl Shadow {
         self.nothing_new_in(&crate::watch::read_journal(), address, len)
     }
 
+    // Keep an older lower bound on large shadows. Recomputing it after
+    // every exact hit can scan the whole buffer for a one-page query.
     fn sync_min_taken(&self, copied: &Copied) {
         if copied.unfilled == 0 && (self.min_taken.load(Ordering::Relaxed) == 0 || copied.pages.len() <= 64) {
             let min = copied.pages.iter().copied().min().unwrap_or(0);
@@ -6062,12 +6064,6 @@ impl Shadow {
         }
         let copied = self.copied.lock().unwrap_or_else(|e| e.into_inner());
         let same = crate::watch::nothing_new_in(j, from, to, start / PAGE, &copied.pages, Self::ranged_in(&copied.ranged, from, to), copied.unfilled == 0);
-        if same && copied.unfilled == 0 && copied.pages.len() > 64 {
-            let min = copied.pages.iter().copied().min().unwrap_or(0);
-            if min != 0 {
-                self.min_taken.store(min, Ordering::Release);
-            }
-        }
         #[cfg(feature = "diagnostics")]
         if same {
             use crate::copystat::{C, add};
