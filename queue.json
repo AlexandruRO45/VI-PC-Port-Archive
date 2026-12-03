@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T03:20:35Z",
+  "generated_at": "2026-12-03T03:21:58Z",
   "counts": {
     "total_open_scanned": 895,
-    "gate_passing_candidates": 438,
+    "gate_passing_candidates": 439,
     "needing_tests": 168,
-    "ready_to_merge": 16,
+    "ready_to_merge": 17,
     "llm_cached": 168,
     "llm_calls_this_run": 0
   },
@@ -5473,6 +5473,17 @@
         "Decodere",
         "cj-tomlin",
         "throny",
+        "tiagonleal"
+      ]
+    },
+    {
+      "number": 2127,
+      "title": "Shaders: under Wine, at most 4 DXC compile threads by default",
+      "url": "https://github.com/xcl-dev/xcl/pull/2127",
+      "head_sha": "0e84e7406356f8b7d6d60021a81d014a7c77d06b",
+      "checked_by": [
+        "BBareth",
+        "saintwolf",
         "tiagonleal"
       ]
     },
