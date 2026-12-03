@@ -109,7 +109,7 @@
         xwinArgs = o.xwinArgs ++ [ "--use-winsysroot-style" ];
         # The download (nixpkgs' pinned manifest, fetched with xwin 0.10.0),
         # hashed here rather than trusting nixpkgs' hash to match this xwin.
-        src = o.src.overrideAttrs { outputHash = "sha256-LunjV2/FJQBNCb1dvkepGzCmH4c7JVAOmNM3tz6F0mk="; };
+        src = o.src.overrideAttrs { outputHash = "sha256-laAT9Eis4sNnT1feGjBvYjf8ruZf9f7UYwAdtOnOjtI="; };
       });
       winDlls = pkgs.callPackage ./nix/win-dlls.nix { };
       fsr4 = pkgs.callPackage ./nix/fsr4.nix { };
