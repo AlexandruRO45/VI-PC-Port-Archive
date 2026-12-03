@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T02:53:39Z",
+  "generated_at": "2026-12-03T02:57:14Z",
   "counts": {
     "total_open_scanned": 895,
-    "gate_passing_candidates": 441,
-    "needing_tests": 170,
+    "gate_passing_candidates": 440,
+    "needing_tests": 169,
     "ready_to_merge": 16,
-    "llm_cached": 170,
+    "llm_cached": 169,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1584,36 +1584,6 @@
         "Diff is truncated; the end of the subprocess-based cache test and the remaining hunks could not be reviewed.",
         "Subprocess test depends on env vars and OnceLock state, so it may be slow or flaky in CI.",
         "Widens visibility of prelude and waterfall modules to pub(crate) to support tests."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3548,
-      "title": "PE loader: rewrite console waits that cross an 8-byte word",
-      "url": "https://github.com/xcl-dev/xcl/pull/3548",
-      "author": "BBareth",
-      "base": "main",
-      "head_sha": "3c29d4bcb7baea22aae59b5893e8aa03b00d276f",
-      "updated_at": "2026-12-02T14:11:32Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Foniass"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run the xcl eh unit tests on an x64 host, confirming block-offset 6 and 7 sites are rewritten, offset 14 stays emulated, and neighbouring bytes are unchanged. Check that a mismatched compare_exchange_16 stores nothing.",
-      "red_flags": [
-        "std::arch::x86_64::cmpxchg16b may be unstable or feature-gated; confirm it builds on the pinned toolchain",
-        "The 16-byte path is reached only on CPUs without monitorx; the claim that every Windows 10 x64 CPU has CMPXCHG16B is asserted in a comment, ",
-        "The 16-byte path rewrites bytes outside the instruction under a lock; verify concurrent writers to neighbouring code are not lost"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
