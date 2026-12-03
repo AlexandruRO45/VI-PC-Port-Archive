@@ -31,6 +31,15 @@ mod capture;
 mod compose;
 pub mod console;
 #[cfg(windows)]
+mod benchmark;
+#[cfg(windows)]
+pub use benchmark::gameplay_elapsed_ms;
+
+#[cfg(not(windows))]
+pub fn gameplay_elapsed_ms() -> Option<u64> {
+    None
+}
+#[cfg(windows)]
 mod bigalloc;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod copystat;
@@ -75,6 +84,8 @@ pub mod port_descriptors;
 mod port_journal;
 #[cfg(windows)]
 mod land;
+#[cfg(windows)]
+mod backreads;
 #[cfg(windows)]
 mod ledger;
 pub mod list;

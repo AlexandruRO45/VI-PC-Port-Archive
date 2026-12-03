@@ -1824,6 +1824,92 @@ pub(crate) fn card_writes(list: &HostList, resource: This, texture: &ID3D12Resou
     });
 }
 
+static DIRTY_MIP_READS: [std::sync::atomic::AtomicU64; 3] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+pub(crate) fn dirty_mip_line() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let [reads, read, saved] = DIRTY_MIP_READS.each_ref().map(|count| count.swap(0, Relaxed));
+    if reads != 0 {
+        tracing::info!(target: "victory_gpu::portwatch", reads, bytes_read = read, bytes_skipped = saved, "dirty mip snapshots");
+    }
+}
+
+struct DirtyMipSpan {
+    bytes: std::ops::Range<usize>,
+    levels: std::ops::Range<u32>,
+}
+
+fn dirty_mip_span(
+    layout: &victory_formats::texture::Layout,
+    first: u32,
+    size: usize,
+    address: usize,
+    written: &[(usize, u64)],
+    previous: u64,
+) -> Option<DirtyMipSpan> {
+    let count = u32::try_from(layout.mips.len()).ok()?;
+    let pitch = u64::from(layout.desc.element_bytes);
+    let mut dirty = DirtyMipSpan { bytes: size..size, levels: count..count };
+    for level in first..count {
+        let mip = &layout.mips[level as usize];
+        let length = if mip.tail.is_some() {
+            layout.alignment
+        } else {
+            u64::from(mip.pitch) * u64::from(mip.rows) * pitch
+        };
+        let from = usize::try_from(mip.offset).ok()?;
+        let to = usize::try_from(mip.offset.checked_add(length)?).ok()?;
+        if to > size || from >= to {
+            return None;
+        }
+        let first_page = (address + from) / crate::watch::PAGE;
+        let end_page = (address + to).div_ceil(crate::watch::PAGE);
+        if written.iter().any(|&(page, at)| at > previous && (first_page..end_page).contains(&page)) {
+            if dirty.bytes.is_empty() {
+                dirty.bytes = from..to;
+                dirty.levels = level..level + 1;
+            } else {
+                dirty.bytes.start = dirty.bytes.start.min(from);
+                dirty.bytes.end = dirty.bytes.end.max(to);
+                dirty.levels.end = level + 1;
+            }
+        }
+    }
+    if dirty.bytes.is_empty() || dirty.bytes.len() == size {
+        return None;
+    }
+    // Read every level detile_levels will touch, even when two dirty mips
+    // enclose a clean one. 2D mip offsets are monotone in either layout.
+    Some(dirty)
+}
+
+#[cfg(test)]
+#[test]
+fn watched_tail_pages_refresh_every_mip_in_the_shared_tile() {
+    use victory_formats::texture::{Desc, Dimension, Layout, Swizzle};
+
+    let layout = Layout::new(&Desc {
+        dimension: Dimension::Tex2d,
+        width: 1024,
+        height: 1024,
+        depth: 1,
+        mips: 8,
+        element_bytes: 16,
+        block: 1,
+        samples: 1,
+        swizzle: Swizzle::SW_64KB_D,
+    })
+    .expect("supported 2D layout");
+    let address = 0x100000;
+    let written = [(address / crate::watch::PAGE, 2)];
+    let size = layout.size as usize;
+    let snapshot = dirty_mip_span(&layout, 0, size, address, &written, 1).expect("tail range");
+    assert_eq!(snapshot.bytes, 0..layout.alignment as usize);
+    assert_eq!(snapshot.levels, layout.first_tail_mip..layout.desc.mips);
+    assert!(dirty_mip_span(&layout, 0, size, address, &written, 2).is_none());
+}
+
 impl Staging {
     /// Levels on demand: what says, beside the mapping, which levels of
     /// the texture are the title's now. First the lowest level a live view
@@ -1974,6 +2060,55 @@ impl Staging {
         read
     }
 
+    /// Read only the changed mip spans of a fully seeded 2D texture. Array
+    /// textures, first uploads, remaps and incomplete reads use the full path.
+    fn refresh_dirty_mips(
+        &self,
+        written: &[(usize, u64)],
+        previous: u64,
+        mapping: u64,
+    ) -> Option<usize> {
+        use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+        use victory_formats::texture::Dimension;
+
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*ENABLED.get_or_init(|| crate::switch::on("VICTORY_DIRTY_MIPS"))
+            || previous == 0
+            || self.on_demand
+            || self.layout.desc.dimension != Dimension::Tex2d
+            || self.layout.desc.samples != 1
+            || self.layout.slices != 1
+            || !self.layout.addressable()
+            || !self.uploaded.load(Acquire)
+        {
+            return None;
+        }
+        let start = self.memory as usize;
+        let dirty = dirty_mip_span(&self.layout, self.first, self.read, start, written, previous)?;
+        let mapped = crate::watch::title_memory_reading_now()?;
+        if crate::watch::changes() != mapping {
+            return None;
+        }
+        with_read(dirty.bytes.end, |read| {
+            let from = dirty.bytes.start;
+            let complete = crate::host::read_into(self.memory.wrapping_add(from), &mut read[dirty.bytes.clone()]);
+            drop(mapped);
+            if !complete {
+                return None;
+            }
+            self.detile_levels(read, u32::MAX, dirty.levels);
+            // The refreshed staging buffer is valid, but the full tiled
+            // digest must be obtained by a later complete read.
+            self.read_at.store(0, Relaxed);
+            self.dirty.store(true, Release);
+            let read_bytes = dirty.bytes.len();
+            DIRTY_MIP_READS[0].fetch_add(1, Relaxed);
+            DIRTY_MIP_READS[1].fetch_add(read_bytes as u64, Relaxed);
+            DIRTY_MIP_READS[2].fetch_add((self.read - read_bytes) as u64, Relaxed);
+            Some(read_bytes)
+        })
+    }
+
     fn refresh_timed(&self) -> usize {
         let size = self.read;
         let start = self.memory as usize;
@@ -1992,11 +2127,18 @@ impl Staging {
             // (`crate::soft::guard_for_upload`).
             crate::soft::guard_for_upload(start, start + size);
         }
+        let mapping = crate::watch::changes();
         if !alone && let Some((now, written)) = waited(1, || crate::watch::writes(start, start + size, false)) {
             if last.asked != 0 && written.iter().all(|&(_, w)| w <= last.asked) {
                 return 0;
             }
-            last.asked = now;
+            let previous = std::mem::replace(&mut last.asked, now);
+            if let Some(read) = self.refresh_dirty_mips(&written, previous, mapping) {
+                last.hash = None;
+                #[cfg(feature = "diagnostics")]
+                crate::copystat::add(crate::copystat::C::TexWatched, read as u64);
+                return read;
+            }
             // Read through the copy, which stands unmapped pages: memory of
             // big pools is too slow to ask page by page.
             with_read(size, |read| {

@@ -128,6 +128,7 @@
 #               cores), on threads of at most 8 processes (VICTORY_WARM_PROCESSES); with -Shaders:
 #               N translating threads (default: every core). Run "victory shaders" first after a
 #               translator change, so the processes do not each translate the shaders they need.
+# -PortWatch    enable the combined PortWatch renderer experiments
 # -More         other settings: -More @{VICTORY_PANEL='1'}
 # -Console      series-x (the default) or series-s: the console model the title sees. It picks its
 #               resolution and memory budgets by it.
@@ -169,7 +170,8 @@ param(
     [switch]$WarmAll,
     [switch]$Shaders,
     [int]$Jobs = 0,
-    [hashtable]$More = @{}
+    [hashtable]$More = @{},
+    [switch]$PortWatch
 )
 if ($WarmAll) { $Warm = $true }
 # -Fast, -Stream and -SoftPages are the defaults (2026-11-28: every run is played with them);
@@ -337,6 +339,13 @@ if ($StreamLog) {
     New-Item -ItemType Directory -Force $dir | Out-Null
     $settings.VICTORY_DSTORAGE_LOG = Join-Path $dir ('stream-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
     Write-Host "Streaming log: $($settings.VICTORY_DSTORAGE_LOG)"
+}
+if ($PortWatch) {
+    $settings.VICTORY_PRESENT_RELEASE = '2'
+    $settings.VICTORY_SPARSE_REFRESH = '1'
+    $settings.VICTORY_DIRTY_MIPS = '1'
+    $settings.VICTORY_CARD_SCRATCH_256K = '1'
+    $settings.VICTORY_VIEW_AGING = '1'
 }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 

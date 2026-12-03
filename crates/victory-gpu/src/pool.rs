@@ -1756,4 +1756,26 @@ mod tests {
             assert!(host.device.GetDeviceRemovedReason().is_ok());
         }
     }
+
+    /// Diagnostics, by hand (`--ignored --nocapture`): what the system counts of the card's memory for
+    /// each small buffer of its own (a committed resource), by size.
+    #[test]
+    #[ignore]
+    fn what_a_small_card_buffer_costs() {
+        let Some(host) = crate::host::host() else { return };
+        const N: u64 = 256;
+        for size in [48u64, 4 << 10, 8 << 10, 16 << 10, 32 << 10, 64 << 10, 128 << 10, 256 << 10, 300 << 10, 512 << 10, 1 << 20] {
+            let before = host.video_memory().map_or(0, |m| m[1]);
+            let kept: Vec<_> = (0..N).filter_map(|_| host.uav_buffer(size)).collect();
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let after = host.video_memory().map_or(0, |m| m[1]);
+            println!(
+                "{} buffers of {size} bytes: {} KiB each by the system's count",
+                kept.len(),
+                after.saturating_sub(before) / 1024 / kept.len().max(1) as u64
+            );
+            drop(kept);
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    }
 }

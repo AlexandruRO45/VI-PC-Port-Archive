@@ -417,6 +417,15 @@ pub(crate) fn sync_heaps() {
     let mut short = 0u64;
     let mut wait: Vec<u32> = Vec::new();
     let frame = crate::frame::current();
+    if view_aging() && frame.is_multiple_of(16) {
+        static LAST_SWEEP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+        if LAST_SWEEP.swap(frame, Relaxed) != frame {
+            let mut views = views_write();
+            if views.index.len() >= 65_536 {
+                views.sweep_idle(frame, 1_800, 4_096);
+            }
+        }
+    }
     let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
     for &(start, end, at) in heaps.iter() {
         // SAFETY: registered heaps are live (removed when dropped).
@@ -1227,6 +1236,9 @@ struct Views {
     /// Entries naming each resource.
     by_resource: std::collections::BTreeMap<usize, Vec<u32>>,
     free: Vec<u32>,
+    /// Access ages exist only when experimental descriptor retirement is enabled.
+    last_used: Vec<std::sync::atomic::AtomicU64>,
+    sweep_cursor: usize,
     /// The shapes of views of placed memory, and where each is.
     shapes: Vec<Shape>,
     shape_index: std::collections::BTreeMap<Shape, u32>,
@@ -1241,6 +1253,8 @@ static VIEWS: std::sync::RwLock<Views> = std::sync::RwLock::new(Views {
     index: std::collections::BTreeMap::new(),
     by_resource: std::collections::BTreeMap::new(),
     free: Vec::new(),
+    last_used: Vec::new(),
+    sweep_cursor: 0,
     shapes: Vec::new(),
     shape_index: std::collections::BTreeMap::new(),
 });
@@ -1263,6 +1277,57 @@ const CONSTANT_ADDRESS_BITS: u32 = 47;
 /// memory, which lies below 1 TiB. The 22 bits above them number its shape.
 const PLACED_ADDRESS_BITS: u32 = 40;
 const SHAPES: usize = 1 << (62 - PLACED_ADDRESS_BITS);
+
+// Vesper #25. Keep append-only published shapes and retire only table
+// entries which carry no resource ownership. This is opt-in because a raw
+// descriptor copied by the guest can be held idle for an arbitrary time.
+fn view_aging() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_VIEW_AGING").is_some_and(|v| v == "1"))
+}
+
+fn shape_limit() -> usize {
+    if view_aging() { 262_144 } else { SHAPES }
+}
+
+static IDLE_RETIRED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static IDLE_STALE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(test)]
+#[test]
+#[ignore = "run in a fresh process with VICTORY_VIEW_AGING=1"]
+fn idle_descriptor_aging_advances_the_generation_on_reuse() {
+    let old = View::Constant(0x609E_1AA0, 256);
+    let new = View::Constant(0x609E_1BB0, 256);
+    assert!(view_aging());
+    let (id, generation, reused) = {
+        let mut views = views_write();
+        let [id, generation] = views.entry(old.clone());
+        views.sweep_cursor = id as usize;
+        views.sweep_idle(crate::frame::current() + 1_800, 1_800, 1);
+        assert!(views.entry_of(&old).is_none());
+        assert_eq!(generation_of(id), Some(0));
+        (id, generation, views.entry(new.clone()))
+    };
+    assert_eq!(reused[0], id);
+    assert_ne!(reused[1], generation);
+    assert!(!record_live(id, generation));
+    assert!(view_at(id, generation).is_none());
+    assert_eq!(view_at(reused[0], reused[1]), Some(new));
+}
+
+#[cfg(windows)]
+pub(crate) fn view_aging_line() {
+    if view_aging() {
+        use std::sync::atomic::Ordering::Relaxed;
+        tracing::info!(
+            target: "victory_gpu::portwatch",
+            retired = IDLE_RETIRED.load(Relaxed),
+            stale_table_reads = IDLE_STALE.load(Relaxed),
+            "idle descriptor table retirement (stale accesses can include released resources)"
+        );
+    }
+}
 
 /// A view of placed memory without its address: whether it is unordered
 /// access, the resource description, and the view's words but the two that
@@ -1514,7 +1579,7 @@ impl Views {
         if let Some(&at) = self.shape_index.get(&shape) {
             return Some(at);
         }
-        if self.shapes.len() >= SHAPES {
+        if self.shapes.len() >= shape_limit() {
             return None;
         }
         let at = self.shapes.len() as u32;
@@ -1527,6 +1592,7 @@ impl Views {
     /// The record words of `view` as a table entry, if it has one.
     fn entry_of(&self, view: &View) -> Option<[u32; 2]> {
         let &i = self.index.get(view)?;
+        self.touch(i);
         Some([i, self.list[i as usize].1])
     }
 
@@ -1556,7 +1622,44 @@ impl Views {
                 i
             }
         };
+        if view_aging() {
+            if i as usize == self.last_used.len() {
+                self.last_used.push(std::sync::atomic::AtomicU64::new(crate::frame::current()));
+            }
+            self.touch(i);
+        }
         [i, self.list[i as usize].1]
+    }
+
+    fn touch(&self, i: u32) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if let Some(at) = self.last_used.get(i as usize) {
+            let frame = crate::frame::current();
+            if at.load(Relaxed) < frame {
+                at.fetch_max(frame, Relaxed);
+            }
+        }
+    }
+
+    fn sweep_idle(&mut self, now: u64, min_age: u64, count: usize) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let end = (self.sweep_cursor + count).min(self.list.len());
+        for at in self.sweep_cursor..end {
+            let (view, generation) = &self.list[at];
+            let i = at as u32;
+            if !matches!(view, View::Placed(..) | View::Constant(..))
+                || now.saturating_sub(self.last_used[at].load(Relaxed)) < min_age
+                || self.index.get(view) != Some(&i)
+            {
+                continue;
+            }
+            publish_generation(i, 0);
+            self.index.remove(view);
+            self.list[at].1 = ((*generation + 1) & GENERATIONS).max(1);
+            self.free.push(i);
+            IDLE_RETIRED.fetch_add(1, Relaxed);
+        }
+        self.sweep_cursor = if end == self.list.len() { 0 } else { end };
     }
 }
 
@@ -1980,6 +2083,16 @@ pub(crate) fn forget(resource: usize) {
 fn view_at(i: u32, generation: u32) -> Option<View> {
     match generation >> KIND_SHIFT {
         0 => {
+            if view_aging() {
+                let views = views_read();
+                let (view, current) = views.list.get(i as usize)?;
+                if *current == generation && generation != 0 && generation_of(i) != Some(0) {
+                    views.touch(i);
+                    return Some(view.clone());
+                }
+                IDLE_STALE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                return None;
+            }
             let key = u64::from(i) << 32 | u64::from(generation);
             let current = || generation_of(i) == Some(generation);
             if let Some(view) = kept_view(key, current) {
@@ -2040,7 +2153,22 @@ const GENERATION_CHUNKS: usize = 4096;
 /// [`view_at`] finds one, without making it.
 pub(crate) fn record_live(i: u32, generation: u32) -> bool {
     match generation >> KIND_SHIFT {
-        0 => generation_of(i) == Some(generation),
+        0 => {
+            if view_aging() {
+                let views = views_read();
+                if let Some((_, current)) = views.list.get(i as usize)
+                    && *current == generation
+                    && generation != 0
+                    && generation_of(i) == Some(generation)
+                {
+                    views.touch(i);
+                    return true;
+                }
+                IDLE_STALE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                return false;
+            }
+            generation_of(i) == Some(generation)
+        }
         CONSTANT => true,
         // (Shapes are append-only and never taken out.)
         PLACED => shape_number(i, generation) < SHAPE_COUNT.load(std::sync::atomic::Ordering::Acquire),

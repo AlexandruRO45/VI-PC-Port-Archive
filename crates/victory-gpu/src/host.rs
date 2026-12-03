@@ -16,6 +16,9 @@ use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::*;
+mod refresh_ranges;
+use refresh_ranges::RefreshRanges;
+
 use windows::core::{Interface, PCWSTR, w};
 
 /// Resource states without the console's own bits (compression hints from
@@ -296,9 +299,25 @@ static PLANES_NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 /// in a new block is a page fault for them until the block is mapped. The
 /// device losses of the night of 2026-11-25 were that (run n08: the fault
 /// lay in a texture made in the same tenth of a second, in a new block).
+fn running_under_wine() -> bool {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+
+    // SAFETY: NTDLL is loaded in the process. The Wine extension is looked
+    // up by its NUL-terminated name and is never called.
+    unsafe {
+        let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
+        !ntdll.is_null() && GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()).is_some()
+    }
+}
+
 fn wait_resident() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WAIT_RESIDENT").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| {
+        if let Some(value) = std::env::var_os("VICTORY_WAIT_RESIDENT") {
+            return value != "0";
+        }
+        !(crate::switch::on("VICTORY_WINE_SKIP_RESIDENCY_WAIT") && running_under_wine())
+    })
 }
 
 /// The flag memory is made with that [`resident`] waits for.
@@ -9308,7 +9327,13 @@ impl HostList {
     /// list. Smaller buffers replaced mid-list stay alive until
     /// [`HostList::reset`].
     pub(crate) fn indirect_scratch(&self, size: u64) -> Option<ID3D12Resource> {
-        let needed = size.max(64 << 10);
+        static LARGE: OnceLock<bool> = OnceLock::new();
+        let quantum = if *LARGE.get_or_init(|| crate::switch::on("VICTORY_CARD_SCRATCH_256K")) {
+            256 << 10
+        } else {
+            64 << 10
+        };
+        let needed = size.max(quantum);
         let mut slot = self.indirect_args.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((buffer, cap)) = &*slot
             && *cap >= needed
@@ -9319,7 +9344,7 @@ impl HostList {
         let alloc = prev
             .saturating_mul(2)
             .max(needed)
-            .next_multiple_of(64 << 10);
+            .next_multiple_of(quantum);
         let host = host()?;
         let buffer = crate::card_pool::buffer(&host.device, alloc).or_else(|| host.uav_buffer(alloc))?;
         name(&buffer, || format!("indirect arguments {alloc:#x}"));
@@ -10131,7 +10156,7 @@ struct Batch {
     fills: Vec<(usize, usize, usize)>,
     /// Copies (by address) brought up to date ahead of the steps, and the
     /// range (from, to) ([`Batch::refresh_ahead`]).
-    ahead: ByCopy<(usize, usize)>,
+    ahead: ByCopy<RefreshRanges>,
     /// `ahead` holds everything the submission refreshes
     /// ([`Batch::refresh_front`]).
     front: bool,
@@ -10189,28 +10214,28 @@ enum Touch {
 
 /// Of `steps`, up to the first that writes title memory: the copies given to
 /// shaders, each with the range its refreshes before that cover.
-fn written_spans(steps: impl Iterator<Item = Touch>) -> Vec<(usize, usize, usize)> {
+fn written_spans(steps: impl Iterator<Item = Touch>) -> Vec<(usize, RefreshRanges)> {
     // (From, to, given to shaders.)
-    let mut spans: ByCopy<(usize, usize, bool)> = ByCopy::default();
+    let mut spans: ByCopy<(RefreshRanges, bool)> = ByCopy::default();
     for step in steps {
         match step {
             Touch::Refresh(copy, from, to) => {
-                let span = spans.entry(copy).or_insert((from, to, false));
-                if !span.2 {
-                    (span.0, span.1) = (span.0.min(from), span.1.max(to));
+                let span = spans.entry(copy).or_default();
+                if !span.1 {
+                    span.0.add(from, to);
                 }
             }
             // (Not refreshed before: nothing of it is due.)
             Touch::Write(copy) => {
                 if let Some(span) = spans.get_mut(&copy) {
-                    span.2 = true;
+                    span.1 = true;
                 }
             }
             Touch::Title => break,
             Touch::Nothing | Touch::Part => {}
         }
     }
-    spans.into_iter().filter(|(_, s)| s.2).map(|(copy, (from, to, _))| (copy, from, to)).collect()
+    spans.into_iter().filter(|(_, s)| s.1 && !s.0.spans().is_empty()).map(|(copy, (ranges, _))| (copy, ranges)).collect()
 }
 
 #[cfg(test)]
@@ -10241,7 +10266,7 @@ mod written_spans_tests {
             ]
             .into_iter(),
         );
-        assert_eq!(found, [(1, 10, 40), (2, 0, 5), (4, 7, 9)]);
+        assert_eq!(found.into_iter().map(|(id, r)| (id, r.spans()[0])).collect::<Vec<_>>(), [(1, (10, 40)), (2, (0, 5)), (4, (7, 9))]);
     }
 
     #[test]
@@ -10277,8 +10302,8 @@ mod written_spans_tests {
             ]
             .into_iter(),
         );
-        found.sort_unstable();
-        assert_eq!(found, [(1, 10, 40), (4, 7, 9)]);
+        found.sort_unstable_by_key(|r| r.0);
+        assert_eq!(found.into_iter().map(|(id, r)| (id, r.spans()[0])).collect::<Vec<_>>(), [(1, (10, 40)), (4, (7, 9))]);
     }
 }
 
@@ -10335,11 +10360,17 @@ fn longest_first(refreshes: &mut [(std::sync::Arc<crate::shadow::Shadow>, usize,
     }
 }
 
+fn longest_ranges_first(refreshes: &mut [(std::sync::Arc<crate::shadow::Shadow>, RefreshRanges)]) {
+    if longest_first_on() && refreshes.len() > 2 {
+        refreshes.sort_by_cached_key(|r| std::cmp::Reverse(r.1.bytes()));
+    }
+}
+
 impl Batch {
     fn add(&mut self, shadow: &std::sync::Arc<crate::shadow::Shadow>, address: usize, len: usize) {
         let end = address + len;
         let key = std::sync::Arc::as_ptr(shadow) as usize;
-        if self.ahead.get(&key).is_some_and(|&(from, to)| from <= address && end <= to) {
+        if self.ahead.get(&key).is_some_and(|ranges| ranges.covers(address, end)) {
             return;
         }
         match self.index.get(&key) {
@@ -10478,7 +10509,7 @@ impl Batch {
             }
         }
         // Invalidate only `ahead` entries that overlap the written range or its aliases.
-        self.ahead.retain(|_, &mut (from, to)| !overlaps_any(from, to));
+        self.ahead.retain(|_, ranges| ranges.retain(|from, to| !overlaps_any(from, to)));
     }
 
     /// Before the steps of `runs` ([`refresh_front`]), a new part of the
@@ -10578,7 +10609,7 @@ impl Batch {
         planning.next("refreshes in front: the spans");
         let spans: Vec<_> = front_spans(touches.into_iter())
             .into_iter()
-            .filter_map(|(key, from, to)| Some((copies.remove(&key)?, from, to)))
+            .filter_map(|(key, ranges)| Some((copies.remove(&key)?, ranges)))
             .collect();
         #[cfg(feature = "diagnostics")]
         planned();
@@ -10589,21 +10620,22 @@ impl Batch {
     /// front, and the textures `due`.
     fn refresh_spans(
         &mut self,
-        spans: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)>,
+        spans: Vec<(std::sync::Arc<crate::shadow::Shadow>, RefreshRanges)>,
         due: Vec<std::sync::Arc<crate::texture::Staging>>,
         planning: crate::timeline::Span,
     ) {
         planning.end();
         self.front = true;
-        for (shadow, from, to) in &spans {
-            self.ahead.insert(std::sync::Arc::as_ptr(shadow) as usize, (*from, *to));
+        for (shadow, ranges) in &spans {
+            refresh_ranges::note(ranges);
+            self.ahead.insert(std::sync::Arc::as_ptr(shadow) as usize, ranges.clone());
         }
         let mut spans = spans;
         // Lock-free fast-filter BEFORE ask_ahead, sorting, or
         // waking worker threads: drops ~80%+ of no-op refreshes in ~0.1 ms.
         #[cfg(feature = "diagnostics")]
         let all_before_fast = spans.len();
-        spans.retain(|(shadow, from, to)| !shadow.nothing_new_fast(*from, *to - *from));
+        spans.retain_mut(|(shadow, ranges)| ranges.retain(|from, to| !shadow.nothing_new_fast(from, to - from)));
         #[cfg(feature = "diagnostics")]
         FLUSHES[2].fetch_add((all_before_fast - spans.len()) as u64, Ordering::Relaxed);
         if spans.is_empty() && due.is_empty() {
@@ -10626,31 +10658,33 @@ impl Batch {
             let _known = crate::timeline::span("refreshes in front: those known to copy nothing");
             #[cfg(feature = "diagnostics")]
             let all = spans.len();
-            spans.retain(|(shadow, from, to)| !shadow.nothing_new(*from, *to - *from));
+            spans.retain_mut(|(shadow, ranges)| ranges.retain(|from, to| !shadow.nothing_new(from, to - from)));
             #[cfg(feature = "diagnostics")]
             FLUSHES[2].fetch_add((all - spans.len()) as u64, Ordering::Relaxed);
         }
         let ahead = spans.len() > 1 && !crate::watch::once_kept();
         if ahead {
-            let ranges: Vec<(usize, usize)> = spans.iter().filter(|r| r.0.asked_ahead()).map(|r| (r.1, r.2)).collect();
+            let ranges: Vec<(usize, usize)> = spans.iter().filter(|r| r.0.asked_ahead()).flat_map(|r| r.1.spans().iter().copied()).collect();
             crate::watch::ask_ahead(&ranges);
         }
         #[cfg(feature = "diagnostics")]
         FLUSHES[3].fetch_add(spans.len() as u64, Ordering::Relaxed);
-        longest_first(&mut spans);
+        longest_ranges_first(&mut spans);
         refresh_each(spans.len() + due.len(), move |i| {
             // The textures first: they are the longer pieces.
             let Some(i) = i.checked_sub(due.len()) else {
                 due[i].refresh();
                 return;
             };
-            let (shadow, from, to) = &spans[i];
-            if many && shadow.nothing_new(*from, *to - *from) {
-                #[cfg(feature = "diagnostics")]
-                FLUSHES[2].fetch_add(1, Ordering::Relaxed);
-                return;
+            let (shadow, ranges) = &spans[i];
+            for &(from, to) in ranges.spans() {
+                if many && shadow.nothing_new(from, to - from) {
+                    #[cfg(feature = "diagnostics")]
+                    FLUSHES[2].fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+                Self::update(shadow, from, to);
             }
-            Self::update(shadow, *from, *to);
         });
         if ahead {
             crate::watch::ask_ahead_done();
@@ -10689,10 +10723,11 @@ impl Batch {
         }
         let due: Vec<_> = written_spans(touches.into_iter())
             .into_iter()
-            .filter_map(|(key, from, to)| Some((copies.get(&key)?.clone(), from, to)))
+            .filter_map(|(key, ranges)| Some((copies.remove(&key)?, ranges)))
             .collect();
-        for (shadow, from, to) in &due {
-            self.ahead.insert(std::sync::Arc::as_ptr(shadow) as usize, (*from, *to));
+        for (shadow, ranges) in &due {
+            refresh_ranges::note(ranges);
+            self.ahead.insert(std::sync::Arc::as_ptr(shadow) as usize, ranges.clone());
         }
         #[cfg(feature = "diagnostics")]
         SPLIT[16].fetch_add(planning.elapsed().as_nanos() as u64, Ordering::Relaxed);
@@ -10701,9 +10736,11 @@ impl Batch {
         let started = std::time::Instant::now();
         let before = PREPARING[0].load(Ordering::Relaxed);
         refresh_each(due.len(), move |i| {
-            let (shadow, from, to) = &due[i];
-            if !shadow.nothing_new(*from, *to - *from) {
-                Self::update(shadow, *from, *to);
+            let (shadow, ranges) = &due[i];
+            for &(from, to) in ranges.spans() {
+                if !shadow.nothing_new(from, to - from) {
+                    Self::update(shadow, from, to);
+                }
             }
         });
         // The time counted is the time it took, not the threads' sum.
@@ -11556,6 +11593,7 @@ impl Meter {
 
     /// Counts a presented frame.
     fn frame(&mut self, hwnd: HWND) {
+        crate::benchmark::observe_gameplay_draws(crate::draw::drawn());
         #[cfg(feature = "diagnostics")]
         tracing::debug!(target: "victory_gpu::frame", token = crate::frame::current(), "present");
         #[cfg(feature = "diagnostics")]
@@ -11644,6 +11682,11 @@ impl Meter {
             #[cfg(feature = "diagnostics")]
             spans::line(frames);
             crate::shadow::back_line(frames);
+            crate::backreads::line(frames);
+            crate::descriptor::view_aging_line();
+            crate::texture::dirty_mip_line();
+            refresh_ranges::line();
+            crate::shadow::trim_snapshots();
             crate::shadow::kinds_line(frames);
             #[cfg(feature = "diagnostics")]
             split_line(frames);

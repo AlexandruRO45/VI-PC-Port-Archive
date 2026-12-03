@@ -691,7 +691,7 @@ fn run_prep(prep: &SubmissionPrep) {
 
     // Prepare the copy plan (shadow spans) for part 0 while we still have
     // `&fronts`, before storing `fronts` into `result`.
-    let copy_spans: Vec<(Arc<crate::shadow::Shadow>, usize, usize)> = if do_copy && !part0_fronts.is_empty() {
+    let copy_spans = if do_copy && !part0_fronts.is_empty() {
         // Build `ListFront` slice references via a quick join over part 0.
         let part0_owned: Vec<ListFront> = fronts
             .iter()
@@ -705,7 +705,7 @@ fn run_prep(prep: &SubmissionPrep) {
             })
             .collect();
         let mut spans = join_fronts(&part0_owned, &[]);
-        super::longest_first(&mut spans);
+        super::longest_ranges_first(&mut spans);
         spans
     } else {
         Vec::new()
@@ -768,21 +768,23 @@ fn run_prep(prep: &SubmissionPrep) {
 
         crate::watch::with_local_ahead(&covered, || {
             // 3a. Buffer shadows that no active flight holds.
-            for (shadow, from, to) in copy_spans {
+            'copies: for (shadow, ranges) in copy_spans {
                 if prep.stop.load(Ordering::Relaxed) {
                     break;
-                }
-                if super::touches(&air, from, to) {
-                    shadows_held += 1;
-                    continue;
                 }
                 let Some(_early_lock) = shadow.try_early_lock() else {
                     shadows_held += 1;
                     continue;
                 };
-                if !shadow.nothing_new(from, to - from) {
-                    let copied = shadow.update(from, to - from);
-                    if copied > 0 {
+                for &(from, to) in ranges.spans() {
+                    if prep.stop.load(Ordering::Relaxed) {
+                        break 'copies;
+                    }
+                    if super::touches(&air, from, to) {
+                        shadows_held += 1;
+                        continue;
+                    }
+                    if !shadow.nothing_new(from, to - from) && shadow.update(from, to - from) > 0 {
                         shadows_copied += 1;
                     }
                 }

@@ -8,7 +8,7 @@ use super::*;
 /// parallel command-list recording (`defer_refresh`, `defer_gpu_write`,
 /// `defer_texture`), avoiding O(steps) rescanning on `victory-submit`.
 pub(super) struct FrontAcc {
-    copies: Vec<(usize, usize, usize, bool)>,
+    copies: Vec<(usize, RefreshRanges, bool)>,
     copies_at: ByCopy<usize>,
     copies_last: usize,
     whole: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)>,
@@ -46,7 +46,7 @@ impl FrontAcc {
     }
 
     /// Folds a refresh spliced before any `GpuWrite` in the list, updating the
-    /// pre-write span in `copies` even if a later `GpuWrite` already set `c.3`.
+    /// pre-write span in `copies` even if a later `GpuWrite` already set `c.2`.
     #[inline]
     pub(super) fn on_refresh_before_write(&mut self, shadow: &std::sync::Arc<crate::shadow::Shadow>, from: usize, len: usize) {
         self.on_refresh_inner(shadow, from, len, true);
@@ -86,20 +86,20 @@ impl FrontAcc {
             self.copies_last
         } else {
             *self.copies_at.entry(key).or_insert_with(|| {
-                self.copies.push((key, usize::MAX, 0, false));
+                self.copies.push((key, RefreshRanges::default(), false));
                 self.copies.len() - 1
             })
         };
         self.copies_last = ci;
         let c = &mut self.copies[ci];
-        if before_write || !c.3 {
-            (c.1, c.2) = (c.1.min(from), c.2.max(to));
+        if before_write || !c.2 {
+            c.1.add(from, to);
         }
     }
 
     #[inline]
     pub(super) fn is_written(&self, key: usize) -> bool {
-        self.copies_at.get(&key).is_some_and(|&ci| self.copies[ci].3)
+        self.copies_at.get(&key).is_some_and(|&ci| self.copies[ci].2)
     }
 
     #[inline]
@@ -111,12 +111,12 @@ impl FrontAcc {
             self.copies_last
         } else {
             *self.copies_at.entry(key).or_insert_with(|| {
-                self.copies.push((key, usize::MAX, 0, false));
+                self.copies.push((key, RefreshRanges::default(), false));
                 self.copies.len() - 1
             })
         };
         self.copies_last = ci;
-        self.copies[ci].3 = true;
+        self.copies[ci].2 = true;
     }
 
     #[inline]
@@ -179,11 +179,11 @@ impl FrontAcc {
 /// What a part refreshes of a copy it has given to its shaders stays where it
 /// stands: around what they write. What a later part refreshes is the
 /// title's bytes of before either.
-pub(super) fn front_spans(steps: impl Iterator<Item = Touch>) -> Vec<(usize, usize, usize)> {
+pub(super) fn front_spans(steps: impl Iterator<Item = Touch>) -> Vec<(usize, RefreshRanges)> {
     let mut at: ByCopy<usize> = ByCopy::default();
     // (Copy, from, to), in the order they come, and the part that gave it to
     // shaders last.
-    let mut spans: Vec<(usize, usize, usize)> = Vec::new();
+    let mut spans: Vec<(usize, RefreshRanges)> = Vec::new();
     let mut given: Vec<u32> = Vec::new();
     let (mut part, mut last) = (1, usize::MAX);
     for step in steps {
@@ -194,7 +194,7 @@ pub(super) fn front_spans(steps: impl Iterator<Item = Touch>) -> Vec<(usize, usi
                     last
                 } else {
                     *at.entry(copy).or_insert_with(|| {
-                        spans.push((copy, usize::MAX, 0));
+                        spans.push((copy, RefreshRanges::default()));
                         given.push(0);
                         spans.len() - 1
                     })
@@ -202,12 +202,12 @@ pub(super) fn front_spans(steps: impl Iterator<Item = Touch>) -> Vec<(usize, usi
                 last = i;
                 if given[i] != part {
                     let span = &mut spans[i];
-                    (span.1, span.2) = (span.1.min(from), span.2.max(to));
+                    span.1.add(from, to);
                 }
             }
             Touch::Write(copy) => {
                 let i = *at.entry(copy).or_insert_with(|| {
-                    spans.push((copy, usize::MAX, 0));
+                    spans.push((copy, RefreshRanges::default()));
                     given.push(0);
                     spans.len() - 1
                 });
@@ -217,7 +217,7 @@ pub(super) fn front_spans(steps: impl Iterator<Item = Touch>) -> Vec<(usize, usi
             Touch::Title | Touch::Nothing => {}
         }
     }
-    spans.retain(|s| s.1 < s.2);
+    spans.retain(|s| !s.1.spans().is_empty());
     spans
 }
 
@@ -229,10 +229,10 @@ pub(super) const WIDE_PLAN_STEPS: usize = 4096;
 #[derive(Default)]
 pub(super) struct ListFront {
     /// The copies it touches, in the order of their first touch, each with
-    /// the span its refreshes cover before the list's first write of it by
-    /// shaders (`usize::MAX, 0`: none) and whether it writes it: what
+    /// the ranges its refreshes cover before the list's first write of it by
+    /// shaders and whether it writes it: what
     /// [`join_fronts`] takes.
-    pub(super) copies: Vec<(usize, usize, usize, bool)>,
+    pub(super) copies: Vec<(usize, RefreshRanges, bool)>,
     /// Each copy the list refreshes, in the order of its first refresh, with
     /// the span of all its refreshes (written by shaders or not): what the
     /// submission's asking and the look under flights' writes take
@@ -301,7 +301,7 @@ pub(super) fn note_ask_cover(fronts: &[ListFront], whole: &[(&std::sync::Arc<cra
 /// A list's steps as [`front_spans`] takes them, folded per copy
 /// ([`ListFront`]) in a single pass.
 pub(super) fn list_front(steps: &[Step], textures: bool) -> ListFront {
-    let mut copies: Vec<(usize, usize, usize, bool)> = Vec::new();
+    let mut copies: Vec<(usize, RefreshRanges, bool)> = Vec::new();
     let mut copies_at: ByCopy<usize> = ByCopy::default();
     let mut copies_last = usize::MAX;
     let mut whole: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)> = Vec::new();
@@ -338,14 +338,14 @@ pub(super) fn list_front(steps: &[Step], textures: bool) -> ListFront {
                     copies_last
                 } else {
                     *copies_at.entry(key).or_insert_with(|| {
-                        copies.push((key, usize::MAX, 0, false));
+                        copies.push((key, RefreshRanges::default(), false));
                         copies.len() - 1
                     })
                 };
                 copies_last = ci;
                 let c = &mut copies[ci];
-                if !c.3 {
-                    (c.1, c.2) = (c.1.min(*from), c.2.max(to));
+                if !c.2 {
+                    c.1.add(*from, to);
                 }
             }
             Step::GpuWrite(shadow, ..) => {
@@ -354,12 +354,12 @@ pub(super) fn list_front(steps: &[Step], textures: bool) -> ListFront {
                     copies_last
                 } else {
                     *copies_at.entry(key).or_insert_with(|| {
-                        copies.push((key, usize::MAX, 0, false));
+                        copies.push((key, RefreshRanges::default(), false));
                         copies.len() - 1
                     })
                 };
                 copies_last = ci;
-                copies[ci].3 = true;
+                copies[ci].2 = true;
             }
             Step::Texture(upload) if textures => {
                 staged.push(upload.staging.clone());
@@ -523,9 +523,9 @@ impl Plan {
 /// Touches of one list, per copy in the order of their first touch: the span
 /// of its refreshes before its first write, and whether it is written.
 #[cfg(test)]
-fn fold_touches(touches: impl Iterator<Item = Touch>) -> Vec<(usize, usize, usize, bool)> {
+fn fold_touches(touches: impl Iterator<Item = Touch>) -> Vec<(usize, RefreshRanges, bool)> {
     let mut at: ByCopy<usize> = ByCopy::default();
-    let mut copies: Vec<(usize, usize, usize, bool)> = Vec::new();
+    let mut copies: Vec<(usize, RefreshRanges, bool)> = Vec::new();
     let mut last = usize::MAX;
     for touch in touches {
         let (key, range) = match touch {
@@ -538,16 +538,16 @@ fn fold_touches(touches: impl Iterator<Item = Touch>) -> Vec<(usize, usize, usiz
             last
         } else {
             *at.entry(key).or_insert_with(|| {
-                copies.push((key, usize::MAX, 0, false));
+                copies.push((key, RefreshRanges::default(), false));
                 copies.len() - 1
             })
         };
         last = i;
         let c = &mut copies[i];
         match range {
-            Some((from, to)) if !c.3 => (c.1, c.2) = (c.1.min(from), c.2.max(to)),
+            Some((from, to)) if !c.2 => c.1.add(from, to),
             Some(_) => {}
-            None => c.3 = true,
+            None => c.2 = true,
         }
     }
     copies
@@ -556,40 +556,43 @@ fn fold_touches(touches: impl Iterator<Item = Touch>) -> Vec<(usize, usize, usiz
 /// [`front_spans`] of the lists whose parts are `lists` ([`fold_touches`]), a
 /// new part of the submission beginning at each of `parts`: the same spans,
 /// in the same order (`front_tests`).
-fn join_keys<'a>(lists: impl Iterator<Item = &'a [(usize, usize, usize, bool)]>, parts: &[usize]) -> Vec<(usize, usize, usize)> {
-    let lists: Vec<&[(usize, usize, usize, bool)]> = lists.collect();
+fn join_keys<'a>(lists: impl Iterator<Item = &'a [(usize, RefreshRanges, bool)]>, parts: &[usize]) -> Vec<(usize, RefreshRanges)> {
+    let lists: Vec<&[(usize, RefreshRanges, bool)]> = lists.collect();
     // (As many copies as the longest list has, at least.)
     let room = lists.iter().map(|l| l.len()).max().unwrap_or(0);
     let mut at: ByCopy<usize> = ByCopy::with_capacity_and_hasher(room, Default::default());
-    let mut spans: Vec<(usize, usize, usize)> = Vec::with_capacity(room);
+    let mut spans: Vec<(usize, RefreshRanges)> = Vec::with_capacity(room);
     let mut given: Vec<u32> = Vec::with_capacity(room);
     let mut part = 1;
     for (n, copies) in lists.into_iter().enumerate() {
         if parts.contains(&n) {
             part += 1;
         }
-        for &(key, from, to, written) in copies {
+        for (key, ranges, written) in copies {
+            let key = *key;
             let i = *at.entry(key).or_insert_with(|| {
-                spans.push((key, usize::MAX, 0));
+                spans.push((key, RefreshRanges::default()));
                 given.push(0);
                 spans.len() - 1
             });
             // What the list refreshes before it writes the copy counts unless
             // an earlier list of this part gave the copy to shaders.
-            if given[i] != part && from < to {
-                (spans[i].1, spans[i].2) = (spans[i].1.min(from), spans[i].2.max(to));
+            if given[i] != part {
+                for &(from, to) in ranges.spans() {
+                    spans[i].1.add(from, to);
+                }
             }
-            if written {
+            if *written {
                 given[i] = part;
             }
         }
     }
-    spans.retain(|s| s.1 < s.2);
+    spans.retain(|s| !s.1.spans().is_empty());
     spans
 }
 
 /// [`join_keys`] of the lists' parts, with their copies.
-pub(super) fn join_fronts(fronts: &[ListFront], parts: &[usize]) -> Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)> {
+pub(super) fn join_fronts(fronts: &[ListFront], parts: &[usize]) -> Vec<(std::sync::Arc<crate::shadow::Shadow>, RefreshRanges)> {
     let most = fronts.iter().map(|f| f.whole.len()).sum();
     let mut shadows: ByCopy<std::sync::Arc<crate::shadow::Shadow>> = ByCopy::with_capacity_and_hasher(most, Default::default());
     for front in fronts {
@@ -599,7 +602,7 @@ pub(super) fn join_fronts(fronts: &[ListFront], parts: &[usize]) -> Vec<(std::sy
     }
     let spans = join_keys(fronts.iter().map(|f| f.copies.as_slice()), parts);
     let mut out = Vec::with_capacity(spans.len());
-    out.extend(spans.into_iter().filter_map(|(key, from, to)| Some((shadows.remove(&key)?, from, to))));
+    out.extend(spans.into_iter().filter_map(|(key, ranges)| Some((shadows.remove(&key)?, ranges))));
     out
 }
 

@@ -160,6 +160,49 @@ with many tabs, Discord or its hardware acceleration, AMD Chat, screen recorders
 Windows gives the game less video memory while they run. Each copy of the game commits
 about 30 GB of memory, so make sure no earlier copy of `victory.exe` is still running.
 
+## PortWatch trial on RX 9070 XT
+
+Use the same save, output settings and frame cap in both runs.
+
+```powershell
+cargo build --locked --profile diag -p victory --features diagnostics
+$game = 'C:\Games\GTA6\game_scarlett_master.exe'
+$settings = @{VICTORY_PORT_CONSTANTS='0'; VICTORY_FRAME_INTERVAL_MS='16.667'}
+.\scripts\play.ps1 -Exe $game -Log -More $settings
+.\scripts\play.ps1 -Exe $game -Log -PortWatch -More $settings
+```
+
+| `-PortWatch` setting | What it enables |
+|---|---|
+| `VICTORY_PRESENT_RELEASE=2` | Release the title near the previous present |
+| `VICTORY_SPARSE_REFRESH=1` | Preserve disjoint ranges in submission-front and early shadow refreshes |
+| `VICTORY_DIRTY_MIPS=1` | Read selected dirty mips of already-uploaded single-slice 2D textures |
+| `VICTORY_CARD_SCRATCH_256K=1` | Use 256 KiB steps for indirect argument scratch |
+| `VICTORY_VIEW_AGING=1` | Cap inline placed shapes and retire idle non-resource descriptor entries |
+
+Use `-More` to test one setting at a time. Descriptor aging is experimental.
+Compare a pass with `VICTORY_VIEW_AGING=0` and check for visible artifacts. Idle snapshot trimming and native
+Sony USB/Bluetooth support run by default. `VICTORY_SNAPSHOT_PRESSURE=0`
+restores the fixed snapshot budget. `VICTORY_HID_PADS=0` uses XInput only.
+
+`VICTORY_BACK_READS=1` adds page guards to trace which code touches GPU
+copy-back pages. Run it separately from timed comparisons.
+Set `VICTORY_INPUT_RECORD` or `VICTORY_INPUT_PLAY` to a `*.victory-input.csv`
+path outside the repo to record or replay one merged controller stream.
+Playback aligns its gameplay segment to sustained 3D draws. Loads and frame
+pacing can still change the recorded route.
+
+Upstream provides `VICTORY_MIMALLOC` for allocator comparisons.
+`VICTORY_WINE_SKIP_RESIDENCY_WAIT=1` applies
+under Wine for Proton testing. An explicit `VICTORY_WAIT_RESIDENT` wins.
+
+Sources: [Vesper](https://github.com/monte-alt/vesper),
+[MiniVI #330](https://github.com/Androtim/MiniVI/pull/330),
+[SlaktarnVI](https://github.com/Slaktarn700/SlaktarnVI),
+[Foxhound](https://github.com/readmet3xt-lab/foxhound),
+[Northstar-AMD](https://github.com/Zetsukae/Northstar-AMD), and
+[VIctibard](https://github.com/saltdam36/VIctibard).
+
 ## The launcher
 
 `victory.exe` started without arguments opens a frameless launcher window that mirrors

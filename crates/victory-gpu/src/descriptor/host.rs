@@ -7721,20 +7721,28 @@ fn make_twinned(
 
 /// The view `desc` of a host copy whose levels below `levels` the store
 /// filled (`crate::texstore`): from level 0, if it showed from one of them.
+// Include 2D array SRVs as in SlaktarnVI #38.
 fn show_prefilled(desc: &mut D3D12_SHADER_RESOURCE_VIEW_DESC, levels: u32) {
-    if desc.ViewDimension != D3D12_SRV_DIMENSION_TEXTURE2D {
-        return;
+    let (most, mips, lod) = match desc.ViewDimension {
+        D3D12_SRV_DIMENSION_TEXTURE2D => {
+            // SAFETY: the dimension selects this union member.
+            let view = unsafe { &mut desc.Anonymous.Texture2D };
+            (&mut view.MostDetailedMip, &mut view.MipLevels, &mut view.ResourceMinLODClamp)
+        }
+        D3D12_SRV_DIMENSION_TEXTURE2DARRAY => {
+            // SAFETY: the dimension selects this union member.
+            let view = unsafe { &mut desc.Anonymous.Texture2DArray };
+            (&mut view.MostDetailedMip, &mut view.MipLevels, &mut view.ResourceMinLODClamp)
+        }
+        _ => return,
+    };
+    if *most != 0 && *most <= levels {
+        if *mips != u32::MAX {
+            *mips += *most;
+        }
+        *most = 0;
+        *lod = 0.0;
     }
-    // SAFETY: the member its dimension says.
-    let t = unsafe { &mut desc.Anonymous.Texture2D };
-    if t.MostDetailedMip == 0 || t.MostDetailedMip > levels {
-        return;
-    }
-    if t.MipLevels != u32::MAX {
-        t.MipLevels += t.MostDetailedMip;
-    }
-    t.MostDetailedMip = 0;
-    t.ResourceMinLODClamp = 0.0;
 }
 
 /// The view `desc` of a texture, of a host copy of its levels from `base`
@@ -8404,6 +8412,34 @@ fn null_view_made(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn prefilled_array_mips_keep_the_slice_range() {
+        use super::*;
+
+        let mut desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
+            ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
+            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Texture2DArray: D3D12_TEX2D_ARRAY_SRV {
+                    MostDetailedMip: 2,
+                    MipLevels: 3,
+                    FirstArraySlice: 4,
+                    ArraySize: 5,
+                    ResourceMinLODClamp: 2.0,
+                    ..Default::default()
+                },
+            },
+            ..Default::default()
+        };
+        show_prefilled(&mut desc, 1);
+        // SAFETY: this test constructed a 2D array descriptor.
+        assert_eq!(unsafe { desc.Anonymous.Texture2DArray }.MostDetailedMip, 2);
+        show_prefilled(&mut desc, 2);
+        // SAFETY: the dimension remains a 2D array.
+        let view = unsafe { desc.Anonymous.Texture2DArray };
+        assert_eq!((view.MostDetailedMip, view.MipLevels, view.ResourceMinLODClamp), (0, 5, 0.0));
+        assert_eq!((view.FirstArraySlice, view.ArraySize), (4, 5));
+    }
+
     use super::*;
 
     /// A round asks for one pass, however many slots it wrote; none where it

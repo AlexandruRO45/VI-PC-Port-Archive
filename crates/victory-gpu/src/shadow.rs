@@ -1789,25 +1789,74 @@ fn snapshots_kept() -> usize {
     *MOST.get_or_init(|| std::env::var("VICTORY_SNAPSHOT_POOL").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(1024))
 }
 
-/// Returns a snapshot buffer to the pool: at most [`snapshots_kept`] kept,
-/// the largest, and of those the largest one and the next ones up to `KEPT`
-/// bytes in all.
-fn give_back(v: Vec<u8>) {
-    const KEPT: usize = 512 << 20;
-    let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
-    pool.push(v);
-    pool.sort_by_key(|v| std::cmp::Reverse(v.capacity()));
-    let (mut kept, mut total) = (0, 0usize);
-    for v in pool.iter().take(snapshots_kept()) {
-        total = total.saturating_add(v.capacity());
-        if kept > 0 && total > KEPT {
+// Pressure-aware idle pool adapted from Vesper e5759a8.
+static PRESSURE_TRIMMED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The byte cap for idle CPU snapshots while the residency manager is reclaiming memory.
+fn snapshot_pressure_budget() -> Option<usize> {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ENABLED.get_or_init(|| crate::toggled!("VICTORY_SNAPSHOT_PRESSURE")) {
+        None
+    } else if crate::residency::critical_commit() {
+        Some(0)
+    } else if crate::residency::pressured() {
+        Some(32 << 20)
+    } else {
+        None
+    }
+}
+
+/// Return the idle allocations to drop after unlocking the pool. Normally keep the
+/// largest snapshot for reuse even when it alone exceeds the budget. Under pressure
+/// skip buffers that do not fit, so smaller fitting snapshots remain available.
+fn excess_snapshots(pool: &mut Vec<Vec<u8>>, count: usize, mut remaining: usize, under_pressure: bool) -> Vec<Vec<u8>> {
+    if remaining == 0 || count == 0 {
+        return std::mem::take(pool);
+    }
+    pool.sort_unstable_by_key(|v| std::cmp::Reverse(v.capacity()));
+    let mut kept = 0;
+    for i in 0..pool.len() {
+        if kept == count {
             break;
+        }
+        let size = pool[i].capacity();
+        if size > remaining {
+            if under_pressure {
+                continue;
+            }
+            if kept > 0 {
+                break;
+            }
+        }
+        remaining = remaining.saturating_sub(size);
+        if kept != i {
+            pool.swap(kept, i);
         }
         kept += 1;
     }
-    // (Given back to the kernel without the lock: milliseconds.)
-    let gone = pool.split_off(kept);
-    drop(pool);
+    pool.split_off(kept)
+}
+
+/// Returns a completed CPU snapshot. Apply the same pressure budget as the sweep:
+/// otherwise completed submissions refill the pool between sweeps.
+fn give_back(v: Vec<u8>) {
+    let pressure_budget = snapshot_pressure_budget();
+    let budget = pressure_budget.unwrap_or(512 << 20);
+    let count = snapshots_kept();
+    let (gone, rejected) = {
+        let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+        let rejected = if count != 0 && budget != 0 && pressure_budget.is_none_or(|cap| v.capacity() <= cap) {
+            pool.push(v);
+            0
+        } else {
+            v.capacity()
+        };
+        (excess_snapshots(&mut pool, count, budget, pressure_budget.is_some()), rejected)
+    };
+    if pressure_budget.is_some() {
+        let freed = rejected + gone.iter().map(Vec::capacity).sum::<usize>();
+        PRESSURE_TRIMMED.fetch_add(freed as u64, Ordering::Relaxed);
+    }
     drop(gone);
 }
 
@@ -1819,6 +1868,45 @@ pub(crate) fn trim_snapshot_pool() {
         std::mem::take(&mut *pool)
     };
     drop(gone);
+}
+
+/// Trims pooled CPU snapshot buffers when host RAM or commit is under pressure.
+pub(crate) fn trim_snapshots() {
+    let mut freed = PRESSURE_TRIMMED.swap(0, Ordering::Relaxed);
+    if let Some(budget) = snapshot_pressure_budget() {
+        let gone = {
+            let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+            excess_snapshots(&mut pool, snapshots_kept(), budget, true)
+        };
+        freed += gone.iter().map(Vec::capacity).sum::<usize>() as u64;
+        drop(gone);
+    }
+    if freed != 0 {
+        tracing::info!(target: "victory_gpu::portwatch", bytes_freed = freed, "idle snapshot pool trimmed");
+    }
+}
+
+#[cfg(test)]
+mod snapshot_pool_tests {
+    use super::excess_snapshots;
+
+    #[test]
+    fn idle_snapshots_fit_the_pressure_budget_on_return() {
+        let mut pool: Vec<Vec<u8>> = [16, 96, 7, 24].into_iter().map(Vec::with_capacity).collect();
+        let gone = excess_snapshots(&mut pool, 4, 32, true);
+        let capacities = |buffers: &[Vec<u8>]| buffers.iter().map(Vec::capacity).collect::<Vec<_>>();
+        assert_eq!(capacities(&pool), [24, 7]);
+        assert_eq!(gone.len(), 2);
+
+        pool.push(Vec::with_capacity(64));
+        assert_eq!(excess_snapshots(&mut pool, 4, 0, true).len(), 3);
+        assert!(pool.is_empty());
+
+        pool.extend([8, 64].into_iter().map(Vec::with_capacity));
+        let gone = excess_snapshots(&mut pool, 4, 32, false);
+        assert_eq!(capacities(&pool), [64]);
+        assert_eq!(capacities(&gone), [8]);
+    }
 }
 
 const NOT_WATCHED: u8 = 2;
@@ -3078,6 +3166,14 @@ fn under_wide() -> bool {
 /// shortcut: a piece with very many runs has them joined over small gaps,
 /// where the old race is left.
 fn put_changed(at: usize, title: &[u8], merged: &[u8]) -> usize {
+    let written = put_changed_here(at, title, merged);
+    if written != 0 {
+        crate::backreads::wrote(at, merged.len(), written as u64);
+    }
+    written
+}
+
+fn put_changed_here(at: usize, title: &[u8], merged: &[u8]) -> usize {
     let _write_guard = crate::watch::our_write_guard(at, title.len());
     crate::watch::landing(at, title.len());
     if !exact_back() {
