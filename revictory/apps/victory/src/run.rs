@@ -287,22 +287,22 @@ pub fn run(
             0
         };
         let cbv_min_align = victory_loader::constant_ring::asked_entry_min_align();
-        let mem_cbs = victory_loader::recomp::mem::Callbacks {
+        let mem_cbs = victory_recomp::mem::Callbacks {
             on_alloc: victory_hle::recomp_mem::on_alloc as *const () as usize,
             on_free: victory_hle::recomp_mem::on_free as *const () as usize,
         };
         // SAFETY: the image stays mapped, nothing of it has run yet, and
         // `marks` / `mem_cbs` point to `'static` items.
         let applied = unsafe {
-            victory_loader::recomp::apply_asked(image.base(), size, marks, cbv_min_align, mem_cbs)
+            victory_recomp::apply_asked(image.base(), size, marks, cbv_min_align, mem_cbs)
         };
         victory_hle::recomp_mem::set_mode(applied.readback_mode);
         if applied.tables_active || applied.ring_replaced > 0 || applied.mem_active {
-            victory_hle::recomp_mem::register_periodic_log(victory_loader::recomp::log_periodic);
+            victory_hle::recomp_mem::register_periodic_log(victory_recomp::log_periodic);
         }
         applied
     } else {
-        victory_loader::recomp::Applied::default()
+        victory_recomp::Applied::default()
     };
     // Renderer port #2 (VICTORY_PORT_DESCRIPTORS=1): the title's stores of
     // descriptor records tell the layer their slots. When surgical recomp
@@ -505,7 +505,7 @@ pub fn run(
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
     victory_hle::known_pipelines::flush();
     #[cfg(windows)]
-    victory_loader::recomp::log_summary();
+    victory_recomp::log_summary();
     println!("title exited with {code}");
     Ok(())
 }

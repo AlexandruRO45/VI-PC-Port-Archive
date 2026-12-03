@@ -77,7 +77,7 @@ pub const DEFAULT: u32 = ALL & !(WIDE | DOM_LOADS);
 /// What the instructions a module writes use, of the features a shader
 /// declares by flag (the validator's "flags must match usage").
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Usage {
+pub struct Usage {
     /// A wave or quad operation.
     pub wave_ops: bool,
     /// A rasterizer ordered view.
@@ -236,7 +236,7 @@ pub(super) fn effect(f: &Func) -> Effect {
 
 impl Module {
     /// Runs the clean-up passes named in `passes` ([`ALL`]: every one).
-    pub(crate) fn optimise(&mut self, passes: u32) {
+    pub fn optimise(&mut self, passes: u32) {
         if passes & (FOLD | REUSE | FACTS | LOADS | DOM_LOADS) != 0 {
             // Values merged in one round can make two joins the same in
             // the next (a loop's registers that only go round), and a
@@ -413,7 +413,7 @@ impl Module {
     }
 
     /// An integer constant's width and value (the bits of that width).
-    pub(crate) fn int_k(&self, v: V) -> Option<(u32, u64)> {
+    pub fn int_k(&self, v: V) -> Option<(u32, u64)> {
         let V::Const(i) = v else { return None };
         let (ty, Const::Int(x)) = &self.consts[i as usize] else {
             return None;
@@ -424,7 +424,7 @@ impl Module {
 
     /// The bits of a 32-bit float that is a constant, given as one or as a
     /// cast of an integer constant.
-    pub(crate) fn float_k(&self, v: V) -> Option<f32> {
+    pub fn float_k(&self, v: V) -> Option<f32> {
         let (v, cast) = match v {
             V::Inst(i) => match self.insts[i as usize].op {
                 Op::Cast(Cast::Bitcast, x) => (x, true),
@@ -445,7 +445,7 @@ impl Module {
 
     /// For a float that is a number and not an infinity whatever the program
     /// reads: a power of two its magnitude does not pass.
-    pub(crate) fn bounded(&self, v: V, depth: u32) -> Option<f32> {
+    pub fn bounded(&self, v: V, depth: u32) -> Option<f32> {
         self.bounded_in(v, depth, false)
     }
 
@@ -622,9 +622,8 @@ impl Module {
             _ => return None,
         };
         if self.strip(a) == self.strip(b) {
-            #[cfg(test)]
             LEGACY_DROPPED.set(LEGACY_DROPPED.get() + 1);
-            let fm = crate::emit::fast_math();
+            let fm = self.fast_math;
             if fm != 0 {
                 self.set_flags(m, fm);
             }
@@ -645,9 +644,8 @@ impl Module {
         let need_a = !fb && !nonzero(a);
         let need_b = !fa && !nonzero(b);
         if !need_a && !need_b {
-            #[cfg(test)]
             LEGACY_DROPPED.set(LEGACY_DROPPED.get() + 1);
-            let fm = crate::emit::fast_math();
+            let fm = self.fast_math;
             if fm != 0 {
                 self.set_flags(m, fm);
             }
@@ -665,7 +663,7 @@ impl Module {
 
     /// [`Module::bounded`], through joins whose values are all bounded (none
     /// of a loop: a join met again on the way is no bound).
-    pub(crate) fn bounded_late(&self, v: V) -> bool {
+    pub fn bounded_late(&self, v: V) -> bool {
         self.bounded_in(v, 12, true).is_some()
     }
 
@@ -683,7 +681,7 @@ impl Module {
     /// 16-bit arithmetic is as finite as what it is given (no overflow).
     /// (`VICTORY_LEGACY_MUL=data`, an approximation; [`Module::bounded`] is
     /// the exact test.) `nonfinite`: [`Module::nonfinite`].
-    pub(crate) fn finite_data(&self, v: V, nonfinite: &[bool]) -> bool {
+    pub fn finite_data(&self, v: V, nonfinite: &[bool]) -> bool {
         match v {
             V::Inst(i) => !nonfinite.get(i as usize).copied().unwrap_or(true),
             V::Const(_) => self.const_finite(v),
@@ -709,7 +707,7 @@ impl Module {
     /// marked where an operand or the operation itself may not be, until
     /// nothing changes (so a loop's join stays finite only if each step is).
     /// Joins must be complete.
-    pub(crate) fn nonfinite(&self) -> Vec<bool> {
+    pub fn nonfinite(&self) -> Vec<bool> {
         let mut nf = vec![false; self.insts.len()];
         loop {
             let mut changed = false;
@@ -1915,7 +1913,7 @@ impl Module {
     }
 
     /// See [`Usage`]: over the blocks reached from the entry.
-    pub(crate) fn usage(&self) -> Usage {
+    pub fn usage(&self) -> Usage {
         let mut u = Usage::default();
         let reached = self.reached();
         let wide = |ty: Ty| self.types[ty.0 as usize] == TypeDef::Int(64);
@@ -3259,10 +3257,9 @@ mod tests {
     }
 }
 
-#[cfg(test)]
 thread_local! {
     /// Legacy products whose tests the clean-up dropped, on this thread (tests).
-    pub(crate) static LEGACY_DROPPED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    pub static LEGACY_DROPPED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// Whether `dx.op` `code` reads memory or constants (its result's fields are

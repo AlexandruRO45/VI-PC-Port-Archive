@@ -207,9 +207,8 @@ fn early_budgets() -> (u64, u64) {
 /// the waitress's face for the whole diner scene (run n01), none in other
 /// runs. So the pass ahead of a bake takes those slots too, and its uploads
 /// wait for title memory that is being remapped (`crate::texture` `BAKING`).
-fn bake_exact() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_BAKE_EXACT").is_none_or(|v| v != "0"))
+const fn bake_exact() -> bool {
+    true
 }
 
 /// Whether a texture found changed since its upload by a look is looked at
@@ -250,9 +249,8 @@ pub(crate) static EARLY_TEXTURE_PASSES: [AtomicU64; 2] = [AtomicU64::new(0), Ato
 /// GB a frame in 31 submissions, 0.49 s of snapshots and 0.28 s of
 /// comparing (run 28). On by default; `VICTORY_WRITE_SKIP=0` declares
 /// every such range, as before.
-fn write_skip() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WRITE_SKIP").is_none_or(|v| v != "0"))
+const fn write_skip() -> bool {
+    true
 }
 
 /// A run of indirect records clamped in one pass ([`windows`]): the host
@@ -317,9 +315,8 @@ const WINDOW_MOST: u64 = 64;
 /// (`crate::indirect::bound_ahead`); a tail record that looks real is
 /// charged what it asks, a few thousand of 2^27. And arguments the title's CPU side changes are seen as
 /// before, at the next submission.
-fn windows() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_INDIRECT_WINDOW").is_some_and(|v| v == "1"))
+const fn windows() -> bool {
+    true
 }
 
 /// Whether indirect executions of one record are clamped in batches
@@ -358,8 +355,10 @@ fn indirect_clamp_skip() -> bool {
     static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
     let mode = *MODE.get_or_init(|| match std::env::var("VICTORY_INDIRECT_CLAMP").ok().as_deref().map(str::trim) {
         Some("0") | Some("off") => 0,
+        Some("1") | Some("on") => 1,
         Some("auto") => 2,
-        _ => 1,
+        _ if victory_shader::emit::nvidia_mode() => 1,
+        _ => 2,
     });
     match mode {
         0 => true,
@@ -833,9 +832,8 @@ const HEAP_ROUND: u64 = 16;
 /// sixteenth frame (72,000 slots; run record-1: 11 ms a pass in the lines
 /// without such a pass, 22 in those of ten frames with one). A slot is
 /// looked at as often as before.
-fn heap_spread() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_HEAP_SPREAD").is_none_or(|v| v != "0"))
+const fn heap_spread() -> bool {
+    true
 }
 
 /// The host copy and range the buffer view of each of a heap's slots reads
@@ -1095,26 +1093,16 @@ pub(crate) static HEAP_TEXTURES_REUPLOADED_FULL: AtomicU64 = AtomicU64::new(0);
 /// only wants bringing up to date, and the ones whose memory went (letting
 /// their host copies go is what makes room). What is uploaded while the
 /// card has room is the same either way.
-fn full_card_pass() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_FULL_CARD_PASS").is_none_or(|v| v != "0"))
+const fn full_card_pass() -> bool {
+    true
 }
 
-/// Whether a texture that has its host copy is still brought up to date
-/// while the card has no room for new ones (`VICTORY_REUPLOAD_WHEN_FULL=0`:
-/// no).
-fn reupload_when_full() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_REUPLOAD_WHEN_FULL").is_none_or(|v| v != "0"))
+const fn reupload_when_full() -> bool {
+    true
 }
 
-/// Whether a slot written with a view of a texture whose host copy exists
-/// and holds what the view shows is made while the card has no room
-/// (`VICTORY_FULL_KNOWN_COPY`, on; `0`: held back as one that needs a new
-/// copy, as before). Held back, the slot stayed null (black) for as long
-/// as the card had no room, although its texture was on the card already.
-pub(crate) fn full_known_copy() -> bool {
-    crate::toggled!("VICTORY_FULL_KNOWN_COPY")
+pub(crate) const fn full_known_copy() -> bool {
+    true
 }
 
 /// Slots made while the card had no room because their texture's host copy
@@ -1207,8 +1195,8 @@ mod regrow_tests {
 /// so its levels waited until the card was back under the policy's line
 /// ([`regrow_small`]), while the line's drain let go of 3.8 GB of idle
 /// copies by its own order in those seconds.
-fn small_asks_room() -> bool {
-    crate::toggled!("VICTORY_SMALL_ASKS_ROOM")
+const fn small_asks_room() -> bool {
+    true
 }
 
 /// The bytes a slot's texture the card had no room for would take
@@ -1281,8 +1269,8 @@ fn regrow_small(memory: Option<[u64; 4]>) {
 /// play-20261128-105108-fast-softpages the card stood at 85 to 88 % for
 /// minutes, so the small ones got their levels only in the moments the
 /// card dipped under 85 %, while new textures were made whole beside them.
-fn regrow_by_room() -> bool {
-    crate::toggled!("VICTORY_REGROW_BY_ROOM")
+const fn regrow_by_room() -> bool {
+    true
 }
 
 /// How many of the textures made small (`made`: title memory start and
@@ -1623,7 +1611,7 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
         let (part, parts) = ((*passes % HEAP_ROUND) as u32, HEAP_ROUND as u32);
         ranges.forget_part(part, parts);
         let mut slots = host.buffer_slots_of::<{ HEAP_ROUND as u32 }>(part);
-        slots.extend(changed);
+        slots.extend(changed.into_iter().filter(|&s| s % parts != part));
         slots
     } else {
         changed
@@ -3748,10 +3736,12 @@ impl State {
             }
             let mut partly = None;
             let mut there = None;
-            if let Some(View::Placed(false, resource, desc)) = heap.handle(index).and_then(crate::descriptor::view) {
+            let slot_handle = heap.handle(index);
+            let slot_view = slot_handle.and_then(crate::descriptor::view);
+            if let Some(View::Placed(false, resource, desc)) = &slot_view {
                 let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
-                let first = crate::resource::first_mip(&desc);
-                let len = crate::resource::placed_bytes_from(&resource, first).unwrap_or(1);
+                let first = crate::resource::first_mip(desc);
+                let len = crate::resource::placed_bytes_from(resource, first).unwrap_or(1);
                 let mapped = crate::texture::mapped_bytes(address as *const u8, len as usize);
                 if mapped == 0 {
                     HEAP_TEXTURES_AWAY.fetch_add(1, Ordering::Relaxed);
@@ -3796,55 +3786,25 @@ impl State {
             // host's own contents: nothing to bring up to date, and this
             // pass is no use of it (its host copy is made when something
             // uses it, and its slots then: `descriptor::make_waiting`).
-            if let Some(View::Shader(object, _)) = heap.handle(index).and_then(crate::descriptor::view)
+            if let Some(&View::Shader(object, _)) = slot_view.as_ref()
                 && crate::resource::buffer_bytes(object as This).is_none()
                 && !crate::resource::title_fills(object as This)
             {
                 host.texture_slot_done(index, write, None);
                 continue;
             }
-            // From here on a host texture is made: not without room. The
-            // slot stays due.
-            // Not so a slot already made from this very view: its host
-            // texture exists, and uploading it again takes none of the
-            // card's memory. It was refused all the same, so a texture the
-            // title filled after its first upload kept its empty host copy
-            // from the moment the card reached the line, which is the first
-            // world frame in eight launches of nine: the same slots were
-            // found changed again at every pass and never uploaded (run
-            // 179: 33,000 such findings), and the main character's face
-            // had its colour only in the launches that entered the world
-            // under the line. `VICTORY_REUPLOAD_WHEN_FULL=0`: refused, as
-            // before.
-            //
-            // (Nor a slot that holds no texture any more: the title writes
-            // its draws' tables by copying records, which are looked at only
-            // some frames later, so a slot here may hold a buffer's view by
-            // now. With room it leaves the queue below; without, each such
-            // slot was held back and counted as a texture the card had no
-            // room for, a pass ending at the 1,025th: 65,424 of the 66,878
-            // in play-20261128-164643-fast-softpages. `VICTORY_FULL_KNOWN_COPY`
-            // undoes this too.)
             let holds_texture = !full_known_copy()
-                || heap
-                    .handle(index)
-                    .and_then(crate::descriptor::view)
-                    .is_none_or(|view| crate::descriptor::host::is_texture_view(&view));
+                || slot_view.as_ref().is_none_or(crate::descriptor::host::is_texture_view);
             if !room && holds_texture {
                 let has_its_texture = reupload_when_full()
-                    && heap.handle(index).is_some_and(|handle| host.texture_slot_made_from(index, handle));
-                // Nor one whose new view is of a texture with a host copy
-                // that holds what it shows (another slot's, or one the slot
-                // showed by another view): making the slot takes none of the
-                // card's memory either (`VICTORY_FULL_KNOWN_COPY=0`: held
-                // back as a new one).
+                    && slot_handle.is_some_and(|handle| host.texture_slot_made_from(index, handle));
                 let has_its_texture = has_its_texture
                     || (full_known_copy()
-                        && heap.handle(index).and_then(crate::descriptor::view).is_some_and(|view| match view {
+                        && slot_view.as_ref().is_some_and(|view| match view {
                             View::Placed(false, resource, desc) if resource[0] != 1 => {
                                 let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
-                                crate::resource::placed_known(address, &resource).is_some_and(|texture| {
-                                    crate::resource::copy_covers(texture, crate::resource::first_mip(&desc))
+                                crate::resource::placed_known(address, resource).is_some_and(|texture| {
+                                    crate::resource::copy_covers(texture, crate::resource::first_mip(desc))
                                 })
                             }
                             _ => false,
@@ -3853,23 +3813,18 @@ impl State {
                             HEAP_TEXTURES_FULL_KNOWN.fetch_add(1, Ordering::Relaxed);
                             true
                         });
-                // Nor one the title fills that is small made now, at the
-                // levels the card's pressure leaves it (`small_on_full_card`):
-                // the right texture at a few levels, not black, nor another.
                 let small = !has_its_texture
-                    && heap.handle(index).and_then(crate::descriptor::view).is_some_and(|view| {
-                        let Some(bytes) = small_on_full_card(&view, memory, small_spent) else {
+                    && slot_view.as_ref().is_some_and(|view| {
+                        let Some(bytes) = small_on_full_card(view, memory, small_spent) else {
                             return false;
                         };
                         small_spent += bytes;
                         HEAP_TEXTURES_SMALL[0].fetch_add(1, Ordering::Relaxed);
                         HEAP_TEXTURES_SMALL[1].fetch_add(bytes, Ordering::Relaxed);
-                        // Its levels ask the next sweep for room, as a
-                        // texture held back does ([`small_asks_room`]).
                         if small_asks_room() {
-                            crate::vram::want_room(wanted_bytes(&view).saturating_sub(bytes));
+                            crate::vram::want_room(wanted_bytes(view).saturating_sub(bytes));
                         }
-                        if let View::Placed(false, resource, desc) = &view {
+                        if let View::Placed(false, resource, desc) = view {
                             let at = u64::from(desc[10]) | u64::from(desc[11]) << 32;
                             let first = crate::resource::first_mip(desc);
                             note_small(at, crate::resource::placed_bytes_from(resource, first).unwrap_or(1));
@@ -3878,22 +3833,14 @@ impl State {
                     });
                 if !has_its_texture && !small {
                     refused += 1;
-                    // What it would take is let go of the copies nothing
-                    // holds, the least lately used first, at the next
-                    // submission (`crate::vram::want_room`); and the slot
-                    // shows no other texture meanwhile (the stand-in).
-                    if let Some(handle) = heap.handle(index) {
-                        if let Some(view) = crate::descriptor::view(handle) {
-                            crate::vram::want_room(wanted_bytes(&view));
+                    if let Some(handle) = slot_handle {
+                        if let Some(view) = &slot_view {
+                            crate::vram::want_room(wanted_bytes(view));
                         }
                         host.texture_slot_unkeep(index, handle);
                     }
                     if full_card_pass() {
-                        // Held back for the frames of about four seconds
-                        // (`most`), or until the card has room; the pass
-                        // goes on, within a count that bounds one pass.
                         host.texture_slot_held(index, write, frame + most);
-                        // (`served` stays as it was: what a bake skips.)
                         if refused > 1024 {
                             end = End::Budget;
                             break;
@@ -3913,30 +3860,25 @@ impl State {
                     );
                 }
             }
-            // (`VICTORY_RESIDENCY=1`: no new host texture or staging while
-            // commit is short; after the unmapped slots above were let go.)
             if !crate::residency::admit_texture_pass(required) {
                 served = false;
                 end = End::Budget;
                 break;
             }
-            // A slot that shows the texture by an earlier view of it (one
-            // from another level) goes on doing so until the upload of what
-            // the new one shows has run.
             let shows_other = !baking
                 && crate::resource::held_only()
-                && heap.handle(index).is_some_and(|handle| host.texture_slot_shows_other(index, handle));
-            // A slot that shows nothing of it yet, or something else, shows it
-            // when the upload has run too.
+                && slot_handle.is_some_and(|handle| host.texture_slot_shows_other(index, handle));
             let late = !shows_other
                 && !baking
                 && crate::descriptor::host::show_after()
-                && heap.handle(index).is_some_and(|handle| !host.texture_slot_made_from(index, handle));
-            let view = heap.handle(index).and_then(|handle| {
-                if shows_other || late { crate::descriptor::view(handle) } else { host.mirror(index, handle, true) }
-            });
+                && slot_handle.is_some_and(|handle| !host.texture_slot_made_from(index, handle));
+            let view = if shows_other || late {
+                slot_view
+            } else {
+                slot_handle.and_then(|handle| host.mirror(index, handle, true))
+            };
             let at_once = || {
-                if late && let Some(handle) = heap.handle(index) {
+                if late && let Some(handle) = slot_handle {
                     let _ = host.mirror(index, handle, true);
                 }
             };
@@ -5576,12 +5518,30 @@ impl State {
             let fits = crate::shadow::find_with(address, u64::from(size), |shadow| {
                 if !shadow.in_place() {
                     Err(Afresh::NotInPlace)
-                } else if !crate::descriptor::host::constant_raw_fits(&shadow.buffer, shadow.gpu(address)) {
-                    Err(Afresh::Unaligned)
-                } else if !host.shows_or_unmade(index, handle, &shadow.buffer) {
-                    Err(Afresh::Stale)
                 } else {
-                    Ok(())
+                    let offset = shadow.offset(address);
+                    let width = shadow.width();
+                    if !crate::descriptor::host::constant_raw_offset_fits(offset, width) {
+                        Err(Afresh::Unaligned)
+                    } else if !host.shows_or_unmade(index, handle, &shadow.buffer) {
+                        Err(Afresh::Stale)
+                    } else {
+                        // Commit CBV + raw SRV twin directly here while we hold
+                        // `(gpu, offset, width, &shadow.buffer)` so `table_entry`
+                        // hits `host.made_from` immediately without a second
+                        // `find_with`, `GetGPUVirtualAddress`/`GetDesc`, or staging copy.
+                        host.commit_in_place_cbv(
+                            index,
+                            handle,
+                            address,
+                            size,
+                            shadow.gpu(address),
+                            offset,
+                            width,
+                            &shadow.buffer,
+                        );
+                        Ok(())
+                    }
                 }
             });
             fits.unwrap_or(Err(Afresh::NotInPlace))?;
@@ -5785,7 +5745,7 @@ impl State {
             let mut now = MemoStamp::now(list);
             let mut buf_epoch = list.buffer_epoch();
             let frame = now.moment >> 32;
-            let entry_quick = memo_on() && crate::toggled!("VICTORY_ENTRY_QUICK");
+            let entry_quick = memo_on();
             let stores = STORES.get();
             let tested_depth = TESTED_DEPTH.get().0;
             let mut last: (usize, Option<(u64, &'static crate::descriptor::Heap, &'static crate::descriptor::host::HostHeap)>) =
@@ -6620,7 +6580,9 @@ impl State {
             if let Some((s, at)) = &counter {
                 s.refresh(list, *at, 4);
             }
-            list.keep(&args.buffer);
+            if list.first_use(1 << 62 | std::sync::Arc::as_ptr(&args) as usize) {
+                list.keep(&args.buffer);
+            }
             self.window = None;
             Some((args.buffer.clone(), args.offset(arguments)))
         } else {
@@ -7049,8 +7011,8 @@ fn ready_once() -> bool {
 /// same and, for work on copies and states, while the [`MemoStamp`] is.
 /// What is remembered is noted with the switch off too, so that it can be
 /// turned on while the title runs (`VICTORY_AB`).
-fn memo_on() -> bool {
-    crate::toggled!("VICTORY_DRAW_MEMO")
+const fn memo_on() -> bool {
+    true
 }
 
 /// When a memo of [`memo_on`] was made: the list's epoch after the work
@@ -7169,7 +7131,7 @@ const ROOMS_MOST: usize = 32;
 pub(crate) static ROOM_COUNTS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 fn rooms() -> bool {
-    !crate::soft::streaming_1155() && crate::toggled!("VICTORY_MEMO_ROOMS")
+    !crate::soft::streaming_1155()
 }
 
 impl Drop for EntriesReady {
@@ -7210,6 +7172,7 @@ enum HostArg<'a> {
 enum Held {
     #[default]
     Unknown,
+    Inline([u32; 16], u8),
     Constants(Vec<u32>),
     View(RootKind, u64),
 }
@@ -7238,6 +7201,7 @@ impl HostArgs {
         }
         let held = &mut self.0[at];
         let same = match (&*held, arg) {
+            (Held::Inline(buf, n), HostArg::Constants(v)) => &buf[..usize::from(*n)] == v,
             (Held::Constants(c), HostArg::Constants(v)) => c[..] == *v,
             (Held::View(kind, gpu), HostArg::View(k, g)) => (*kind, *gpu) == (k, g),
             _ => false,
@@ -7247,6 +7211,15 @@ impl HostArgs {
             return true;
         }
         match (held, arg) {
+            (Held::Inline(buf, n), HostArg::Constants(v)) if v.len() <= 16 => {
+                buf[..v.len()].copy_from_slice(v);
+                *n = v.len() as u8;
+            }
+            (held, HostArg::Constants(v)) if v.len() <= 16 => {
+                let mut buf = [0u32; 16];
+                buf[..v.len()].copy_from_slice(v);
+                *held = Held::Inline(buf, v.len() as u8);
+            }
             (Held::Constants(c), HostArg::Constants(v)) => {
                 c.clear();
                 c.extend_from_slice(v);
@@ -7731,9 +7704,8 @@ const QUAD_STRIP: u32 = 20;
 /// scissors, blend factor, stencil ref, depth bounds) are skipped when the
 /// host list already holds the same state (`VICTORY_BIND_CACHE=0`: set every
 /// time).
-fn bind_cache() -> bool {
-    static CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *CACHE.get_or_init(|| std::env::var("VICTORY_BIND_CACHE").map_or(true, |v| v != "0"))
+const fn bind_cache() -> bool {
+    true
 }
 
 fn same_viewport(a: &D3D12_VIEWPORT, b: &D3D12_VIEWPORT) -> bool {

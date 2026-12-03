@@ -21,7 +21,7 @@ reading only, nothing was run):
   has, the new level is read into them, and the address stays. A smaller one
   moves: a new place is taken, its levels are read there again, the header's
   address is changed once the batch is done, and the old place is freed two
-  frames later. `VICTORY_KEEP_MOVED` is the layer's side of the second.
+  frames later. Keeping moved copies alive is the layer's side of the second.
 - **When the view changes.** Only once the batch that brings the level has
   been found done (+0x121f20, then +0x43c4bf0). The pages are mapped before
   the read is queued. So a view whose levels are not all mapped is a moment
@@ -48,19 +48,19 @@ class's flags) is inferred from the branches, not seen at run time.
 
 | What | Switch | State |
 |---|---|---|
-| A copy with more levels takes the old one's place once it is filled; the slot shows the old one until then | `VICTORY_HELD_LEVELS` | on |
-| The levels both have are copied on the card | `VICTORY_KEEP_LEVELS` | on |
-| A texture that moved keeps its copy while the new place holds its bytes | `VICTORY_KEEP_MOVED` | on |
-| A slot written with a view of a texture the card has whole shows it at the write | `VICTORY_SHOW_KNOWN` | on |
+| A copy with more levels takes the old one's place once it is filled; the slot shows the old one until then | built-in | on |
+| The levels both have are copied on the card | built-in | on |
+| A texture that moved keeps its copy while the new place holds its bytes | built-in | on |
+| A slot written with a view of a texture the card has whole shows it at the write | built-in | on |
 | A view is not shown before all its levels' memory is mapped (500 ms at most) | `VICTORY_WHOLE_LEVELS_MS` | on |
 | A submission waits up to 1 ms a frame for uploads on their way | `VICTORY_TEXTURES_LAND_US` | on |
-| A slot with nothing to show shows gray, not black | `VICTORY_WAIT_STANDIN` | on |
-| A copy the title dropped levels of is made again without them (two looks a second apart agree; the slots keep the old one until the new is filled) | `VICTORY_VRAM_TITLE_FREES` | on |
+| A slot with nothing to show shows gray, not black | built-in | on |
+| A copy the title dropped levels of is made again without them (two looks a second apart agree; the slots keep the old one until the new is filled) | built-in | on |
 | Levels given tile by tile | `VICTORY_LEVELS_ON_DEMAND=1` | off |
 
 What is left of the empty moment after these: a texture the card has no copy
 of (never shown, or let go), between the write of its view and the end of its
-upload. `VICTORY_SHOW_KNOWN` covers the slots whose texture is there.
+upload. Showing already-resident copies covers the slots whose texture is there.
 
 ## Why not `VICTORY_LEVELS_ON_DEMAND` as it is
 
@@ -70,10 +70,10 @@ second half of the goal (no new copy, no descriptor of another texture) and
 not the first (the slot's descriptor is still written again when the first
 level changes, which is what the title does as well). What keeps it off:
 
-- It turns `VICTORY_HELD_LEVELS` off for every texture (`resource::held_only`),
+- It turns held-levels off for every texture (`resource::held_only`),
   not only for those it makes. Small textures then have all their levels.
 - Every upload copies every level from the staging buffer again: no
-  `VICTORY_KEEP_LEVELS`, no upload ahead (`texture::ahead` refuses them),
+  on-card level reuse, no upload ahead (`texture::ahead` refuses them),
   hence no show after upload on the copy queue.
 - A tile is 64 KiB: a texture under 256x256 of BC7 is its packed tail, one
   tile, as a 64 KiB placement is. Nothing is won there, and most copies are
@@ -106,7 +106,7 @@ For textures of 256x256 and more only (the title grows those in place too):
    calls (`texture_slots_flip`, exists).
 
 Never shown before filled: the same gate as now (the flip after the fence).
-The risk is the one behind `VICTORY_SHOW_NEW_LATER`: mappings the card does
+The risk is the same one behind deferring new texture visibility: mappings the card does
 not have yet when a list reads them. A fence waited for on the CPU before any
 descriptor names the level rules it out for lists sent later; lists already
 sent do not see the new descriptor's level, as it is written after.
@@ -125,7 +125,7 @@ next larger level of a texture some slot views are all mapped and written
 (`Spans::slots_holding` finds the slot, `placed_bytes_from(first - 1)` the
 bytes), its copy with that level can be made and filled then, beside the one
 shown (`want_level` and `texture::ahead`, as at the view's write), and the
-view's write finds it (`VICTORY_SHOW_KNOWN`). It takes a queue of such
+view's write finds it immediately (known-copy display). It takes a queue of such
 candidates taken by the texture pass at the end of what is due, a bound on
 bytes made ahead, and the copy let go if no view asks for it in a second. It
 needs numbers first: how long the bytes lie there before the view is

@@ -1223,6 +1223,12 @@ pub(crate) struct HostTexture {
     /// The subresources lists' copies and resolves write on the host:
     /// uploads from title memory leave them as they are.
     pub(crate) gpu_written: crate::texture::GpuWritten,
+    /// Pool block index cached once at creation (`None` for committed/reserved
+    /// textures), avoiding 100k+ global `WHERE` mutex lookups during sweeps.
+    block: Option<usize>,
+    /// Set when `let_go_idle` hands this copy to `host::retire` so `Drop`
+    /// decrements [`RETIRED_TEXTURE_BYTES`].
+    retired_counted: std::sync::atomic::AtomicBool,
 }
 
 /// What a host copy was filled with last: the first level of it and the
@@ -1290,10 +1296,7 @@ struct Hosted {
 /// bytes.
 #[cfg(windows)]
 pub(crate) fn held_only() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var_os("VICTORY_HELD_LEVELS").is_none_or(|v| v != "0") && !crate::tiles::wanted()
-    })
+    !crate::tiles::wanted()
 }
 
 /// The first level a placed texture's view shows: of views of one 2D
@@ -1800,8 +1803,8 @@ fn held_counted<'a, T>(table: &'a std::sync::Mutex<T>, wanted: &std::sync::atomi
 /// 78 ms at a time, and the threads that translate lists 23.8 s, three quarters
 /// of it during a sweep.
 #[cfg(windows)]
-fn table_parts() -> bool {
-    crate::toggled!("VICTORY_TABLE_PARTS")
+const fn table_parts() -> bool {
+    true
 }
 
 /// How long a part of a walk holds the table, and how many it looks at.
@@ -1839,7 +1842,7 @@ fn in_parts(
             left -= 1;
             looked += 1;
             next = std::ops::Bound::Excluded(at);
-            if parts && (looked >= PART_OF || began.elapsed() >= PART_FOR) {
+            if parts && (looked >= PART_OF || (looked & 15 == 0 && began.elapsed() >= PART_FOR)) {
                 more = true;
                 break;
             }
@@ -2700,13 +2703,20 @@ pub(crate) static BLOCK_CENSUS: [std::sync::atomic::AtomicU64; 7] = [const { std
 /// over the policy's line gave no block back in five minutes: whether their
 /// textures are held by slots (only moving them would empty the blocks) or
 /// merely used lately is what this tells.
+/// Bytes of evicted host textures currently sitting in `host::retire` waiting
+/// for in-flight GPU work to finish before dropping. Subtracted alongside
+/// `pool.pending` in `vram::plan` so consecutive sweeps do not panic-evict
+/// 10x the overshoot before prior retirements land.
+#[cfg(windows)]
+static RETIRED_TEXTURE_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 #[cfg(windows)]
 fn block_census() {
     use std::sync::atomic::Ordering::Relaxed;
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let now = crate::host::now_ms();
     let last = LAST.load(Relaxed);
-    if !crate::ledger::on() || now < last + 5_000 || LAST.compare_exchange(last, now, Relaxed, Relaxed).is_err() {
+    if !crate::ledger::on() || now < last + 15_000 || LAST.compare_exchange(last, now, Relaxed, Relaxed).is_err() {
         return;
     }
     let began = std::time::Instant::now();
@@ -2721,7 +2731,7 @@ fn block_census() {
         }
         let Ok(made) = r.host.made.try_lock() else { return true };
         let Some((host, _)) = made.as_ref() else { return true };
-        let Some(block) = crate::pool::block_of(&host.texture) else { return true };
+        let Some(block) = host.block else { return true };
         if !live.get(block).is_some_and(|&l| l > 0 && l < size / 2) {
             return true;
         }
@@ -2777,7 +2787,7 @@ fn repack_sparse(budget: u64, used: u64, sparse_holes: u64, block: u64) {
         }
         let Ok(made) = r.host.made.try_lock() else { return true };
         let Some((host, _)) = made.as_ref() else { return true };
-        let Some(b) = crate::pool::block_of(&host.texture) else { return true };
+        let Some(b) = host.block else { return true };
         if !live.get(b).is_some_and(|&l| l > 0 && l < block / 2) {
             return true;
         }
@@ -3159,7 +3169,8 @@ pub(crate) fn let_go_idle() {
             let pool = crate::pool::usage();
             let kept = crate::shadow::card_room_kept() + targets_room_kept();
             let percent = crate::vram::target_percent();
-            let mut plan = crate::vram::plan(budget, used, pool.usable, kept, pool.pending, percent);
+            let pending = pool.pending.saturating_add(RETIRED_TEXTURE_BYTES.load(Relaxed));
+            let mut plan = crate::vram::plan(budget, used, pool.usable, kept, pending, percent);
             if !plan.drain
                 && crate::vram::evacuate_on()
                 && let Some(evacuate) = crate::vram::evacuation(budget, used, pool.sparse_holes, pool.block, percent)
@@ -3246,7 +3257,7 @@ pub(crate) fn let_go_idle() {
                             if ask {
                                 ask_of.push((idle.len(), at));
                             }
-                            (crate::pool::block_of(&host.texture), host.bytes, crate::vram::Backing::Held)
+                            (host.block, host.bytes, crate::vram::Backing::Held)
                         }
                         None => return true,
                     }
@@ -3303,8 +3314,10 @@ pub(crate) fn let_go_idle() {
     let from = if part == PART { FROM.load(Relaxed) } else { 0 };
     let mut looked = 0;
     let began = std::time::Instant::now();
+    let max_evict_per_tick: u64 = if drain { 4096 } else { 1024 };
+    let max_sweep_us: u128 = if drain { 10_000 } else { 4_000 };
     let mut look = |at: usize, gives: Option<u64>| {
-        if given >= most {
+        if given >= most || went >= max_evict_per_tick || (went > 0 && looked & 31 == 0 && began.elapsed().as_micros() >= max_sweep_us) {
             return false;
         }
         looked += 1;
@@ -3351,6 +3364,9 @@ pub(crate) fn let_go_idle() {
             given += gives.unwrap_or(host.bytes);
             if first.is_none() {
                 first = Some(at);
+            }
+            if !host.retired_counted.swap(true, Relaxed) {
+                RETIRED_TEXTURE_BYTES.fetch_add(host.bytes, Relaxed);
             }
             crate::host::retire(host);
         }
@@ -3556,6 +3572,7 @@ impl HostTexture {
         // SAFETY: a live texture.
         let desc = unsafe { texture.GetDesc() };
         let flags = desc.Flags.0 as u32;
+        let block = crate::pool::block_of(&texture);
         HOST_TEXTURES[0].fetch_add(1, Relaxed);
         HOST_TEXTURES[1].fetch_add(bytes, Relaxed);
         HostTexture {
@@ -3577,6 +3594,8 @@ impl HostTexture {
             after: Default::default(),
             flags,
             gpu_written: crate::texture::GpuWritten::of(&desc),
+            block,
+            retired_counted: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -3610,6 +3629,8 @@ impl HostTexture {
             after: Default::default(),
             flags,
             gpu_written: crate::texture::GpuWritten::of(&desc),
+            block: None,
+            retired_counted: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -3618,6 +3639,9 @@ impl HostTexture {
 impl Drop for HostTexture {
     fn drop(&mut self) {
         use std::sync::atomic::Ordering::Relaxed;
+        if self.retired_counted.load(Relaxed) {
+            RETIRED_TEXTURE_BYTES.fetch_sub(self.bytes, Relaxed);
+        }
         HOST_TEXTURES[0].fetch_sub(1, Relaxed);
         HOST_TEXTURES[1].fetch_sub(self.bytes, Relaxed);
         if self.filled {
@@ -4124,6 +4148,9 @@ impl Drop for Resource {
         // A running submission may still read the host copy (and a depth
         // texture's colour twin).
         if let Some((host, twin)) = made {
+            if !host.retired_counted.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                RETIRED_TEXTURE_BYTES.fetch_add(host.bytes, std::sync::atomic::Ordering::Relaxed);
+            }
             crate::host::retire(host);
             if let Some(twin) = twin {
                 crate::host::retire(twin);

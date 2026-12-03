@@ -384,8 +384,7 @@ The layer keeps a GPU copy of what the title streams in, so the card can fill up
 policy ([docs/xbox-api-notes.md](docs/xbox-api-notes.md), residency section):
 
 1. **Evict above 85%** of the budget Windows reports, **load up to 93%**, and react when
-   that budget changes. The gap is what lets textures load while others are let go
-   (`VICTORY_VRAM_GAP`; `0`: both at 90%).
+   that budget changes. The gap is what lets textures load while others are let go.
 2. **Fewer detail levels** for new textures above 89%. Full detail returns once there
    is room again.
 3. **Small textures are still made** when the card is full, in the gaps of existing
@@ -393,7 +392,7 @@ policy ([docs/xbox-api-notes.md](docs/xbox-api-notes.md), residency section):
 4. **Idle textures are evicted** before anything is refused, and half-empty texture
    blocks are repacked so whole blocks can be released.
 5. **A slot never shows another texture's data, nor black.** It shows a neutral gray
-   until its own texture is ready (`VICTORY_WAIT_STANDIN`; textures of numbers rather
+   until its own texture is ready (textures of numbers rather
    than colors, such as depths and heights, read zero).
 
 Other programs using the GPU (browsers, chat apps) take from the same budget. Closing

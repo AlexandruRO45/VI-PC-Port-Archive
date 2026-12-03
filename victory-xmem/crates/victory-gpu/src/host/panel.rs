@@ -61,6 +61,9 @@ const MODE_MENU: u8 = 3;
 /// Just the frame rate.
 const MODE_FPS: u8 = 4;
 const FPS_SIZE: (u32, u32) = (150, 30);
+/// The first run's notice, a box at the bottom left.
+const MODE_NOTICE: u8 = 5;
+const NOTICE_SIZE: (u32, u32) = (360, 82);
 /// Width in units, and the most setting rows shown at once (more scroll).
 const MENU_WIDE: u32 = 660;
 const MENU_ROWS: usize = 22;
@@ -1561,6 +1564,43 @@ impl GdiSurface {
         );
     }
 
+    /// What a first run is doing and what happens next.
+    fn paint_notice(&self, known: usize, idle: u64) {
+        let wide = NOTICE_SIZE.0 as i32;
+        self.fill_px(
+            RECT {
+                left: 0,
+                top: 0,
+                right: self.w as i32,
+                bottom: self.h as i32,
+            },
+            COL_BG,
+        );
+        self.fill_rect(0, 0, wide, 2, COL_AMBER);
+        let room = wide - 18;
+        let title = "First run: learning the game's pipelines";
+        self.text(self.font_bold, 9, 6, room, title, COL_AMBER);
+        let quiet = crate::pipeline::known::FIRST_RUN_QUIET.as_secs();
+        let mut now = format!("{} found.", count(known as u64));
+        // Once new ones stop for a moment: the time left.
+        if idle >= 5
+            && crate::pipeline::known::first_run_over(known, crate::pipeline::known::FIRST_RUN_QUIET)
+        {
+            now += &format!(" Restarting in {} s.", quiet.saturating_sub(idle));
+        }
+        self.text(self.font_reg, 9, 21, room, &now, COL_CYAN);
+        for (i, line) in [
+            "Do not press anything or close the game.",
+            "It restarts by itself, prepares them (several",
+            "minutes) and opens again, ready to play.",
+        ]
+        .iter()
+        .enumerate()
+        {
+            self.text(self.font_reg, 9, 35 + 14 * i as i32, room, line, COL_TEXT);
+        }
+    }
+
     /// The settings menu: a row for each setting (scrolling past
     /// `MENU_ROWS`), the selected one marked and described below, and how
     /// to use it in the footer.
@@ -1710,6 +1750,7 @@ unsafe impl Send for GpuHud {}
 impl GpuHud {
     fn new(host: &Host, format: DXGI_FORMAT, mode: u8, advance: i32) -> Option<Self> {
         let (wide, tall) = match mode {
+            MODE_NOTICE => NOTICE_SIZE,
             MODE_COMPACT => COMPACT_SIZE,
             MODE_FPS => FPS_SIZE,
             MODE_MENU => menu_size(
@@ -1847,10 +1888,112 @@ impl GpuHud {
         } else if let Some(snapshot) = snapshot {
             self.gdi.paint(snapshot, self.mode);
         }
+        self.upload();
+    }
+
+    /// Hands what was painted to the next `blit`.
+    fn upload(&mut self) {
         self.turn = (self.turn + 1) % UPLOADS;
         self.gdi
             .copy_to_upload(self.uploads[self.turn].1, self.pitch as usize);
         self.fresh = true;
+    }
+}
+
+/// Copies a freshly painted HUD to its texture and draws it on `back` at `x`,
+/// `y`.
+fn blit(
+    gpu: &mut GpuHud,
+    host: &Host,
+    list: &HostList,
+    back: &ID3D12Resource,
+    (x, y): (i32, i32),
+    (draw_w, draw_h): (u32, u32),
+) {
+    let cmd = &list.list;
+    // SAFETY: open command list, live backbuffer in COPY_DEST, live HUD resources.
+    unsafe {
+        if std::mem::take(&mut gpu.fresh) {
+            if gpu.initialized {
+                cmd.ResourceBarrier(&[transition(
+                    &gpu.texture,
+                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                )]);
+            }
+            let src = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::transmute_copy(&gpu.uploads[gpu.turn].0),
+                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                    PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                        Offset: 0,
+                        Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                            Width: gpu.w,
+                            Height: gpu.h,
+                            Depth: 1,
+                            RowPitch: gpu.pitch,
+                        },
+                    },
+                },
+            };
+            let dst = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::transmute_copy(&gpu.texture),
+                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                    SubresourceIndex: 0,
+                },
+            };
+            cmd.CopyTextureRegion(&dst, 0, 0, 0, &src, None);
+            cmd.ResourceBarrier(&[transition(
+                &gpu.texture,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+            )]);
+            gpu.initialized = true;
+        }
+
+        cmd.ResourceBarrier(&[transition(
+            back,
+            D3D12_RESOURCE_STATE_COPY_DEST,
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+        )]);
+        let rtv = host.rtv(Some(back), None);
+        cmd.OMSetRenderTargets(1, Some(&rtv), false, None);
+        cmd.SetDescriptorHeaps(&[Some(gpu.srv_heap.clone())]);
+        cmd.SetGraphicsRootSignature(&gpu.root);
+        cmd.SetPipelineState(&gpu.pso);
+        let dims = [
+            draw_w as f32,
+            draw_h as f32,
+            gpu.gdi.ten_chars as f32 / 60.0,
+        ];
+        cmd.SetGraphicsRoot32BitConstants(0, 3, dims.as_ptr().cast(), 0);
+        cmd.SetGraphicsRootDescriptorTable(
+            1,
+            gpu.srv_heap.GetGPUDescriptorHandleForHeapStart(),
+        );
+        cmd.RSSetViewports(&[D3D12_VIEWPORT {
+            TopLeftX: x as f32,
+            TopLeftY: y as f32,
+            Width: draw_w as f32,
+            Height: draw_h as f32,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        }]);
+        cmd.RSSetScissorRects(&[RECT {
+            left: x,
+            top: y,
+            right: x + draw_w as i32,
+            bottom: y + draw_h as i32,
+        }]);
+        cmd.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        cmd.DrawInstanced(3, 1, 0, 0);
+        cmd.ResourceBarrier(&[transition(
+            back,
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+            D3D12_RESOURCE_STATE_COPY_DEST,
+        )]);
     }
 }
 
@@ -1874,6 +2017,8 @@ pub(super) struct Panel {
     retired: Vec<(GpuHud, u32)>,
     /// The (format, mode, scale) a HUD failed to build for; not retried.
     failed: Option<(DXGI_FORMAT, u8, i32)>,
+    /// The first run's notice, and the second its text is of.
+    notice: Option<(GpuHud, u64)>,
     keys: Hotkeys,
     menu_keys: MenuKeys,
 }
@@ -1899,6 +2044,7 @@ impl Panel {
             gpu: None,
             retired: Vec::new(),
             failed: None,
+            notice: None,
             keys: Hotkeys::default(),
             menu_keys: MenuKeys::default(),
         }
@@ -2062,6 +2208,67 @@ impl Panel {
         host: &Host,
         list: &HostList,
         back: &ID3D12Resource,
+        size: (u32, u32),
+        frame: (u32, u32),
+        format: DXGI_FORMAT,
+    ) {
+        self.draw_panel(host, list, back, size, frame, format);
+        self.draw_notice(host, list, back, size, format);
+    }
+
+    /// A box at the bottom left saying what a first run is doing, not over the
+    /// menu; ends the run once it has learned the pipelines.
+    fn draw_notice(
+        &mut self,
+        host: &Host,
+        list: &HostList,
+        back: &ID3D12Resource,
+        (width, height): (u32, u32),
+        format: DXGI_FORMAT,
+    ) {
+        let Some((known, idle)) = crate::pipeline::known::learning() else {
+            return;
+        };
+        if menu_open() {
+            return;
+        }
+        if crate::pipeline::known::first_run_over(known, idle) {
+            crate::pipeline::known::end_first_run();
+            return;
+        }
+        let advance = advance_for(height);
+        if self
+            .notice
+            .as_ref()
+            .is_none_or(|(g, _)| (g.format, g.advance) != (format, advance))
+        {
+            if let Some((old, _)) = self.notice.take() {
+                self.retired.push((old, 0));
+            }
+            self.notice = GpuHud::new(host, format, MODE_NOTICE, advance).map(|g| (g, u64::MAX));
+        }
+        let Some((gpu, shown)) = &mut self.notice else {
+            return;
+        };
+        let second = self.since.elapsed().as_secs() ^ (idle.as_secs() << 32);
+        if *shown != second || !gpu.initialized {
+            *shown = second;
+            gpu.gdi.paint_notice(known, idle.as_secs());
+            gpu.upload();
+        }
+        let margin = (MARGIN * base_advance(height) + 3) / 6;
+        let draw_w = gpu.w.min(width);
+        let draw_h = gpu.h.min(height);
+        let x = margin.min(width.saturating_sub(draw_w) as i32);
+        let y = (height.saturating_sub(draw_h) as i32 - margin).max(0);
+        blit(gpu, host, list, back, (x, y), (draw_w, draw_h));
+    }
+
+    fn draw_panel(
+        &mut self,
+        host: &Host,
+        list: &HostList,
+        back: &ID3D12Resource,
         (width, height): (u32, u32),
         frame: (u32, u32),
         format: DXGI_FORMAT,
@@ -2150,91 +2357,7 @@ impl Panel {
             )
         };
 
-        let cmd = &list.list;
-        // SAFETY: open command list, live backbuffer in COPY_DEST, live HUD resources.
-        unsafe {
-            if std::mem::take(&mut gpu.fresh) {
-                if gpu.initialized {
-                    cmd.ResourceBarrier(&[transition(
-                        &gpu.texture,
-                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
-                        D3D12_RESOURCE_STATE_COPY_DEST,
-                    )]);
-                }
-                let src = D3D12_TEXTURE_COPY_LOCATION {
-                    pResource: std::mem::transmute_copy(&gpu.uploads[gpu.turn].0),
-                    Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                        PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
-                            Offset: 0,
-                            Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
-                                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                                Width: gpu.w,
-                                Height: gpu.h,
-                                Depth: 1,
-                                RowPitch: gpu.pitch,
-                            },
-                        },
-                    },
-                };
-                let dst = D3D12_TEXTURE_COPY_LOCATION {
-                    pResource: std::mem::transmute_copy(&gpu.texture),
-                    Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                        SubresourceIndex: 0,
-                    },
-                };
-                cmd.CopyTextureRegion(&dst, 0, 0, 0, &src, None);
-                cmd.ResourceBarrier(&[transition(
-                    &gpu.texture,
-                    D3D12_RESOURCE_STATE_COPY_DEST,
-                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
-                )]);
-                gpu.initialized = true;
-            }
-
-            cmd.ResourceBarrier(&[transition(
-                back,
-                D3D12_RESOURCE_STATE_COPY_DEST,
-                D3D12_RESOURCE_STATE_RENDER_TARGET,
-            )]);
-            let rtv = host.rtv(Some(back), None);
-            cmd.OMSetRenderTargets(1, Some(&rtv), false, None);
-            cmd.SetDescriptorHeaps(&[Some(gpu.srv_heap.clone())]);
-            cmd.SetGraphicsRootSignature(&gpu.root);
-            cmd.SetPipelineState(&gpu.pso);
-            let dims = [
-                draw_w as f32,
-                draw_h as f32,
-                gpu.gdi.ten_chars as f32 / 60.0,
-            ];
-            cmd.SetGraphicsRoot32BitConstants(0, 3, dims.as_ptr().cast(), 0);
-            cmd.SetGraphicsRootDescriptorTable(
-                1,
-                gpu.srv_heap.GetGPUDescriptorHandleForHeapStart(),
-            );
-            cmd.RSSetViewports(&[D3D12_VIEWPORT {
-                TopLeftX: x as f32,
-                TopLeftY: y as f32,
-                Width: draw_w as f32,
-                Height: draw_h as f32,
-                MinDepth: 0.0,
-                MaxDepth: 1.0,
-            }]);
-            cmd.RSSetScissorRects(&[RECT {
-                left: x,
-                top: y,
-                right: x + draw_w as i32,
-                bottom: y + draw_h as i32,
-            }]);
-            cmd.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            cmd.DrawInstanced(3, 1, 0, 0);
-            cmd.ResourceBarrier(&[transition(
-                back,
-                D3D12_RESOURCE_STATE_RENDER_TARGET,
-                D3D12_RESOURCE_STATE_COPY_DEST,
-            )]);
-        }
+        blit(gpu, host, list, back, (x, y), (draw_w, draw_h));
         self.cost += began.elapsed();
     }
 }

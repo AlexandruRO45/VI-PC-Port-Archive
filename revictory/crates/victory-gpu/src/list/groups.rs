@@ -626,7 +626,7 @@ pub(crate) fn valid(s: Scopes) -> Option<Scopes> {
         // A side without access: nothing to order.
         return None;
     }
-    if ab == access::COMMON || aa == access::COMMON {
+    if ab == access::COMMON {
         (sb, ab, sa, aa) = (sync::ALL, access::COMMON, sync::ALL, access::COMMON);
     }
     let v = Scopes { sync_before: sb, sync_after: sa, access_before: ab, access_after: aa };

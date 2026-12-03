@@ -51,9 +51,8 @@ const WHOLE: u16 = u16::MAX;
 /// around each: 29 MB a frame written so were most of 114 MB copied, and as
 /// much sent up and hashed again on the card (session play-1125-0203, run
 /// cpu-2). What is checked is as before, a page.
-fn parts_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PAGE_PARTS").is_none_or(|v| v != "0"))
+const fn parts_on() -> bool {
+    true
 }
 
 impl Shard {
@@ -1049,10 +1048,11 @@ fn ahead_gap() -> usize {
     if let Some(near) = NEAR_IN_TEST.get() {
         return if near { NEAR_GAP } else { WIDE_GAP };
     }
-    if crate::toggled!("VICTORY_ASK_NEAR") { NEAR_GAP } else { WIDE_GAP }
+    NEAR_GAP
 }
 
 const NEAR_GAP: usize = (512 << 10) / PAGE;
+#[cfg(test)]
 const WIDE_GAP: usize = (8 << 20) / PAGE;
 
 #[cfg(test)]
@@ -1108,9 +1108,15 @@ fn ask_ahead_held(ranges: &[(usize, usize)], held: bool) {
     let mut pieces: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
     let asked_of = ranges
         .iter()
-        // Not view memory known by its bits: the kernel would refuse the
-        // asking (and, asked together with others, theirs).
-        .filter(|r| r.0 < r.1 && !published(r.0, r.1) && !refused_as_view(r.0, r.1) && !gpu_only(r.0, r.1))
+        // Not view memory known by its bits or soft-page ranges: the kernel
+        // would refuse the asking (and, asked together with others, theirs).
+        .filter(|r| {
+            r.0 < r.1
+                && !published(r.0, r.1)
+                && !refused_as_view(r.0, r.1)
+                && !gpu_only(r.0, r.1)
+                && !crate::soft::involved(r.0, r.1)
+        })
         .map(|&(start, end)| (start / PAGE, end.div_ceil(PAGE)));
     pieces.extend(asked_of);
     if pieces.len() < 2 {
@@ -1401,7 +1407,13 @@ fn ask_once_held(ranges: &[(usize, usize)]) {
     pieces.extend(
         ranges
             .iter()
-            .filter(|r| r.0 < r.1 && !published(r.0, r.1) && !refused_as_view(r.0, r.1) && !gpu_only(r.0, r.1))
+            .filter(|r| {
+                r.0 < r.1
+                    && !published(r.0, r.1)
+                    && !refused_as_view(r.0, r.1)
+                    && !gpu_only(r.0, r.1)
+                    && !crate::soft::involved(r.0, r.1)
+            })
             .map(|&(start, end)| (start / PAGE, end.div_ceil(PAGE))),
     );
     if pieces.is_empty() {
@@ -1912,7 +1924,12 @@ pub(crate) fn ask_early_ranges(ranges: &[(usize, usize)], stop: &std::sync::atom
     let gen_before = our_write_gen();
     let mut pieces: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
     for &(start, end) in ranges {
-        if start < end && !published(start, end) && !refused_as_view(start, end) && !gpu_only(start, end) {
+        if start < end
+            && !published(start, end)
+            && !refused_as_view(start, end)
+            && !gpu_only(start, end)
+            && !crate::soft::involved(start, end)
+        {
             pieces.push((start / PAGE, end.div_ceil(PAGE)));
         }
     }
@@ -2492,7 +2509,10 @@ impl Claims {
         let mut spun = 0u64;
         for &block in blocks {
             let mut tries = 0u32;
-            while !BUSY.try_set(block) {
+            loop {
+                if !BUSY.has(block) && BUSY.try_set(block) {
+                    break;
+                }
                 tries += 1;
                 spun += 1;
                 if tries < 64 {
@@ -2793,6 +2813,15 @@ impl Bits {
         if let Some(piece) = self.piece(word) {
             piece[word % Bits::WORDS].fetch_or(1 << (block % 64), SeqCst);
         }
+    }
+
+    /// Lock-free read-only check (no atomic RMW / cache-line invalidation).
+    #[inline]
+    fn has(&self, block: usize) -> bool {
+        let word = block / 64;
+        let bit = 1 << (block % 64);
+        self.piece(word)
+            .is_some_and(|piece| piece[word % Bits::WORDS].load(std::sync::atomic::Ordering::Relaxed) & bit != 0)
     }
 
     /// Sets it if it was not set: whether it was not.
@@ -3119,11 +3148,75 @@ fn open_range_shared(g: &Guards, start: usize, end: usize) -> usize {
     if first >= last {
         return 0;
     }
-    let mut opened = 0;
-    for block in PROTECTED.set_in(first, last) {
-        opened += open_one_shared(g, block);
+    let targets: Vec<usize> = PROTECTED.set_in(first, last).collect();
+    match targets.len() {
+        0 => return 0,
+        1 => return open_one_shared(g, targets[0]),
+        _ => {}
     }
-    opened
+    // Coalesce multi-block opens into one sorted Claims::wait_for + one
+    // contiguous-run unguard() so contiguous 64 KiB blocks share a single
+    // VirtualProtect syscall instead of one per block.
+    let mut claims = targets.clone();
+    loop {
+        let _held = Claims::wait_for(&claims);
+        let live: Vec<usize> = targets.iter().copied().filter(|&b| g.protected.contains(b)).collect();
+        if live.is_empty() {
+            return 0;
+        }
+        let mut aliased_map: Vec<(usize, Vec<usize>)> = Vec::new();
+        let mut need_more = false;
+        let mut expanded = claims.clone();
+        for &b in &live {
+            if g.aliased.contains(b) {
+                let mut others: Vec<usize> =
+                    crate::inplace::pages_of(b * BLOCK).into_iter().map(|p| p / BLOCK).collect();
+                others.push(b);
+                others.sort_unstable();
+                others.dedup();
+                for &o in &others {
+                    if claims.binary_search(&o).is_err() {
+                        need_more = true;
+                        expanded.push(o);
+                    }
+                }
+                aliased_map.push((b, others));
+            }
+        }
+        if need_more {
+            expanded.sort_unstable();
+            expanded.dedup();
+            claims = expanded;
+            continue;
+        }
+        let here = live.len();
+        let mut blocks = live;
+        if !aliased_map.is_empty() {
+            let one = open_one_view();
+            for (block, others) in aliased_map {
+                g.aliased.remove(block);
+                crate::soft::view_opened(block * BLOCK, BLOCK);
+                for other in others {
+                    if one {
+                        g.clean.remove(other);
+                        PUBLISHED.clear(other);
+                        continue;
+                    }
+                    g.aliased.remove(other);
+                    if !(first..last).contains(&other) && g.protected.contains(other) {
+                        blocks.push(other);
+                    }
+                }
+            }
+            #[cfg(feature = "diagnostics")]
+            ALIASES[1].fetch_add(
+                blocks.len().saturating_sub(here) as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
+        unguard(g, &blocks);
+        return here;
+    }
 }
 
 /// Waits, holding [`GUARDS`] shared, for who is guarding blocks of
@@ -3213,8 +3306,7 @@ fn publish_range(first: usize, last: usize) {
 /// a question to Windows for each of its holes, under the guards' lock, and
 /// 111 ms a frame of all threads' time went into waiting for that lock.
 fn known_holes() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_KNOWN_HOLES").is_none_or(|v| v != "0") && light())
+    light()
 }
 
 /// Whether `block` lies in a placeholder: a reservation in which pages come
@@ -3500,8 +3592,8 @@ impl Iterator for BitsOf {
 /// was next taken, though the title writes through one of them: 586 faults a
 /// frame opened 880 blocks (run faults-1). A write through one left as it was
 /// faults, and opens it.
-fn open_one_view() -> bool {
-    crate::toggled!("VICTORY_OPEN_ONE_VIEW")
+const fn open_one_view() -> bool {
+    true
 }
 
 /// How long a block the title has just opened by a write is left open by
@@ -3717,6 +3809,10 @@ fn left_alone_in(from: usize, to: usize) -> Vec<(usize, usize)> {
     parts
 }
 
+/// Lock-free filter for blocks currently recorded in `Guards::opened`: avoids
+/// acquiring `Guards::opened` mutex on the ~99% of guarded blocks not resting.
+static RESTING: Bits = Bits::new();
+
 impl Guards {
     fn left_alone(&self, block: usize) -> bool {
         left_alone_now(block)
@@ -3724,24 +3820,30 @@ impl Guards {
 
     /// Whether `block` is left open for now: the title has just written it.
     fn rests(&self, block: usize, rest: std::time::Duration) -> bool {
-        if rest.is_zero() {
+        if rest.is_zero() || !RESTING.has(block) {
             return false;
         }
         let opened = self.opened.lock().unwrap_or_else(|e| e.into_inner());
-        opened.get(&block).is_some_and(|o| {
+        let resting = opened.get(&block).is_some_and(|o| {
             let elapsed = o.at.elapsed();
             let longer = o.rest(rest);
             if elapsed >= rest && elapsed < longer {
                 port6_count(P6_RESTED_HOT, 1);
             }
             elapsed < longer
-        })
+        });
+        drop(opened);
+        if !resting {
+            RESTING.clear_was(block);
+        }
+        resting
     }
 
     /// A write fault opened `block`.
     fn opened(&self, block: usize) {
         const MANY: usize = 1 << 13;
         let rest = rest();
+        RESTING.set(block);
         let mut opened = self.opened.lock().unwrap_or_else(|e| e.into_inner());
         if opened.len() >= MANY {
             let keep = std::time::Duration::from_millis(50).max(hot_rest() + std::time::Duration::from_millis(50));
@@ -4336,9 +4438,8 @@ pub(crate) const MANY_VIEWS: usize = 64;
 
 /// Whether all the views of a guarded page are guarded together
 /// (`VICTORY_VIEW_GUARD`).
-fn view_guard() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_VIEW_GUARD").is_none_or(|v| v != "0"))
+const fn view_guard() -> bool {
+    true
 }
 
 /// Diagnostics: blocks guarded together with their other views, blocks
@@ -4676,7 +4777,7 @@ pub(crate) fn soft_guard_quick() -> bool {
     if SOFT_QUICK_OFF_IN_TEST.get() {
         return false;
     }
-    crate::toggled!("VICTORY_SOFT_GUARD_QUICK")
+    true
 }
 
 /// Since the last frame line: [`guard_soft_aliases`] calls the quick way,
@@ -4705,7 +4806,7 @@ pub(crate) fn soft_guard_free() -> bool {
     if SOFT_FREE_OFF_IN_TEST.get() {
         return false;
     }
-    crate::toggled!("VICTORY_SOFT_GUARD_FREE")
+    true
 }
 
 /// Whether the table pages found guarded at every other view are remembered
@@ -4725,7 +4826,7 @@ pub(crate) fn soft_quiet() -> bool {
     if SOFT_QUIET_OFF_IN_TEST.get() {
         return false;
     }
-    crate::toggled!("VICTORY_SOFT_QUIET")
+    true
 }
 
 /// Since the last frame line: table pages skipped as quiet, pages noted

@@ -4,7 +4,7 @@
 // and sentinels are those of tests/unified_buffer_paths_check.cpp (#1942); here they run against the
 // production backing instead of a model of it.
 //
-//   linear_buffer_backing_check <warp|hardware> <path> [--mutate <name>]
+//   linear_buffer_backing_check <warp|hardware> <path> [--reference | --mutate <name>]
 //
 // path selects the backing (the process environment is set here, before d3d12_xs.dll reads it):
 //   default    X2W_D3D12_LINEAR_BUFFERS unset: slot 133 as before (the old behaviour, asserted)
@@ -21,6 +21,12 @@
 //              so a refresh waits for the fence of the submission that holds it
 //   lease      X2W_D3D12_LINEAR_BUFFERS=copy with X2W_MESH86_XMEM_SRV=1: the mesh XMem lease path is on and
 //              owns XMem placements with console flags 0; the linear backing must defer to it there
+//
+// --reference is the bounded Windows oracle for the GPU-write-to-CPU-read contract. It runs only
+// cases b and d2, for the share, copy and refusal paths. Each row prints "Windows contract
+// expected=visible" or "expected=stale (title alias keeps its old bytes)" and checks the
+// neighbouring pages and bytes around the GPU-written range. This records current Windows
+// behavior. It does not claim equivalence with a console result.
 //
 // Where the new path cannot keep its guarantees (a GPU-written use that is not shared, no submit
 // fence), slot 133 must keep the default backing and return what it returns with the switch off:
@@ -628,12 +634,19 @@ struct TitleList {
     {
         native->CopyBufferRegion(gpu->readback.Get(), slot * region_bytes, buffer, r0, region_bytes);
     }
-    // buffer[r1 + 4i] = G[i] ^ key.
-    void write_g(ID3D12Resource* buffer)
+    // buffer[r1 + 4i] = G[i] ^ key. With capture, the same submission copies the written range to
+    // readback slot 1, so a stale title alias still has evidence that the dispatch ran.
+    void write_g(ID3D12Resource* buffer, bool capture = false)
     {
         barrier(buffer, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         dispatch(gpu->source->GetGPUVirtualAddress(), buffer->GetGPUVirtualAddress() + r1);
-        barrier(buffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+        if (!capture) {
+            barrier(buffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+            return;
+        }
+        barrier(buffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        native->CopyBufferRegion(gpu->readback.Get(), region_bytes, buffer, r1, region_bytes);
+        barrier(buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
     }
     bool close() { return SUCCEEDED(static_cast<HRESULT>(invoke(list.Get(), 9))); }
     // Through the queue wrapper (slot 10, ExecuteCommandLists), behind the gate if it is held.
@@ -726,6 +739,7 @@ struct Run {
     Gpu& gpu;
     Path path;
     bool adapter_heaps;  // the adapter's own D3D12_FEATURE_EXISTING_HEAPS: the default aliases private ranges
+    bool reference = false;
     unsigned failures = 0, skips = 0, kept_rows = 0;
     std::vector<std::pair<std::string, bool>> results;  // case name -> passed (for --mutate)
 
@@ -823,7 +837,7 @@ struct Run {
 
     void case_b(Pool& pool, bool hold)
     {
-        const char* name = hold ? "d2" : "b";
+        const char* name = hold ? (reference ? "reference.before" : "d2") : (reference ? "reference.after" : "b");
         Memory memory;
         if (!pool.allocate(memory, filler)) return row(pool, name, false, "allocation failed");
         write(memory.buffer(), r1, P, words);
@@ -837,7 +851,7 @@ struct Run {
         const HRESULT want = share_refusal(pool) == S_FALSE ? DXGI_ERROR_UNSUPPORTED : share_refusal(pool);
         TitleList list;
         if (FAILED(p.hr) || !p.backing || !list.begin(gpu)) return row(pool, name, false, "slot 133 -> " + hex(p.hr));
-        list.write_g(p.backing.Get());
+        list.write_g(p.backing.Get(), reference);
         if (!list.close()) return row(pool, name, false, "Close failed");
         if (hold) gpu.hold();
         const UINT64 value = list.submit();
@@ -853,8 +867,19 @@ struct Run {
         }
         if (!gpu.wait(value)) return row(pool, name, false, "fence timeout");
         const Tally t = tally(alias, r1 / 4, key), raw = tally(alias, r1 / 4, 0);
-        // The words around the written region keep their filler.
+        bool gpu_ok = true;
+        std::string gpu_readback;
+        if (reference) {
+            const auto got = gpu.read_output(1);
+            const Tally verified = tally(got.data(), r1 / 4, key);
+            gpu_ok = verified.count[G] == words;
+            gpu_readback = gpu_ok ? "GPU readback G ^ key" : "GPU READBACK NOT G ^ key: " + verified.text();
+        }
+        // The neighbouring pages and the words around the written region keep their patterns.
         bool around = true;
+        const auto* allocation = reinterpret_cast<const std::uint32_t*>(memory.cpu);
+        for (UINT64 i = 0; i < buffer_offset / 4; ++i)
+            around &= allocation[i] == pattern(neighbour, i);
         const auto* buffer = reinterpret_cast<const std::uint32_t*>(memory.buffer());
         for (UINT64 i = 0; i < buffer_bytes / 4; ++i)
             if (i < r1 / 4 || i >= r1 / 4 + words) around &= buffer[i] == pattern(filler, i);
@@ -862,13 +887,17 @@ struct Run {
         bool pass;
         std::string text = "slot 133 -> " + hex(p.hr) + ", " + backing_text(p) + "; " + early + "after the fence alias " +
                            (t.count[G] ? t.text() + " (G ^ key)" : raw.text()) + (around ? ", neighbours kept" : ", NEIGHBOURS CHANGED");
+        if (reference) text += ", " + gpu_readback;
         // Visible: shared, or a default backing that aliases this pool.
         const bool visible = on_default ? default_aliases(pool) : true;
-        pass = early_ok && around && (visible ? t.count[G] == words : raw.count[P] == words);
+        pass = early_ok && gpu_ok && around && (visible ? t.count[G] == words : raw.count[P] == words);
         if (path == Path::default_backing) pass &= SUCCEEDED(p.hr) && !p.linear;
         else if (kept) pass &= kept_ok(p, want, text);
         else pass &= p.linear && p.info.path == 1;
         if (on_default) text += visible ? " (old behaviour: aliased)" : " (old behaviour: not aliased, the alias keeps P)";
+        if (reference)
+            text = std::string("Windows contract expected=") +
+                   (visible ? "visible" : "stale (title alias keeps its old bytes)") + ", neighbours must stay unchanged; " + text;
         row(pool, name, pass, text);
     }
 
@@ -1742,7 +1771,8 @@ struct Run {
 int main(int argc, char** argv)
 {
     if (argc < 3) {
-        std::puts("usage: linear_buffer_backing_check <warp|hardware> <default|share|copy|refusal|untracked|stale|contention> [--mutate <name>]");
+        std::puts("usage: linear_buffer_backing_check <warp|hardware> "
+                  "<default|share|copy|refusal|untracked|stale|contention|lease> [--reference | --mutate <name>]");
         return 2;
     }
     const bool warp = std::strcmp(argv[1], "warp") == 0;
@@ -1758,8 +1788,11 @@ int main(int argc, char** argv)
     else if (p == "contention") path = Path::contention;
     else if (p == "lease") path = Path::lease;
     else return 2;
+    bool reference = argc == 4 && std::strcmp(argv[3], "--reference") == 0;
     std::string mutant;
-    if (argc == 5 && std::strcmp(argv[3], "--mutate") == 0) mutant = argv[4];
+    if (reference) {
+        if (path != Path::share && path != Path::copy && path != Path::refusal) return 2;
+    } else if (argc == 5 && std::strcmp(argv[3], "--mutate") == 0) mutant = argv[4];
     else if (argc != 3) return 2;
 
     // The switches are read once, by the first call that needs them: set them before any.
@@ -1842,10 +1875,16 @@ int main(int argc, char** argv)
     }
 
     Run run{gpu, path, SUCCEEDED(heaps_hr) && heaps.Supported != FALSE};
+    run.reference = reference;
     for (const bool xmem : {true, false}) {
         Pool pool(xmem);
         if (!pool.init()) {
             run.row(pool, "pool", false, "title memory could not be set up");
+            continue;
+        }
+        if (reference) {
+            run.case_b(pool, false);
+            run.case_b(pool, true);
             continue;
         }
         if (path == Path::stale) {

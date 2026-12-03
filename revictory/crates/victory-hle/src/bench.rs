@@ -1712,7 +1712,7 @@ mod title {
                     );
                     clear_pad_state();
                     crate::known_pipelines::flush();
-                    victory_loader::recomp::log_summary();
+                    victory_recomp::log_summary();
                     std::thread::sleep(Duration::from_millis(500));
                     // SAFETY: intentional clean benchmark termination after flushing caches/logs.
                     unsafe { windows_sys::Win32::System::Threading::ExitProcess(0) };

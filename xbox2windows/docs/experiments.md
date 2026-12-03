@@ -406,15 +406,22 @@ memory`, and the render totals line counts both paths. Off by default. To turn i
 starting `tools/startup/run.ps1`, which passes the session's environment on to the run. The snapshots have a pool of their own (128 MiB, chunks of 16 MiB, built like the shared upload ring: a chunk is reused once no recording can submit its bytes and every queue that used it has finished), so draw and texture uploads cannot starve them and a long run is not stopped by a full pool; a reservation it cannot serve logs `x2w-draw snapshot pool reservation refused: no unused capacity`. `startup_compute_dispatch_input` covers it with the `dispatch-input-snapshot` case and, for the recycling, `dispatch-input-snapshot-long` (48 frames of an 8 MiB snapshot, 384 MiB in all).
 
 `X2W_INDIRECT_INDEX_SNAPSHOT=1` lets an indexed `ExecuteIndirect` draw bind an index view that has no proven desktop
-backing: no placed buffer owned by the view, no range this list uploaded, and no unique alias. The range is copied from
-title memory into the snapshot pool when the draw is recorded, at most 64 KiB, and the view is bound on that copy. The
-default is to refuse with `index view has no proven desktop buffer range`, because readable storage with no registered GPU
-backing may be stale or unrelated to what the title meant to draw, and the copy is taken at record time: a title that
-rewrites the indices before Submit draws the bytes as they were at the recording, and data a GPU pass wrote into such a
-range is not seen. The switch therefore exists to measure how much of that refusal's census a copy would turn into draws,
-not to change the default. A refused snapshot logs `x2w-render indirect index snapshot refused: <bytes> bytes at <address>
-(above the snapshot bound or not dword-sized|title memory not readable|copy or address refused)`. It shares the title-input
-snapshot pool described above, so it is off by default and enabled per run the same way.
+backing: no placed buffer owned by the view, no range this list uploaded, and no unique alias. The switch is read only in
+the translated-draw path (`translated && env_on("X2W_INDIRECT_INDEX_SNAPSHOT")`), so it needs
+`X2W_TRANSLATED_INDIRECT_DRAW=1` and a guest pipeline without a desktop pipeline. The range is copied from title memory
+into the shared title-input snapshot pool (above) when the draw is recorded, at most 64 KiB and dword-sized, and the
+view is bound on that copy. The pool is shared with the compute opt-in and with its sibling argument switch, so the
+pool totals aggregate every consumer and this switch needs neither of the others on. The default is to refuse with `index view has no proven
+desktop buffer range`, because readable storage with no registered GPU backing may be stale or unrelated to what the title
+meant to draw, and the copy is taken at record time: a title that rewrites the indices before Submit draws the bytes as
+they were at the recording, and data a GPU pass wrote into such a range is not seen. The switch therefore exists to
+measure how much of that refusal's census a copy would turn into draws, not to change the default. A refused snapshot logs
+`x2w-render indirect index snapshot refused: <bytes> bytes at <address> (above the snapshot bound or not dword-sized|
+title memory not readable|copy or address refused)`. Its sibling `X2W_INDIRECT_ARGUMENT_SNAPSHOT` copies an argument
+record the same way (below); both are off by default and enabled per run the same way.
+`ctest --preset dev --no-tests=error -R '^startup_indirect_translated_(indexed|argument)_snapshot_' -V` covers both
+snapshot paths. Source-built WARP and hardware readbacks with the argument switch enabled, and the index control beside them, are recorded on #3937; what is not reported here is a run against an original input, so that a copied range draws what the title meant, and how
+many of the refusal census's calls a copy would turn into draws, remain hypotheses.
 
 The source-built fixture reproduces a 68-byte request shape with source offset `0xbfffa0`.
 Its compute writer fills the source with contrasting colours. The consumer reads red
@@ -429,20 +436,24 @@ Run `cmake --build --preset release --target startup_indirect_draw_indexed` and
 desktop resource: a wrapper that still names title memory but has no desktop object, or the record outside a unique placed
 buffer. Buffers are created `RetireNever::buffer` and never lose their desktop object, so the only reachable wrapper of the
 first kind is a slot 133 title-memory texture released under `X2W_D3D12_RELEASE_RETIRED`; the shim's text for it is
-`argument has no desktop resource`. The record range is copied from title memory into the snapshot pool when the draw is
-recorded, at most 64 KiB, and the desktop `ExecuteIndirect` submits that copy. The default is to refuse with `argument has no
-desktop resource` or `argument record is outside a unique placed buffer`, because readable storage with no registered GPU
-backing may be stale or unrelated to the record the title meant to execute, and the copy is taken at record time: a title
-that rewrites the record before Submit executes the bytes it had at the recording, and data a GPU pass wrote into such a
-range (mesh XMem leases exist for that) is not seen. A refused snapshot logs `x2w-render indirect argument snapshot refused:
-<bytes> bytes at <address> (above the snapshot bound|title memory not readable|copy or address refused)`. The count-buffer
-path is unchanged, because its word is read at execution time. The bound and its `above the snapshot bound` cause are
-unreachable by construction: the switch only reaches a translated draw, which records one command, so the copied span is 16
-or 20 bytes (the bound matches the index snapshot's and is far above that). It shares the title-input snapshot pool described
-above, so it is off by default and enabled per run the same way. Run
-`ctest --preset dev --no-tests=error -R '^startup_indirect_translated_(indexed|argument)_snapshot_' -V`. No run with the
-switches on is reported yet: that a copied record executes what the title meant and how many of the census's argument
-refusals a copy would turn into draws remain hypotheses until such a run is reported.
+`argument has no desktop resource`. The switch is read only in the translated-draw path (`translated && env_on(...)`), so it
+does nothing unless `X2W_TRANSLATED_INDIRECT_DRAW=1` selects one, and such a draw cannot have a count buffer at all:
+`count != 1 || count_buffer` is refused as `graphics_multi_command` before the argument record is examined. The record range
+is copied from title memory into the shared title-input snapshot pool (above) when the draw is recorded, at most
+64 KiB, and the desktop `ExecuteIndirect` submits that copy. The pool is shared with the compute opt-in and with its
+sibling index switch, so the pool totals aggregate every consumer and this switch needs neither of the others on. The default is to refuse with
+`argument has no desktop resource` or `argument record is outside a unique placed buffer`, because readable storage with no
+registered GPU backing may be stale or unrelated to the record the title meant to execute, and the copy is taken at record
+time: a title that rewrites the record before Submit executes the bytes it had at the recording, and data a GPU pass wrote
+into such a range (mesh XMem leases exist for that) is not seen. A refused snapshot logs `x2w-render indirect argument
+snapshot refused: <bytes> bytes at <address> (above the snapshot bound|title memory not readable|copy or address refused)`.
+Its sibling `X2W_INDIRECT_INDEX_SNAPSHOT` copies an index range the same way (above). The bound and its `above the snapshot
+bound` cause are unreachable by construction: the switch only reaches a translated draw, which records one command, so the
+copied span is 16 or 20 bytes (the bound matches the index snapshot's and is far above that). Run
+`ctest --preset dev --no-tests=error -R '^startup_indirect_translated_(indexed|argument)_snapshot_' -V`. The same run
+records the argument switch enabled on WARP and on hardware; what is not reported here is a run against an original
+input, so that a copied record executes what the title meant, and how many of the refusal census's argument refusals a
+copy would turn into draws, remain hypotheses.
 
 ### Packed pixel position in a source-built shader
 
@@ -18055,14 +18066,22 @@ With a device slot 67 placeholder bound, command-list slot 14 looks up the trans
 
 `startup_compute_dispatch_two_mips_` writes two distinct patterns through two UAVs of one RGBA16_FLOAT texture in the same translated Dispatch. The test compares all 1,280 half values in the 32×8 and 16×4 subresources, including the sentinel values outside the written rectangles. Before translation both mips keep their sentinels. Exchanging the two views moves the patterns to opposite mips and changes 64 half values relative to the ordered case.
 
-Every 300 render frames, `x2w-render upload ring: reserved <n> MiB in <n> reservations, refusals <n>, capacity <n> MiB` reports
+Every 300 render frames, `x2w-render upload ring: reserved <n> MiB in <n> reservations, refusals <n>, capacity <n> MiB; snapshot pool: used <n> bytes, high-water <n> bytes, chunks <n>, reserved <n> bytes in <n> reservations, refusals (invalid_size <n>, no_unused_capacity <n>, no_device <n>, create_failed <n>, map_failed <n>, bookkeeping_failed <n>)` reports
 cumulative successful reservations and their 512-byte-rounded sizes, including reservations in recycled chunks.
 `refusals` counts reservation attempts that exhaust the allocator's available options. The submit-time rejection
 of a list whose chunks were recycled is logged separately. `capacity` is the total allocated chunk size.
 With `X2W_D3D12_RING_RELEASE_AT_SUBMIT=1`, completed fenced submits can make chunks reusable sooner,
-so cumulative reserved bytes can exceed capacity. These totals do not measure current occupancy.
+so cumulative reserved bytes can exceed capacity. The ring totals do not measure current occupancy. The `snapshot pool`
+fields cover the separate title-input pool, not the ring, and aggregate every consumer of it: title input snapshots
+(`X2W_TRANSLATED_TITLE_INPUT_SNAPSHOT`), the zero bytes a null compute input is bound to, indirect index and argument
+snapshots (`X2W_INDIRECT_INDEX_SNAPSHOT`, `X2W_INDIRECT_ARGUMENT_SNAPSHOT`) and title copy snapshots
+(`X2W_D3D12_TITLE_COPY_SNAPSHOT`). Its `used` is the allocated prefix of all its chunks, cleared per chunk when the
+chunk is recycled, so it is current occupancy; `high-water` is its maximum, `chunks` is the allocated chunk count and
+`refusals` is split by cause.
 
-The log line `x2w-render compute dispatches: translated <n>, refused <n>, no translation <n>, not modelled <n>, builder gate refused <n>` follows the upload ring totals. The builder gate field counts dispatches refused by `X2W_COMPUTE_BUILDER_GATE`. The "not modelled" field counts calls whose manifest exists but holds a line the runtime does not bind. It is followed by a census: the refused calls per first refusal reason of their key, and every dispatched key by call count, each with its count, the calls recorded and the first refused table descriptor.
+The log line `x2w-render compute dispatches: translated <n>, refused <n>, no translation <n>, not modelled <n>, builder gate refused <n>; placed inputs from a GPU copy <n>, from a title snapshot <n> (<n> KiB)` follows the upload ring totals. The builder gate field counts dispatches refused by `X2W_COMPUTE_BUILDER_GATE`. The "not modelled" field counts calls whose manifest exists but holds a line the runtime does not bind. It is followed by a census: the refused calls per first refusal reason of their key, and every dispatched key by call count, each with its count, the calls recorded and the first refused table descriptor. The two placed-input counters count translated compute inputs only: `from a GPU copy` counts an input a GPU copy on this list supplied, and `from a title snapshot` counts an input read from title memory, with the copied size rounded up to KiB. That second counter has **two** contributors and does not identify either on its own: `X2W_TRANSLATED_TITLE_INPUT_SNAPSHOT` copies the range into the snapshot pool, and a `scalar_window` input in title memory outside any placed buffer is copied by `frame_copy` into the ordinary upload ring instead, which reaches the same counter and KiB accumulation even with the switch unset. The `snapshot pool` fields cover every consumer of that shared pool, so they cannot be read as one switch's traffic:
+they aggregate `X2W_TRANSLATED_TITLE_INPUT_SNAPSHOT`, `X2W_INDIRECT_INDEX_SNAPSHOT` and `X2W_INDIRECT_ARGUMENT_SNAPSHOT`
+bytes, the last two without the compute opt-in on; the ring fields cover the `scalar_window` copy. Of the snapshot switches these counters see only `X2W_TRANSLATED_TITLE_INPUT_SNAPSHOT`; the indirect index and argument snapshots are not compute inputs and show up as forwarded calls in `x2w-render indirect:` and as pool bytes in the upload ring line.
 
 The sampling fixture uses a 1x1 texture, so it does not tell sampler filter or address modes apart. Programs with other texture kinds, sampler heaps, the same texture as input and output, or buffer outputs in memory that is not aliased are not dispatched.
 
@@ -18704,6 +18723,16 @@ consumes it: see [root buffer SRVs in the compute runtime manifest](experiments/
 
 ```powershell
 ctest --test-dir out/build/release --no-tests=error -R "^startup_compute_global_load_(controls|warp|hardware)$" -V
+```
+
+## Opt-in lazy materialization of slot-133 read-only textures
+
+With `X2W_D3D12_LAZY_TEXTURES=1` (Refs #2764, #2379, #1199), device slot 133 (`CreatePlacedResourceX`) defers desktop `CreateCommittedResource` for read-only textures (without `ALLOW_RENDER_TARGET`, `ALLOW_DEPTH_STENCIL`, or `ALLOW_UNORDERED_ACCESS`), keeping `Resource::GetDesc` and `slot 18` SRV tracking active via null placeholder descriptors until first real use (`CopyTextureRegion`, `CopyResource`, `ResolveSubresource`, `sampled_address_texture` in translated draws/dispatches, or non-title-backed `Map`). On materialization (under lock order `draw_lock -> lazy_texture_mutex -> note_lock -> retire_lock`), all tracked `slot 18` descriptors in `HeapInfo::shadow` (including `CopyDescriptorsSimple` copies) refresh in place; untouched textures retire their side records cleanly on guest `Release()`.
+
+[`tests/startup_slot133_lazy_textures_check.cpp`](../tests/startup_slot133_lazy_textures_check.cpp) creates 16 `512x512` `R8G8B8A8_UNORM` read-only 2D textures (`16 MiB` total) over pre-committed guest memory, checks `x2w-budget` (`0/0` texture vs `16777216/16` in the `off` control), `PagefileUsage` delta (`20480` B on Microsoft Basic Render Driver and `40960` B on NVIDIA GeForce GTX 1660 SUPER vs `16936960` B and `16973824` B in the `off` controls), pre-materialization null SRV readback (`0`), selective `CopyTextureRegion` materialization (`2/16` with full `1 MiB` byte-for-byte readbacks), in-place SRV refresh sampled by a compute shader in both the original CPU heap and copied shader-visible heap, and clean retirement (`lazy_texture_count == 0`, budget back to `0/0` with `X2W_D3D12_RELEASE_RETIRED=1`). `debug1` cases skipped (`77`) without D3D12 SDK Layers installed on the host. Three fail-first mutants on `startup_slot133_lazy_textures_warp_debug0` failed as expected: skipping `CopyTextureRegion` materialization (`CopyTextureRegion refused: unknown_resource`, `1045504` mismatched bytes), eager materialization at slot 133 (`live=16777216/16`), and skipping SRV refresh (`texel(0,0)[0]=0.00000 expected=0.49020`).
+
+```powershell
+ctest --preset dev --no-tests=error -R '^startup_slot133_lazy_textures_' -V
 ```
 
 ## Design B descriptor retention and host commit on a 16 GiB system (#2379)

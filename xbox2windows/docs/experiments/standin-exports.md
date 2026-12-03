@@ -13,7 +13,7 @@ source itself is unchanged by this change; only tests are added.
 covers the catalog builders against the real repository and against
 synthetic temporary repository trees, then runs a self-contained
 mutation harness over copy-mutations of the source in a temporary
-sandbox. There are 470 cases and 6 mutations killed. Every refusal
+sandbox. There are 472 cases and 6 mutations killed. Every refusal
 pins the exact exception type and message substring, and every
 temporary directory is removed in a `finally` block.
 
@@ -27,7 +27,7 @@ repeated `xmem.dll` is deduplicated):
 | Module | Entries | Statuses | `ordinals_source` |
 | --- | ---: | --- | --- |
 | `xmem.dll` | 54 | 52 implemented, 2 unmeasured | `src/xmem_shim.def:3` |
-| `d3d12_xs.dll` | 79 | 35 implemented, 44 unmeasured | None |
+| `d3d12_xs.dll` | 81 | 35 implemented, 46 unmeasured | None |
 | `acphal.dll` | 10 | 9 trap, 1 implemented | None |
 | `chad.dll` | 5 | 5 trap | None |
 | `xapu.dll` | 6 | 5 trap, 1 implemented | None |
@@ -63,7 +63,7 @@ Spot checks pin the reviewed behavior sources:
   implemented with behavior `src/d3d12_xs_iids.cpp:1`;
   `D3D12SerializeVersionedRootSignature` is implemented; the direct
   export `x2w_d3d12_compute_census` is unmeasured with source
-  `src/startup_stubs/d3d12_compute_dispatch.inl:1744` (reached through
+  `src/startup_stubs/d3d12_compute_dispatch.inl:1745` (reached through
   an `#include` in the device source).
 
 The absent/unmeasured distinction is pinned both ways: an absent
@@ -213,7 +213,7 @@ Linux checks with:
 /tmp/pe-env/bin/python -B tests/bidi_controls_check.py
 ```
 
-Observed on Linux at this head: `standin_exports: 470 cases, 6/6
+Observed on Linux at this head: `standin_exports: 472 cases, 6/6
 mutations killed PASS`, and the form, docs-links and bidi checks
 pass.
 

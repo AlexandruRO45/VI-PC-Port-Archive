@@ -400,23 +400,10 @@ pub(super) fn join_whole(fronts: &[ListFront]) -> Vec<(&std::sync::Arc<crate::sh
     out
 }
 
-/// Whether a submission's lists are folded per copy ([`list_front`]) on the
-/// threads beside as soon as it holds the submission lock, while the
-/// submitting thread plans the card's steps, waits for flights and asks the
-/// write watch (`VICTORY_PLAN_AHEAD=0`: where each is needed, as before).
-/// The asking's ranges and the copies under flights' writes are then taken
-/// from the folds too, not from another two walks over all the steps.
-///
-/// The submitting thread spent ~3 ms a frame on these: 1.6 ms planning the
-/// refreshes in front, 0.4-0.5 finding what to ask, 0.7 finding copies in
-/// the lists' refreshes (run 102650). What is read is the same: a list's
-/// steps do not change between the submission lock and its refreshes (each
-/// fold is checked against its list's steps when taken, and made again if
-/// they changed), and a fold another thread could not have at once (the
-/// list's lock held) is made where it is taken.
+/// Fold submission lists per copy on helper threads while waiting for flights
+/// and asking write watch whenever `refresh_front()` is active.
 pub(super) fn plan_ahead() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_PLAN_AHEAD").is_none_or(|v| v != "0")) && refresh_front()
+    refresh_front()
 }
 
 /// Since the last frame-rate line ([`plan_ahead`]): submissions planned

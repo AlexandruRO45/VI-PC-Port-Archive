@@ -286,7 +286,7 @@ pub(crate) struct DetourPool {
 #[cfg(windows)]
 impl DetourPool {
     pub(crate) fn new(near_addr: usize) -> Option<Self> {
-        Some(Self { base: crate::console_insn::near(near_addr)?, used: 0 })
+        Some(Self { base: victory_loader::console_insn::near(near_addr)?, used: 0 })
     }
 
     /// Allocates 16-byte-aligned stub space and writes a `tail_jump_stub` to
@@ -294,7 +294,7 @@ impl DetourPool {
     pub(crate) fn emit_tail_jump(&mut self, replacement: usize) -> Option<usize> {
         let stub = tail_jump_stub(replacement);
         let align_len = stub.len().next_multiple_of(16);
-        if self.used + align_len > crate::console_insn::STUBS_LEN {
+        if self.used + align_len > victory_loader::console_insn::STUBS_LEN {
             return None;
         }
         let addr = self.base + self.used;
@@ -320,7 +320,7 @@ pub(crate) unsafe fn verify_target(base: usize, size: usize, target: &FunctionTa
         return RecompStatus::Failed("prologue signature shorter than 5-byte jump");
     }
     // SAFETY: delegated to caller.
-    match unsafe { crate::constant_ring::matches(base, size, target.offset, target.prologue) } {
+    match unsafe { victory_loader::constant_ring::matches(base, size, target.offset, target.prologue) } {
         Err(why) => RecompStatus::Failed(why),
         Ok(false) => RecompStatus::Differs,
         Ok(true) => RecompStatus::Done,
@@ -345,11 +345,11 @@ pub(crate) unsafe fn install_detour(base: usize, size: usize, pool: &mut DetourP
     let Some(stub_addr) = pool.emit_tail_jump(target.replacement) else {
         return RecompStatus::Failed("no room in detour pool");
     };
-    let Some(jump) = crate::console_insn::jump(at, stub_addr) else {
+    let Some(jump) = victory_loader::console_insn::jump(at, stub_addr) else {
         return RecompStatus::Failed("detour stub out of rel32 reach");
     };
     // SAFETY: verified >= 5 bytes inside mapped image, no thread running yet.
-    match unsafe { crate::constant_ring::write_code(at, &jump) } {
+    match unsafe { victory_loader::constant_ring::write_code(at, &jump) } {
         Ok(()) => RecompStatus::Done,
         Err(why) => RecompStatus::Failed(why),
     }

@@ -180,6 +180,16 @@ class Sides(unittest.TestCase):
         self.assertIn("changes no test", r["red_why"])
         self.assertEqual(code, 1)
 
+    def test_a_head_already_in_the_base_has_a_distinct_red_reason(self):
+        repo = crate_repo(self)
+        repo.commit("change a test", {"d3d12/crates/foo/src/lib.rs": LIB.replace(
+            "assert_eq!(super::value(), 1);", 'assert_eq!(super::value(), 1, "merged test");')})
+        repo.git("switch", "-q", "main")
+        repo.git("merge", "--no-ff", "-m", "Land the pull request", "pr")
+        code, r, _ = repo.run()
+        self.assertEqual((code, r["verdict"]), (1, "red not constructible"))
+        self.assertEqual(r["red_why"], "not constructible: the head is already included in the base")
+
     def test_a_pull_request_that_breaks_a_test_is_green_fails(self):
         repo = crate_repo(self)
         repo.commit("break", {"d3d12/crates/foo/src/lib.rs": LIB.replace("    1\n", "    3\n").replace(
@@ -264,6 +274,33 @@ class Python(unittest.TestCase):
         self.assertEqual(r["verdict"], "red then green", r)
         self.assertEqual(r["rows"]["red_to_green"], ["tests/test_bar.py::test_bar.T.test_two"])
         self.assertEqual(code, 0)
+
+    def test_failed_python_subtests_count_against_their_parent_methods(self):
+        tests = self.TEST.split("    def test_two(self):", 1)[0] + '''
+    def test_subtest_assertion(self):
+        """The verbose runner prints this description on a separate line."""
+        for case in range(2):
+            with self.subTest("check the value", case=case):
+                self.assertEqual(bar.two(), 2)
+
+    def test_subtest_exception(self):
+        with self.subTest():
+            self.assertEqual(1 // (bar.two() - 1), 1)
+
+    def test_printed_failure_heading_is_not_a_subtest(self):
+        print("FAIL: test_printed_failure_heading_is_not_a_subtest "
+              "(test_bar.T.test_printed_failure_heading_is_not_a_subtest) (example=True)")
+'''
+        repo = Repo(self)
+        repo.commit("base", {"tools/bar.py": "def two():\n    return 1\n"})
+        repo.git("switch", "-q", "-c", "pr")
+        repo.commit("fix", {"tools/bar.py": "def two():\n    return 2\n", "tests/test_bar.py": tests})
+        code, r, _ = repo.run("--no-cargo", "--mutate")
+        self.assertEqual((code, r["verdict"]), (0, "red then green"), r)
+        self.assertEqual(r["rows"]["red_to_green"], ["tests/test_bar.py::test_bar.T.test_subtest_assertion",
+                                                     "tests/test_bar.py::test_bar.T.test_subtest_exception"])
+        self.assertEqual(r["rows"]["pass_on_both"], 1)
+        self.assertEqual([(m["file"], m["result"]) for m in r["mutations"]], [("tools/bar.py", "caught")])
 
     def test_a_test_of_a_new_tool_does_not_import_on_red(self):
         repo = Repo(self)
@@ -509,6 +546,25 @@ class Mutation(unittest.TestCase):
         self.assertEqual(r["verdict"], "red then green", r)
         self.assertEqual([(m["file"], m["result"]) for m in r["mutations"]], [("tools/bar.py", "caught")])
 
+    def test_a_powershell_fix_undone_with_crlf_checkout_is_caught(self):
+        script = "scripts/launch.ps1"
+        fixture = r'''
+from pathlib import Path
+import unittest
+
+class Launch(unittest.TestCase):
+    def test_status(self):
+        script = Path(__file__).resolve().parents[1] / "scripts" / "launch.ps1"
+        self.assertEqual(script.read_bytes(), b"param()\r\nexit 1\r\n")
+'''
+        repo = Repo(self)
+        repo.commit("base", {".gitattributes": "*.ps1 text eol=crlf\n", script: "param()\nexit 0\n"})
+        repo.git("switch", "-q", "-c", "pr")
+        repo.commit("fix", {script: "param()\nexit 1\n", "tests/test_launch.py": fixture})
+        code, r, _ = repo.run("--no-cargo", "--mutate")
+        self.assertEqual((code, r["verdict"]), (0, "red then green"), r)
+        self.assertEqual([(m["file"], m["result"]) for m in r["mutations"]], [(script, "caught")])
+
     # tools/bar.py with two hunks far apart, two() at line 2 (the fix) and settled() at line 15; a test of two().
     BAR = ("def two():\n    return 1\n" + "".join(f"# padding line {i}\n" for i in range(10))
            + "\ndef settled():\n    return False\n")
@@ -596,9 +652,9 @@ class Mutation(unittest.TestCase):
         # The verdict and exit code are those of any test that passes on both.
         self.assertEqual((code, r["verdict"]), (1, "no red"), r)
         self.assertEqual(r["mutations"], [])
-        self.assertEqual(r["mutations_not_run"], "nothing to undo: the diff changes no Rust or Python code outside its "
-                                                 "tests")
-        self.assertIn("mutations: nothing to undo: the diff changes no Rust or Python code outside its tests",
+        self.assertEqual(r["mutations_not_run"], "nothing to undo: the diff changes no Rust, Python or PowerShell code "
+                                                                  "outside its tests")
+        self.assertIn("mutations: nothing to undo: the diff changes no Rust, Python or PowerShell code outside its tests",
                       rg.report(r))
 
     def test_code_only_in_added_files_has_nothing_to_undo_in_the_files_it_modifies(self):

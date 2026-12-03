@@ -22,7 +22,7 @@
 //!    on, pass every thread start and end on to the attached images.
 
 #[cfg(windows)]
-mod console_insn;
+pub mod console_insn;
 pub mod constant_ring;
 mod crash;
 #[cfg(windows)]
@@ -35,8 +35,6 @@ mod minidump;
 pub mod prepare;
 pub mod postfx;
 pub(crate) mod publish;
-#[cfg(windows)]
-pub mod recomp;
 pub mod resolution;
 pub mod resolve;
 pub mod rt_preset;
@@ -55,7 +53,7 @@ mod threads;
 #[cfg(windows)]
 mod thunks;
 #[cfg(windows)]
-mod tls;
+pub mod tls;
 /// The title's TLS index and its rewritten TLS-array loads, for code of
 /// ours that reads the title's thread-local data or compares its code.
 #[cfg(windows)]

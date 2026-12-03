@@ -14,8 +14,8 @@ The red side comes from the pull request's diff against its merge base with the 
   `tests.rs`;
 - in other Rust files, the hunks that change only `#[cfg(test)]` items (a `#[cfg(test)] mod x { ... }` block, a
   `#[cfg(test)] mod x_tests;` line, a `#[cfg(test)]` function), blank lines and comments around them allowed.
-That change is committed on the merge base, then cherry-picked onto the base. A conflict, or a pull request with no
-test, is "red not constructible".
+That change is committed on the merge base, then cherry-picked onto the base. A conflict, a head already included
+in the base, or a pull request with no test is "red not constructible".
 
 It runs `cargo test --no-fail-fast` for the D3D12 crates the pull request touches (from `d3d12/`, so the pinned
 toolchain applies) and the changed `tests/**/test*.py` files with unittest, on both sides, in one worktree and one
@@ -470,8 +470,11 @@ def cargo_tests(tree: Path, crates: list[str], cargo: str, target: Path, timeout
     return result
 
 
-PY_TEST = re.compile(r"^(\w+) \(([\w.]+)\)(?:\n[^\n]*?)? \.\.\. (ok|FAIL|ERROR|skipped|expected failure|unexpected success)",
+PY_TEST = re.compile(r"^(\w+) \(([\w.]+)\)(?:\r?\n[^\n]*?)? \.\.\. (ok|FAIL|ERROR|skipped|expected failure|unexpected success)",
                      re.M)
+# A failed subtest leaves its parent's verbose line unfinished. The failure summary names the parent
+# after unittest's separator, regardless of whether the test has a docstring.
+PY_SUBTEST_FAILURE = re.compile(r"^={70}\r?\n(?:FAIL|ERROR): (\w+) \(([\w.]+)\) (?:\[|\()", re.M)
 
 
 def drop_bytecode(tree: Path) -> None:
@@ -512,7 +515,10 @@ def python_tests(tree: Path, files: list[str], timeout: float | None) -> dict:
         if code is None:
             timed_out = "running"
         found = 0
-        for name, where, status in PY_TEST.findall(out):
+        subtest_failures = PY_SUBTEST_FAILURE.findall(out) if code not in (0, None) else []
+        # A complete verbose method result is authoritative if it was also named in the footer.
+        reports = [(name, where, "FAIL") for name, where in subtest_failures] + PY_TEST.findall(out)
+        for name, where, status in reports:
             if "_FailedTest" in where:
                 no_build.append(f"{f}: does not import")
                 continue
@@ -708,7 +714,9 @@ def check(repo: Path, work: Path, a, base: str, base_commit: str, head: str, mer
 
     red, red_why = None, None
     commit, red_files = red_commit(repo, merge_base, head)
-    if commit is None:
+    if head == merge_base:
+        red_why = "not constructible: the head is already included in the base"
+    elif commit is None:
         red_why = "not constructible: the pull request changes no test"
     else:
         stuck = apply_without_commit(tree, "cherry-pick", "--no-commit", commit, env=env)
@@ -738,7 +746,7 @@ def check(repo: Path, work: Path, a, base: str, base_commit: str, head: str, mer
             not_run = "not run: there is no green side"
         elif not hunks:
             not_run = ("nothing to undo in the files it modifies: its code changes are in files it adds" if added else
-                       "nothing to undo: the diff changes no Rust or Python code outside its tests")
+                       "nothing to undo: the diff changes no Rust, Python or PowerShell code outside its tests")
         elif not rows["red_to_green"]:
             not_run = "not run: no test went red then green, so none can catch a hunk"
         else:
@@ -756,11 +764,11 @@ def check(repo: Path, work: Path, a, base: str, base_commit: str, head: str, mer
 
 
 def code_files(repo: Path, merge_base: str, head: str, status: str) -> list[str]:
-    """The Rust and Python files outside the tests that the pull request changes with git status `status` (M
-    modified, A added). Added files are not mutated: undoing one deletes it, which only shows that something uses it."""
+    """The Rust, Python and PowerShell files outside the tests with git status `status` (M modified, A added).
+    Added files are not mutated: undoing one deletes it, which only shows that something uses it."""
     paths = git(repo, "diff", "--name-only", "--no-renames", f"--diff-filter={status}", merge_base, head).splitlines()
     return [p for p in paths if not is_test_file(p)
-            and (p.endswith(".rs") or (p.endswith(".py") and not p.startswith("tests/")))]
+            and (p.endswith(".rs") or (p.endswith((".py", ".ps1")) and not p.startswith("tests/")))]
 
 
 def code_hunks(repo: Path, merge_base: str, head: str) -> list[tuple[str, int, str]]:

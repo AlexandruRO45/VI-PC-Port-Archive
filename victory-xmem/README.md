@@ -21,9 +21,10 @@ separate private repository.
 
 - The first run asks for your game folder and writes `run.conf`. You can instead
   set `GAME=/path/to/your/dump` in it.
-- The first `play` prepares every pipeline before the game opens: several
-  minutes and roughly 6 GiB of cache (empirical). If interrupted, run `play`
-  again to resume.
+- The first `play` opens the game once to learn its pipelines: it presses
+  Enter by itself, closes, prepares them all and opens again. Leave it alone
+  until then: several minutes and roughly 8 GiB of cache (empirical). If
+  interrupted, run `play` again to resume.
 - With `VICTORY_WARM=0`, the game opens at once and builds pipelines at first
   use: missing geometry and stutter at first, improving as the cache fills.
 
@@ -40,7 +41,9 @@ The full tool and `pkg-config` lists are in [docs/BUILD.md](docs/BUILD.md).
 `setup.sh` fetches and builds Mesa, vkd3d-proton, a patched Wine server (unless
 Proton is used), the Windows SDK and VIctory itself. `./setup.sh fsr4` is the
 optional FSR 4 step. `build.sh` builds the Windows target; `update.sh` merges
-the latest `origin/main` and rebuilds.
+the latest `origin/main` and rebuilds. Before merging, it backs up the title's
+saves and settings to `saves-backup/` in this checkout, keeping the newest 10
+per data directory.
 
 See [docs/BUILD.md](docs/BUILD.md) for versions, required packages and the
 single-step rebuild commands.

@@ -21,46 +21,111 @@
     }
   ],
   "buildPresets": [
-    { "name": "dev", "configurePreset": "dev" },
+    {
+      "name": "dev",
+      "configurePreset": "dev"
+    },
     {
       "name": "pr",
       "configurePreset": "dev",
       "targets": [
-        "d3d12_sdk_check", "era_heap_check", "xmem_shim", "offscreen_check", "startup_list_copy", "startup_list_copy_check",
+        "d3d12_sdk_check",
+        "era_heap_check",
+        "xmem_shim",
+        "offscreen_check",
+        "startup_list_copy",
+        "startup_list_copy_check",
         "startup_upload_reserve",
-        "cpu_fuzz_lifted", "cpu_fuzz_lifted_o2", "pe_map", "intake_candidate",
-        "archive_gpu_reader", "archive_codec_gpu", "archive_texture_gpu_lifted", "startup_launch_probe",
-        "compile_dxil", "startup_indirect_dispatch", "startup_indirect_draw_indexed", "mesh57_derive_alloc_check", "startup_present_readback_check",
-        "startup_present_planes", "startup_present_composite_warp",
-        "xmem_shim_test_controls", "startup_stub_xcrdapi", "startup_stub_xcrdapi_break_window_control",
-        "xmem_run_break_readers_check", "xmem_run_break_readers_control", "xmem_cross_call_merge_check",
-        "xmem_placeholder_split_check", "xmem_map_split_first_check", "startup_dstorage_break_window_check",
-        "xmem_page_runs_device_check", "linear_buffer_backing_check", "upload_budget_check", "startup_resource_budget", "startup_mesh86_material_backing",
-        "existing_heap_shared_buffer_check", "startup_request_publisher_check", "mesh86_typed_vsharp_check",
-        "mesh86_typed_vsharp_wide_format_mut", "mesh86_typed_vsharp_any_map_mut",
-        "mesh86_typed_vsharp_any_swizzle_mut", "mesh86_typed_vsharp_any_tid_mut",
-        "bcpack_formats_check", "startup_stub_consumer", "startup_inline_retire", "startup_resource_retire_title", "startup_table_lock",
-        "native_compute_ir_dump", "native_pixel_ir_dump", "native_store_replay", "native_raw_buffer_view_check",
+        "cpu_fuzz_lifted",
+        "cpu_fuzz_lifted_o2",
+        "pe_map",
+        "intake_candidate",
+        "archive_gpu_reader",
+        "archive_codec_gpu",
+        "archive_texture_gpu_lifted",
+        "startup_launch_probe",
+        "compile_dxil",
+        "startup_indirect_dispatch",
+        "startup_indirect_draw_indexed",
+        "mesh57_derive_alloc_check",
+        "startup_present_readback_check",
+        "startup_present_planes",
+        "startup_present_composite_warp",
+        "xmem_shim_test_controls",
+        "startup_stub_xcrdapi",
+        "startup_stub_xcrdapi_break_window_control",
+        "xmem_run_break_readers_check",
+        "xmem_run_break_readers_control",
+        "xmem_cross_call_merge_check",
+        "xmem_placeholder_split_check",
+        "xmem_map_split_first_check",
+        "startup_dstorage_break_window_check",
+        "xmem_page_runs_device_check",
+        "linear_buffer_backing_check",
+        "upload_budget_check",
+        "startup_resource_budget",
+        "startup_mesh86_material_backing",
+        "existing_heap_shared_buffer_check",
+        "startup_request_publisher_check",
+        "mesh86_typed_vsharp_check",
+        "mesh86_typed_vsharp_wide_format_mut",
+        "mesh86_typed_vsharp_any_map_mut",
+        "mesh86_typed_vsharp_any_swizzle_mut",
+        "mesh86_typed_vsharp_any_tid_mut",
+        "bcpack_formats_check",
+        "startup_stub_consumer",
+        "startup_inline_retire",
+        "startup_resource_retire_title",
+        "startup_table_lock",
+        "native_compute_ir_dump",
+        "native_pixel_ir_dump",
+        "native_store_replay",
+        "native_raw_buffer_view_check",
         "native_direct_cache_check",
         "native_heap_token_texture",
-        "mesh57_integer_alu_check"
+        "mesh57_integer_alu_check",
+        "startup_slot133_lazy_textures_check",
+        "startup_resource_retire",
+        "startup_resource_retire_views",
+        "startup_view_census"
       ]
     },
-    { "name": "release", "configurePreset": "release" },
-    { "name": "runtime", "configurePreset": "release", "targets": ["startup_runtime"] }
+    {
+      "name": "release",
+      "configurePreset": "release"
+    },
+    {
+      "name": "runtime",
+      "configurePreset": "release",
+      "targets": [
+        "startup_runtime"
+      ]
+    }
   ],
   "testPresets": [
-    { "name": "dev", "configurePreset": "dev", "output": { "outputOnFailure": true } },
+    {
+      "name": "dev",
+      "configurePreset": "dev",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
     {
       "name": "pr",
       "inherits": "dev",
       "displayName": "Windows pull request smoke tests",
       "filter": {
         "include": {
-          "name": "^(bcpack_all_formats(_golden_control)?|startup_bcpack_storage|desktop_root_signature|era_heap_(allocation|failure)|xmem_shim_mapped_pages|cpu_aot_fuzz_smoke|cpu_archive_texture_gpu_warp|dual_uav_warp|spirv_.*_warp|static_exe_intake|descriptor_heap_paging(_swapped)?_warp|startup_launch|startup_mesh57_real_shape|startup_mesh57_runtime(_[a-z]+)?_warp|native_fixed_mesh57_published_pair(_refusal)?_warp|startup_tools_lint|startup_gfx2hlsl_cvt_off_f32_i4_controls|startup_gfx2hlsl_sad_hi_msad_controls|startup_draw_path_report_warp|startup_indirect_(dispatch|count_split|draw(_indexed)?|mesh(_xmem_arguments(_skip_wait)?)?|mesh57_targets(_off)?|counts_control)_warp|mesh57_derive_alloc|startup_indirect_mesh_derived([-a-z0-9]+)?_warp|startup_indirect_(dispatch|constants|count)_inline_warp|startup_inline_retire_(on|control)_warp|startup_resource_retire_title_inline_warp_debug0|startup_table_lock_(control_)?warp|startup_indirect_mesh_lease_warp_dual(-trace(-disabled)?)?|startup_indirect_mesh_cache_heap(_wide)?_warp|runtime_mesh86_cache_cli_check|startup_shader_cache_key|startup_present_readback|startup_present_planes(_control)?|startup_present_composite_(warp|overlay_removed_control_warp)|startup_mesh_title_snapshot_warp|startup_list_copy_(warp|title_snapshot_warp|validation(_[a-z_]+_control)?)|xmem_(run_break_readers|cross_call_merge|placeholder_split|map_split_first)(_[a-z_]+)?|startup_dstorage_break_window(_[a-z_]+)?|xmem_page_runs_device(_join)?_warp|linear_buffer_backing_share_warp|existing_heap_shared_buffer(_offset_control)?_warp|startup_stage_package|startup_compute_packed_d16_x_uav_reference|native_.*_(ir|dxil|controls)|native_direct_mesh|mesh57_integer_alu|native_mesh_readfirstlane_warp|startup_triage_run|mesh86_typed_vsharp_[a-z_]+|startup_request_publisher(_inline_control)?|native_compute_ds_append_(controls|warp|hardware)|startup_mesh86_present_warp|startup_mesh86_translate_warp|startup_mesh86_material_backing(_mutant)?_warp|xmem_mapped_pages_allocation|upload_budget|startup_resource_budget_creators_warp|startup_upload_reserve|startup_indirect_translated_indexed_snapshot_warp|startup_indirect_translated_argument_snapshot_warp)$"
+          "name": "^(bcpack_all_formats(_golden_control)?|startup_bcpack_storage|desktop_root_signature|era_heap_(allocation|failure)|xmem_shim_mapped_pages|cpu_aot_fuzz_smoke|cpu_archive_texture_gpu_warp|dual_uav_warp|spirv_.*_warp|static_exe_intake|descriptor_heap_paging(_swapped)?_warp|startup_launch|startup_mesh57_real_shape|startup_mesh57_runtime(_[a-z]+)?_warp|native_fixed_mesh57_published_pair(_refusal)?_warp|startup_tools_lint|startup_gfx2hlsl_cvt_off_f32_i4_controls|startup_gfx2hlsl_sad_hi_msad_controls|startup_draw_path_report_warp|startup_indirect_(dispatch|count_split|draw(_indexed)?|mesh(_xmem_arguments(_skip_wait)?)?|mesh57_targets(_off)?|counts_control)_warp|mesh57_derive_alloc|startup_indirect_mesh_derived([-a-z0-9]+)?_warp|startup_indirect_(dispatch|constants|count)_inline_warp|startup_inline_retire_(on|control)_warp|startup_resource_retire_title_inline_warp_debug0|startup_table_lock_(control_)?warp|startup_indirect_mesh_lease_warp_dual(-trace(-disabled)?)?|startup_indirect_mesh_cache_heap(_wide)?_warp|runtime_mesh86_cache_cli_check|startup_shader_cache_key|startup_present_readback|startup_present_planes(_control)?|startup_present_composite_(warp|overlay_removed_control_warp)|startup_mesh_title_snapshot_warp|startup_list_copy_(warp|title_snapshot_warp|validation(_[a-z_]+_control)?)|xmem_(run_break_readers|cross_call_merge|placeholder_split|map_split_first)(_[a-z_]+)?|startup_dstorage_break_window(_[a-z_]+)?|xmem_page_runs_device(_join)?_warp|linear_buffer_backing_share_warp|existing_heap_shared_buffer(_offset_control)?_warp|startup_stage_package|startup_compute_packed_d16_x_uav_reference|native_.*_(ir|dxil|controls)|native_direct_mesh|mesh57_integer_alu|native_mesh_readfirstlane_warp|startup_triage_run|mesh86_typed_vsharp_[a-z_]+|startup_request_publisher(_inline_control)?|native_compute_ds_append_(controls|warp|hardware)|startup_mesh86_present_warp|startup_mesh86_translate_warp|startup_mesh86_material_backing(_mutant)?_warp|xmem_mapped_pages_allocation|upload_budget|startup_resource_budget_creators_warp|startup_upload_reserve|startup_indirect_translated_indexed_snapshot_warp|startup_indirect_translated_argument_snapshot_warp|startup_slot133_lazy_textures_warp_debug0|startup_slot133_lazy_textures_warp_debug1|startup_slot133_lazy_textures_noretire_warp|startup_slot133_lazy_textures_off_warp|startup_view_census_warp|startup_view_census_off_warp|startup_view_census_vary_warp|startup_resource_retire_warp_debug0|startup_resource_retire_warp_debug1|startup_resource_retire_views_warp_debug0|startup_resource_retire_views_warp_debug1|startup_resource_retire_off_warp)$"
         }
       }
     },
-    { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true } }
+    {
+      "name": "release",
+      "configurePreset": "release",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
   ]
 }

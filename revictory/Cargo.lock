@@ -856,6 +856,7 @@ dependencies = [
  "victory-hle",
  "victory-loader",
  "victory-pe",
+ "victory-recomp",
  "victory-shader",
  "walkdir",
  "windows-sys",
@@ -874,6 +875,10 @@ dependencies = [
  "tracing-subscriber",
  "windows-sys",
 ]
+
+[[package]]
+name = "victory-dxil"
+version = "0.1.0"
 
 [[package]]
 name = "victory-formats"
@@ -917,6 +922,7 @@ dependencies = [
  "victory-gpu",
  "victory-loader",
  "victory-pe",
+ "victory-recomp",
  "windows",
  "windows-core",
  "windows-sys",
@@ -957,10 +963,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "victory-recomp"
+version = "0.1.0"
+dependencies = [
+ "tracing",
+ "victory-loader",
+ "windows-sys",
+]
+
+[[package]]
 name = "victory-shader"
 version = "0.1.0"
 dependencies = [
  "thiserror",
+ "victory-dxil",
  "windows",
  "windows-sys",
  "zlib-rs",

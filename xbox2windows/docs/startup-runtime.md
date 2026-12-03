@@ -716,7 +716,8 @@ must report `total 3; distinct keys 2, distinct pairs 2` as a mismatch. Placehol
 and compute-pipeline refusals stay out of the `indirect-other` census and are counted on
 `indirect-pipeline` instead.
 `ctest --preset dev --no-tests=error -R '^startup_indirect_bucket_.+_warp$' -V` runs one source-built
-WARP case per code, and a control that must not record that code. The device-free census check covers
+WARP case per `indirect-pipeline` bucket code (graphics-pipeline, compute-pipeline, placeholder), and a
+control that must not record that code. The device-free census check covers
 the pair cap, the top-key report and the unstored-key overflow.
 
 ## Root constant buffer views
@@ -1589,7 +1590,9 @@ use total dispatches. The tool also counts `no RTV translation` and `ExecuteIndi
 uses not-drawn counts when available. Per-key use totals provide a fallback. An unmentioned key has
 weight 0 for lack of recorded evidence. Logs can be sampled or truncated.
 Classes use the `triage_run.py` shader categories or the first refusal with registers, numbers and
-addresses replaced by `R`, `N` and `H`. Use `--shareable` to keep only the fixed categories.
+addresses replaced by `R`, `N` and `H`; instruction mnemonics stay verbatim, because their digits are part of
+the opcode (`buffer_load_dwordx2` and `buffer_load_dwordx4` are different instructions). Use `--shareable`
+to keep only the fixed categories.
 The tool writes Markdown (stdout or `--out-md`) and TSV (`--out-tsv`). Each format has a separate
 section for runtime indirect-draw refusals. It reports the largest cumulative call count across the
 logs for each key and reason, including keys without a `.fail` file. It omits the unattributed zero key.
@@ -1601,6 +1604,26 @@ complete output is `(unknown / no result evidence)`. A `.ps86`-only cache is cla
 the normalized first-refusal outcome of every request key present in both caches. The comparison also
 counts before-only and after-only keys, so use two caches staged from one capture rather than two
 different runs.
+`--shapes` adds the aggregated normalized first-refusal shape of every refused key. The tool disassembles that
+key's cached request program (`req_<key>.c67`, `.m57`/`.ps57`, `.m86`/`.ps86` or `.a`/`.b`; an `.rtv` variant reads
+its base request) around the instruction offset the first refusal names, with the translator's own decoder
+(`tools/disasm_rdna2.py` through `tools/startup/gfx2hlsl.py`). Registers print as `sN`, `vN` and `ttmpN`, a range
+keeps its width (`s[N:N+3]`), hexadecimal immediates as `0xK`, other numbers as `K` and byte offsets as `offset:K`;
+the refusing instruction is bold and `--shape-window N` instructions either side are shown (default 2). Keys whose
+window differs only in a register number or an immediate share one row with a key count and the summed blocked
+weight. A refusal whose line names no `+0x` offset is placed by the one mnemonic it names, when that mnemonic
+occurs once; otherwise the key is listed under a fixed reason. The section prints counts and normalized
+instruction text only, never program bytes, request keys, module names or title data, so it can be pasted into an
+issue; it needs the repository disassembler and reports a capability message without it, and a stage stored as a
+DXBC container is not decoded. An offset is read in the coordinate system of the diagnostic's producer
+first: a native refusal (`native compute +0x...`, the native compiler's `refuse()`, written verbatim into the
+`.fail` by `compile_dxil.cpp`) counts from the capture, so the stripped header shifts it before matching,
+while a translator refusal (gfx2hlsl) already counts from the stripped program. When the producer's own
+convention lands on no instruction boundary but the other one does, the key is listed under a fixed ambiguity
+reason instead of silently taking the other reading; only a mnemonic the same line names that matches that
+other boundary establishes the site, because the bold opcode is then the one the diagnostic itself names.
+`--out-tsv` gets the same rows as two extra tables. The mode decodes one program per refused key, so a cache
+with thousands of refusals takes seconds.
 Check with
 `python3 -B tests/startup_refusal_census_check.py` (ctest `startup_refusal_census`).
 
@@ -1967,6 +1990,7 @@ ctest --preset dev --no-tests=error -R '^startup_hook_(window|overlap)$' -V
 | `X2W_D3D12_QUERY_SLOTS=1` | diagnostic, in render mode: binds command-list slots 28 to 30 to the confirmed `BeginQuery`, `EndQuery` and `ResolveQueryData` methods (see [Occlusion queries](#occlusion-queries)). The bindings remain diagnostic because the forwarding behavior is not a console runtime oracle. Unset, the three slots stay no-ops |
 | `X2W_D3D12_BUDGET=1` | adds [video memory budget and allocation counts](#d3d12-resource-budget) to the D3D12 heartbeat |
 | `X2W_D3D12_RELEASE_RETIRED=1` | opt-in, effective with `X2W_D3D12_RENDER=1` only (the list handlers that record holds exist only there): frees the desktop object of a released committed 2D texture of one narrow class once no recorded list, submission or release-time fence refers to it ([details](#d3d12-resource-budget)). Unset, nothing changes |
+| `X2W_D3D12_LAZY_TEXTURES=1` | opt-in ([#2764](https://github.com/R0Y00/Xbox2Windows/issues/2764), [#2379](https://github.com/R0Y00/Xbox2Windows/issues/2379)): defers desktop `CreateCommittedResource` for read-only textures placed through device slot 133 (`CreatePlacedResourceX`, without `ALLOW_RENDER_TARGET`, `ALLOW_DEPTH_STENCIL` or `ALLOW_UNORDERED_ACCESS`) until first real copy, CPU-real access or translated draw/compute bind; `slot 18` SRVs receive a null placeholder descriptor and refresh in place when the texture materializes ([details](#lazy-slot-133-textures-opt-in)). Unset or `0`, textures commit immediately |
 | `X2W_D3D12_INLINE_DESCRIPTORS=1` | opt-in: leaves byte +0x18 of the guest device at 0, so the title writes constant buffer views and copies CBV/SRV/UAV descriptors itself instead of calling device slots 17 and 24 (sampler copies still arrive through slot 24); with `X2W_D3D12_RELEASE_RETIRED=1`, a retired resource is then freed once its release fences pass ([details](#d3d12-inline-descriptors)). Unset, nothing changes |
 | `X2W_D3D12_NO_VISIBLE_HEAP_MIRROR=1` | negative control only: title view and sampler heaps created shader-visible get no CPU-only mirror. By default every view, sampler and copy the stand-in writes into a shader-visible range goes to the mirror first and is copied from there, and copies and `ClearUnorderedAccessView*` read a visible descriptor from the mirror, because desktop D3D12 reads those only from CPU-only heaps (debug layer message 654; a driver fault on a GTX 1060, #3558). The switch restores the direct read |
 | `X2W_SYNC_MESH_REQUESTS=1` | negative control only: mesh pipeline creations write their requests themselves, under the path's lock, before they answer: slot 57 (`req_<key>.ps57`, `.root`, `.m57`, and `.s57` with `X2W_MESH57_CAPTURE_STATE=1`) and slot 86 (`.ps86`, `.root`, `.stream86`, `.m86`). By default a creation queues its request and returns; one background thread writes the parts in order (`src/startup_stubs/request_publisher.h`). A key is queued once per process, at most 64 MiB of parts wait at a time (a request past that is dropped; slot 57 keeps its stages and queues it again on a later call, slot 86 asks again in a later run), and what is still queued is written at module unload for at most 2 s. The periodic `x2w-render mesh request publisher:` line counts queued, repeated, written, failed and dropped requests. On a GTX 1060 a title creating thousands of mesh pipelines waited on these writes one creation at a time: about 7 slot 86 creations a second, and a 45 s gap in presents while title threads queued on the slot 57 request lock. `ctest --preset dev --no-tests=error -R '^startup_request_publisher'` (the inline control must fail) |
@@ -1984,6 +2008,9 @@ ctest --preset dev --no-tests=error -R '^startup_hook_(window|overlap)$' -V
 | `X2W_DEPTH_STATE=1` | translated draws of slot 57 pipelines take their depth-stencil state and stencil reference from state block A instead of the desktop default (depth and stencil off); a refused block keeps the default. Off by default, then nothing changes: see [Shortcuts that are known to be wrong](#shortcuts-that-are-known-to-be-wrong) |
 | `X2W_PRESENT_SIGNATURE_EVERY=<n>` | in render mode, samples a coarse signature of the presented picture every `n` presents from the start, without a script request (`0` off). Unset, sampling starts, every 4 presents, only once a script with a `wait` asks for it: see [Waiting for the presented picture](#waiting-for-the-presented-picture) |
 | `X2W_D3D12_TITLE_COPY_SNAPSHOT=1` | opt-in, in render mode: `CopyBufferRegion` of up to 64 KiB from a title-backed buffer that has no desktop copy (otherwise skipped as `title_backed_source`) reads that memory at record time; later CPU writes and GPU writes into the source are not seen |
+| `X2W_TRANSLATED_TITLE_INPUT_SNAPSHOT=1` | opt-in, off by default, in render mode and for a translated compute Dispatch only: an input in a placed buffer that does not alias title memory (its desktop copy holds zeros) is copied from title memory at record time, up to 16 MiB, into the shared title-input snapshot pool; later CPU writes and GPU writes into the source are not seen. Off by default, such an input is refused as `an input is in a placed buffer that does not alias title memory` unless a GPU copy or a coherent refresh supplies it; a pool reservation the snapshot cannot serve logs `x2w-draw snapshot pool reservation refused: no unused capacity` |
+| `X2W_INDIRECT_INDEX_SNAPSHOT=1` | opt-in, off by default, in render mode and for a translated `ExecuteIndirect` draw only (`translated && env_on(...)`): an index view with no proven desktop backing (no placed buffer, no range this list uploaded, no unique alias) is copied from title memory at record time, at most 64 KiB and dword-sized, into the shared title-input snapshot pool; later CPU writes and GPU writes into the source are not seen. A refused snapshot logs `x2w-render indirect index snapshot refused: <bytes> bytes at <address> (...)`; without a successful snapshot the view is refused as `index view has no proven desktop buffer range` |
+| `X2W_INDIRECT_ARGUMENT_SNAPSHOT=1` | opt-in, off by default, in render mode and for a translated `ExecuteIndirect` draw only (`translated && env_on(...)`): an argument record with no proven desktop resource (a wrapper with no desktop object, or a record outside a unique placed buffer) is copied from title memory at record time, at most 64 KiB, into the shared title-input snapshot pool; later CPU writes and GPU writes into the source are not seen. A refused snapshot logs `x2w-render indirect argument snapshot refused: <bytes> bytes at <address> (...)`; without a successful snapshot the record is refused as `argument has no desktop resource` or `argument record is outside a unique placed buffer` |
 | `X2W_D3D12_DUMP_SURFACE=<bmp>` | writes the last presented surface |
 | `X2W_PRESENT_COMPOSITE=1` | experimental, in render mode: the output window composites every presented plane, bottom to top, instead of showing plane 0 alone, and the highest plane above plane 0 is sampled as `x2w-render raw plane <i> (not composited)`. Off by default; the baseline capture and `x2w-render presented` read plane 0 either way. The compositor reserves the largest present it can draw (`src/startup_stubs/window_plane_capacity.h`), so an earlier one-plane present does not cap the switch at one plane. See [Presented planes](#presented-planes) |
 | `X2W_PRESENT_PLANE=<n>` | diagnostic, in render mode: the output window shows plane `n` of each present alone (plane 0 when `n` is past the count), with or without `X2W_PRESENT_COMPOSITE`; it takes priority over compositing. See [Presented planes](#presented-planes) |
@@ -2268,6 +2295,16 @@ exports `x2w_d3d12_retire_probe` (which reports the resource's tracked slot refe
 FALSE without the switch, like `x2w_d3d12_budget_snapshot`. `startup_resource_retire_off_*`
 runs the same steps without the switch. The hardware cases report 77 without a
 physical adapter, and the debug-layer cases report 77 where the debug layer is not installed.
+
+### Lazy slot 133 textures (opt-in)
+
+With `X2W_D3D12_LAZY_TEXTURES=1`, read-only textures placed at a title address through device slot 133 (`CreatePlacedResourceX`, without `D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET`, `D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL`, or `D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS`) defer their desktop `CreateCommittedResource` and `x2w_budget` ticket until first materialization. Until then:
+- `Resource::GetDesc` (slot 10), `view_slot` validation, and capture metadata read the sanitized desktop `D3D12_RESOURCE_DESC` from the side record under `lazy_texture_mutex`, and `ID3D12Object::SetName` returns `S_OK` without materializing.
+- `view_slot<18>` (SRV) creates a null `R8G8B8A8_UNORM` placeholder descriptor of the requested dimension and records the view normally in `HeapInfo::shadow` and `title_memory` (`X2WV` token) under `lazy_texture_mutex -> note_lock`.
+- First real use (`CopyTextureRegion` subresource side, `CopyResource`, `ResolveSubresource`, `sampled_address_texture` in translated graphics/compute draws, `Resource::Map` without `title_memory`, or `WriteToSubresource`/`ReadFromSubresource`/`GetHeapProperties`) materializes the desktop resource once under `lazy_texture_mutex` (lock order `draw_lock -> lazy_texture_mutex -> note_lock -> retire_lock`), attaches its budget ticket, and refreshes every live tracked `slot 18` descriptor in `HeapInfo::shadow` (including `CopyDescriptors*` copies), revalidating heap membership and `HeapInfo::shadow` slot identity under `note_lock` so concurrent slot overwrites or heap retirement are not clobbered; `dispatch_translated` also records `retire_hold` so in-flight compute uses after final guest `Release()` stay live behind their fence.
+- Untouched textures remain at 0 desktop bytes and clean up their side records and `resource_address_index` entries on final guest `Release()` (immediately when no live view remains, or via `drain_retired_resources()` under `X2W_D3D12_RELEASE_RETIRED=1` once tracked `slot 18` descriptor references and release-time fences clear).
+
+Fixture: `startup_slot133_lazy_textures_{warp,hardware}_{debug0,debug1}` plus `noretire` and `off` controls (`tests/startup_slot133_lazy_textures_check.cpp`).
 
 ## D3D12 inline descriptors
 

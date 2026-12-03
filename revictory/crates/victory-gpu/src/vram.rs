@@ -44,8 +44,8 @@ use windows::Win32::Graphics::Dxgi::IDXGIAdapter3;
 use windows::core::Interface;
 
 /// Whether the policy is on (`VICTORY_VRAM_POLICY`; `0`: off).
-pub(crate) fn on() -> bool {
-    crate::toggled!("VICTORY_VRAM_POLICY")
+pub(crate) const fn on() -> bool {
+    true
 }
 
 /// Whether the line new textures stop at lies above the line the sweep
@@ -61,8 +61,8 @@ pub(crate) fn on() -> bool {
 /// by index made none for want of room. A margin between what is drained to
 /// and what is admitted up to lets the sweep work while new textures still
 /// have room.
-pub(crate) fn gap_on() -> bool {
-    crate::toggled!("VICTORY_VRAM_GAP")
+pub(crate) const fn gap_on() -> bool {
+    true
 }
 
 /// The least number of points between the two lines ([`lines_for`]). The
@@ -215,8 +215,8 @@ pub(crate) fn evacuate_on() -> bool {
 /// (`VICTORY_KEEP_LEVELS`) or is filled from title memory, and the slots
 /// that show the old one show it until then. The old one goes when the last
 /// slot and list let it go, and its block with it.
-pub(crate) fn repack_on() -> bool {
-    crate::toggled!("VICTORY_POOL_REPACK")
+pub(crate) const fn repack_on() -> bool {
+    true
 }
 
 /// Since the start: copies moved out of sparse blocks ([`repack_order`]),
@@ -342,8 +342,8 @@ pub(crate) fn plan(budget: u64, used: u64, usable: u64, kept: u64, pending: u64,
 /// the next. In play-20261128-164643-fast-softpages it held 3,036 MB of
 /// texture levels while the blocks held 3,380 MB of copies, and of 257,313
 /// copies the sweep let go of by blocks and age 112,771 were made again.
-pub(crate) fn title_frees() -> bool {
-    crate::toggled!("VICTORY_VRAM_TITLE_FREES")
+pub(crate) const fn title_frees() -> bool {
+    true
 }
 
 /// What the title has of the memory a copy was filled from: the levels the
@@ -582,8 +582,8 @@ static CHANGES: AtomicU64 = AtomicU64::new(0);
 ///   through (`texture::alias`), and up to 64 MB of spare batch buffers;
 /// - of the PC's memory 584 MB of what submissions send (`host::send`; one
 ///   buffer of 512 MB), and 896 MB of staging blocks for 74 MB of staging.
-pub(crate) fn trim_idle() -> bool {
-    crate::toggled!("VICTORY_TRIM_IDLE")
+pub(crate) const fn trim_idle() -> bool {
+    true
 }
 
 /// How long something of ours must have been unused to go ([`trim_idle`]).

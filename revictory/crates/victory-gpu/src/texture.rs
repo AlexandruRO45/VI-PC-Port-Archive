@@ -116,8 +116,8 @@ pub(crate) struct Staging {
 /// A/B-able with `VICTORY_AB=<s>,VICTORY_KEEP_LEVELS`). While the player
 /// drives about 38 host copies a second are replaced, each detiled and
 /// uploaded whole again.
-pub(crate) fn keep_levels() -> bool {
-    crate::toggled!("VICTORY_KEEP_LEVELS")
+pub(crate) const fn keep_levels() -> bool {
+    true
 }
 
 /// Since the start, of the host copies that replaced one with fewer levels
@@ -809,9 +809,8 @@ fn no_wait() -> bool {
 /// 2,382 had zeros in the first level shown; 137 of that frame's 787 repeated
 /// uploads put zeros over a filled level (run pic1-1; 68,700 refreshes left
 /// in the 150 s of world of run play1).
-fn fill_unlocked() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_FILL").is_none_or(|v| v != "0"))
+const fn fill_unlocked() -> bool {
+    true
 }
 
 /// Since the last frame-rate line, with [`no_wait`]: refreshes that read
@@ -1275,16 +1274,8 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
 /// copy was recorded after the upload was asked for and submitted before it
 /// ([`GpuWritten`]). Off, a texture the host copied into is not uploaded
 /// again from the copy's recording on, and nothing else is kept.
-pub(crate) fn keep_gpu_written() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = std::env::var("VICTORY_KEEP_GPU_WRITTEN").map_or(true, |v| v.trim() != "0");
-        tracing::info!(
-            on,
-            "uploads over textures the host GPU wrote since they were asked for are left out (VICTORY_KEEP_GPU_WRITTEN)"
-        );
-        on
-    })
+pub(crate) const fn keep_gpu_written() -> bool {
+    true
 }
 
 /// What lists' copies and resolves write of a host copy on the host GPU, a
@@ -2446,10 +2437,6 @@ fn staged_from(resource: This) -> u32 {
 /// byte, and a texture uploaded again costs a staging buffer, a detiling and
 /// a copy more than this look.) `VICTORY_TEXTURE_SAME=0`: not asked.
 pub(crate) fn unchanged(resource: This, first: u32) -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_SAME").is_none_or(|v| v != "0")) {
-        return false;
-    }
     let Some(copy) = crate::resource::made_copy(resource) else {
         return false;
     };
@@ -2554,15 +2541,29 @@ pub(crate) fn holds_at(resource: This, address: u64, first: u32) -> HeldThere {
     } else {
         (size, held)
     };
-    let mut read = vec![0u8; size];
-    held_there(crate::host::read_there(address as *const u8, &mut read), &read, held)
+    thread_local! {
+        static HOLDS_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    HOLDS_SCRATCH.with(|cell| {
+        let mut scratch = cell.borrow_mut();
+        if scratch.len() < size {
+            scratch.resize(size, 0);
+        }
+        let read = &mut scratch[..size];
+        let res = held_there(crate::host::read_there(address as *const u8, read), read, held);
+        if scratch.capacity() > (4 << 20) {
+            scratch.clear();
+            scratch.shrink_to(4 << 20);
+        }
+        res
+    })
 }
 
 /// Whether a texture moved to a place with fewer of its levels is told by
 /// those alone (`VICTORY_MOVED_LEVELS`, on; `0`: by all its copy was filled
 /// with, as before; A/B-able).
-fn moved_levels() -> bool {
-    crate::toggled!("VICTORY_MOVED_LEVELS")
+const fn moved_levels() -> bool {
+    true
 }
 
 /// [`holds_at`] once `got` bytes of `read` were there.
@@ -2752,7 +2753,7 @@ fn mapped_bytes_cached(start: usize, len: usize, ask: impl FnOnce() -> u64) -> u
     thread_local! {
         static KEPT: std::cell::RefCell<Kept> = std::cell::RefCell::new(Kept::new());
     }
-    if crate::soft::streaming_1155() || !crate::toggled!("VICTORY_MAPPED_CACHE") {
+    if crate::soft::streaming_1155() {
         return ask();
     }
     let (frame, changes) = (crate::frame::current(), crate::watch::changes());

@@ -168,7 +168,7 @@ and which buffers' bytes the CPU wrote before each submission (and where in
 
 What the face network makes of its controls, for example (capture-1: the
 face's 160 controls are halves 800 to 959 of #56405). Captures recorded before
-the sizes of views in tables were entered (`VICTORY_TABLE_SIZES`) show the face
+the sizes of views in tables were entered show the face
 at rest whatever its controls: of it only lashes, brow hair and eyes move. Their
 skin moves with the head's skinning shader (`36e010b53acffd77`) translated
 again with `VICTORY_SIZE_FROM_TABLE=0` (`--retranslate`, then `--shaders`):
@@ -187,7 +187,7 @@ The `--diverge` family runs the recorded copies without the merge.
   makes global ones) are recorded and replayed as they were; layouts they give
   textures are not followed as states are. Captures made before this have
   them under "not recorded"; such a capture replays without those waits.
-- Memory the host made not resident (`VICTORY_WAIT_RESIDENT`) is made
+- Memory the host made not resident is made
   resident.
 - Not kept: contents of multisampled textures, of textures in memory the CPU
   sees, and of texture levels over 256 MB; resources of other queues' work.

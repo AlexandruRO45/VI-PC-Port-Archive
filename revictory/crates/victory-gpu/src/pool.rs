@@ -216,9 +216,8 @@ fn now() -> u64 {
     crate::host::now_ms()
 }
 
-pub(crate) fn on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_POOL").is_none_or(|v| v != "0"))
+pub(crate) const fn on() -> bool {
+    true
 }
 
 /// How many blocks of textures are made ahead, so that one has been there
@@ -759,8 +758,8 @@ pub(crate) fn block_of(texture: &ID3D12Resource) -> Option<usize> {
 /// over every block, and no block empty: 5,248 MB of blocks for 2,526 MB of
 /// textures in session play-20261127-022645, while the card stood over the
 /// budget the system gave.
-fn fullest_first() -> bool {
-    crate::toggled!("VICTORY_POOL_FULLEST")
+const fn fullest_first() -> bool {
+    true
 }
 
 /// Part of a block of mapped upload memory, back in the pool when dropped.
@@ -885,13 +884,8 @@ unsafe extern "system" fn release(this: *mut c_void) -> u32 {
 /// first level of 32 KiB from there ends 0x2000 past the piece. Why the card
 /// faulted there is not proven; textures at 64 KiB multiples have none of
 /// that, for some memory (at most 60 KiB a small texture).
-fn small_placement() -> bool {
-    #[cfg(feature = "diagnostics")]
-    if let Some(on) = crate::ab::pick("VICTORY_POOL_SMALL") {
-        return on;
-    }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_POOL_SMALL").is_none_or(|v| v != "0"))
+const fn small_placement() -> bool {
+    true
 }
 
 /// Diagnostics: whether the card reads a pooled texture inside the piece it

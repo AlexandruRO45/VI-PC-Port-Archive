@@ -345,8 +345,8 @@ fn rest() -> u32 {
 /// reserved words, the payload's address), though the signature is the
 /// plain mesh one. That the console reads the count alone there too is
 /// inferred from that and from the direct dispatch.
-fn one_dim() -> u32 {
-    u32::from(std::env::var("VICTORY_MESH_ONE_DIM").map_or(true, |v| v != "0"))
+const fn one_dim() -> u32 {
+    1
 }
 
 /// The clamp compiled from `source` (ours, or in the benchmark the one it
