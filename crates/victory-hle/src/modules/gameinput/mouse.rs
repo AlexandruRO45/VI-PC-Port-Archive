@@ -806,6 +806,10 @@ pub(super) fn sample_for_frame(base: PadState) -> PadState {
         let in_map = victory_loader::keyboard_events::IN_MAP.load(Relaxed);
         let in_wheel = victory_loader::keyboard_events::IN_WHEEL.load(Relaxed);
         let mut pad = base;
+        // (The wheel first, as `State::poll` has it.)
+        if in_wheel {
+            return pad;
+        }
         if in_menu {
             if in_map {
                 if right_x.abs() > pad.left_x.abs() {
@@ -815,9 +819,6 @@ pub(super) fn sample_for_frame(base: PadState) -> PadState {
                     pad.left_y = right_y;
                 }
             }
-            return pad;
-        }
-        if in_wheel {
             return pad;
         }
         // Never clobber an active physical gamepad's right stick with zero mouse delta.

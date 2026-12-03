@@ -11,9 +11,9 @@
 //!
 //! `F1` opens a settings menu over the panel's place (`VICTORY_MENU=0` turns
 //! it off): Up/Down select, Left/Right change, Delete clears, `F1` or
-//! Esc closes. It edits the README's `run.conf` settings, saved at once to
-//! `VICTORY_MENU_FILE` (`run.sh` sources it after `run.conf`); they apply at
-//! the next start. The game still receives the keys while the menu is open.
+//! Esc closes. It shows and edits the README's settings in `run.conf`
+//! (`VICTORY_MENU_FILE`), saved at once; they apply at the next start. The
+//! game still receives the keys while the menu is open.
 //!
 //! Renders real anti-aliased monospace TrueType text (`DejaVu Sans Mono` via GDI
 //! into a 32-bit memory DIB) and alpha-blends it into a corner of the swapchain
@@ -314,8 +314,15 @@ fn menu_file() -> Option<std::path::PathBuf> {
 /// that `run.sh` answers by starting it again with them.
 fn leave(m: &menu::Menu, restart: bool) {
     if let Some(file) = menu_file() {
-        let flag = || std::fs::write(menu::restart_flag(&file), "");
-        if let Err(e) = m.save(&file).and_then(|()| if restart { flag() } else { Ok(()) }) {
+        let flag = || {
+            if !restart {
+                return Ok(());
+            }
+            let state = menu::state_dir().unwrap_or_default();
+            std::fs::create_dir_all(&state)?;
+            std::fs::write(menu::restart_flag(&state), "")
+        };
+        if let Err(e) = m.save(&file).and_then(|()| flag()) {
             tracing::warn!(error = %e, "menu: not leaving, the settings or the flag were not written");
             return;
         }
@@ -367,6 +374,7 @@ impl MenuKeys {
                         std::env::var_os("VICTORY_MENU_DEFS").unwrap_or_default(),
                     ),
                     &menu_file().unwrap_or_default(),
+                    &menu::state_dir().unwrap_or_default(),
                 ))
             };
         } else if let Some(m) = guard.as_mut() {
@@ -570,7 +578,7 @@ impl CpuClock {
     }
 }
 
-fn process_memory() -> (u64, u64) {
+pub(super) fn process_memory() -> (u64, u64) {
     use windows_sys::Win32::System::ProcessStatus::{
         K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
     };
