@@ -145,6 +145,53 @@ $options = @{
                 self.assertNotRegex(args, r"(?:^| )-MotionBlur(?: |$)")
 
     @unittest.skipUnless(POWERSHELL, "requires PowerShell")
+    def test_nvidia_menu_restart_replays_more(self) -> None:
+        """SAVE AND RESTART starts the script again with LEONIDA_MENU_ARGS: the -More table (the launcher's options,
+        LEONIDA_FG_WITH_RT) comes back with it, quotes included, and a value the F1 menu saved wins there."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            launcher = scripts / NVIDIA_LAUNCHER.name
+            shutil.copyfile(NVIDIA_LAUNCHER, launcher)
+            executable = root / "synthetic title.exe"
+            executable.touch()
+            (root / "leonida-settings.txt").write_text("LEONIDA_FG_LIMIT_FPS=90\n", encoding="utf-8")
+
+            command = r"""
+$ErrorActionPreference = 'Stop'
+function Get-CimInstance {
+    param([string]$ClassName)
+    if ($ClassName -ne 'Win32_OperatingSystem') { throw "Unexpected CIM query: $ClassName" }
+    [pscustomobject]@{ BuildNumber = '26100' }
+}
+$quoted = $env:TEST_QUOTED
+$more = @{ LEONIDA_FG_WITH_RT = '1'; LEONIDA_FG_LIMIT_FPS = '60'; LEONIDA_TEST_QUOTED = $quoted }
+$first = & $env:TEST_NVIDIA_LAUNCHER -Exe $env:TEST_NVIDIA_EXE -DryRun -NoDlss -NoPrecompile -WindowsBarMB 0 -More $more
+$first | Where-Object { $_ -like 'LEONIDA_FG_*' } | ForEach-Object { "first $_" }
+$replay = ($first | Where-Object { $_ -like 'LEONIDA_MENU_ARGS=*' }) -replace '^LEONIDA_MENU_ARGS=', ''
+$again = & ([scriptblock]::Create("& '$($env:TEST_NVIDIA_LAUNCHER -replace "'", "''")' $replay -DryRun"))
+$again | Where-Object { $_ -like 'LEONIDA_FG_*' } | ForEach-Object { "again $_" }
+if ($again -contains "LEONIDA_TEST_QUOTED=$quoted") { 'again quoted value kept' }
+"""
+            env = {name: value for name, value in os.environ.items() if not name.upper().startswith("LEONIDA_")}
+            env.update(TEST_NVIDIA_LAUNCHER=str(launcher), TEST_NVIDIA_EXE=str(executable),
+                       TEST_QUOTED="it's ’ $(x) ; }")
+            result = subprocess.run(
+                [POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command],
+                env=env, capture_output=True, encoding="utf-8", errors="replace", timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            lines = [line.strip() for line in result.stdout.splitlines()]
+            # The command line's -More wins over the menu at a normal start ...
+            self.assertIn("first LEONIDA_FG_LIMIT_FPS=60", lines, result.stdout)
+            self.assertIn("first LEONIDA_FG_WITH_RT=1", lines, result.stdout)
+            # ... and on the restart the table is back, while the menu's saved value stands.
+            self.assertIn("again LEONIDA_FG_WITH_RT=1", lines, result.stdout)
+            self.assertIn("again LEONIDA_FG_LIMIT_FPS=90", lines, result.stdout)
+            self.assertIn("again quoted value kept", lines, result.stdout + result.stderr)
+
+    @unittest.skipUnless(POWERSHELL, "requires PowerShell")
     def test_nvidia_frame_generation_with_ray_tracing(self) -> None:
         """Frame generation with hardware ray tracing: kept (and LEONIDA_FG_WITH_RT=1 set for the runtime's guard)
         except on the Series X profile under 20 GB of video memory; -More LEONIDA_FG_WITH_RT=1 keeps it there too,

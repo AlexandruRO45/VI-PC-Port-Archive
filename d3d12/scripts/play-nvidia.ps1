@@ -657,7 +657,9 @@ if (-not $DryRun -and $menu.Count -ne $menuRead) {
 }
 # Leonida: the runs write down the pipelines the title creates (pipeline/known.rs), for the precompile below.
 if (-not $NoPrecompile) { $settings.LEONIDA_PIPELINE_BOOK = '1' }
-foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
+# -More wins over the menu, except on a SAVE AND RESTART: there it is the start before's -More again, and a value
+# the menu saved for the same setting was chosen after it.
+foreach ($k in $More.Keys) { if (-not ($MenuRestart -and $menu.Contains($k))) { $settings[$k] = $More[$k] } }
 # DLSS only where it can be: a menu choice of it without the files or the build falls back to the stretch
 # (Series X: to the title's own upscaler, which is sharper than a stretch to 3840x2160).
 if ($settings.LEONIDA_UPSCALE -eq 'dlss' -and -not $dlssCan) {
@@ -770,6 +772,13 @@ foreach ($s in 'Resolution', 'Lowest', 'Dlss', 'FrameGen', 'Aspect', 'PresentSca
     if ($PSBoundParameters[$s]) { $again += "-$s '$($PSBoundParameters[$s] -replace "'", "''")'" }
 }
 if ($PSBoundParameters.ContainsKey('WindowsBarMB')) { $again += "-WindowsBarMB $WindowsBarMB" }
+# -More too (the launcher's frame limit and advanced options, LEONIDA_FG_WITH_RT ...): without it a SAVE AND RESTART
+# started the game without them. The menu runs these words with -Command, so the table goes as a PowerShell literal,
+# every quote doubled (PowerShell takes the typographic single quotes U+2018 to U+201B for ' too).
+if ($More.Count) {
+    $quote = { param($text) "'" + ([regex]::Replace("$text", '[''\u2018-\u201B]', '$0$0')) + "'" }
+    $again += '-More @{' + (@($More.Keys | Sort-Object | ForEach-Object { "$(& $quote $_)=$(& $quote $More[$_])" }) -join '; ') + '}'
+}
 # The menu's SAVE AND RESTART starts this script again with these switches, the ones this start was given (not the
 # settings they made), and -MenuRestart: the menu's values, saved after these switches were typed, win over them there
 # (see "What the F1 menu saved" above). Without it a typed -Resolution would undo the scale the menu had just saved.
