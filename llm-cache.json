@@ -1880,20 +1880,6 @@
       "test_tier": 2,
       "testing_hint": "Run XCL_DRED=1 over repeated sessions exercising sparse upload/readback, texture uploads, and present, and confirm no XCL thread freeze. Check that DRED breadcrumb buffers are still released."
     },
-    "3725:ad7c0a897110adad4fa038f7051f6020c8f018ef": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The new test is cut off mid-statement at the end of the diff, so the test module may not compile as submitted.",
-        "The summary mentions a budget test on a distinct view size, but no such test appears in the changed file.",
-        "Paged fingerprints now read through page mappings every frame (up to 96 KiB per texture); the added runtime cost under many resident paged t"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify that a paged texture written after a zeroed upload, in a page moved to a physical location, is re-uploaded at a milestone. Also check that at most 32 paged fingerprints run per frame and that partial uploads do no"
-    },
     "3727:7d99466f5ec5feaa94843440e111c096e9c170fd": {
       "gpu_targets": [
         "nvidia",

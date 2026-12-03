@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T11:43:10Z",
+  "generated_at": "2026-12-03T11:49:44Z",
   "counts": {
     "total_open_scanned": 900,
-    "gate_passing_candidates": 432,
-    "needing_tests": 161,
+    "gate_passing_candidates": 431,
+    "needing_tests": 160,
     "ready_to_merge": 14,
-    "llm_cached": 161,
+    "llm_cached": 160,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -416,39 +416,6 @@
         "New unit test hand-inserts fence marks and signals the fence on the CPU, so it does not exercise real GPU completion ordering.",
         "note_copy_scratch_budget logs only once per process, so later budget exhaustion events are silent in logs.",
         "Smoke run is claimed on one GPU model only; no coverage is stated for other vendors or drivers."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3725,
-      "title": "D3D12.X: streamed textures read through their pages are rechecked there",
-      "url": "https://github.com/xcl-dev/xcl/pull/3725",
-      "author": "Lakanya",
-      "base": "main",
-      "head_sha": "ad7c0a897110adad4fa038f7051f6020c8f018ef",
-      "updated_at": "2026-12-03T10:09:58Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "AAsobu"
-      ],
-      "disagrees": true,
-      "testing_hint": "Verify that a paged texture written after a zeroed upload, in a page moved to a physical location, is re-uploaded at a milestone. Also check that at most 32 paged fingerprints run per frame and that partial uploads do no",
-      "red_flags": [
-        "The new test is cut off mid-statement at the end of the diff, so the test module may not compile as submitted.",
-        "The summary mentions a budget test on a distinct view size, but no such test appears in the changed file.",
-        "Paged fingerprints now read through page mappings every frame (up to 96 KiB per texture); the added runtime cost under many resident paged t"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
