@@ -1,15 +1,15 @@
 # xcl GitHub export
 
-Issues, pull requests and comments from `ivall/xcl`, exported from the GitHub REST API on 2026-12-02.
+Issues, pull requests and comments from `ivall/xcl`, exported from the GitHub REST API on 2026-12-03.
 
 Each file in `data/` is gzipped JSON Lines: one API object per line, unchanged.
 
 | File | Contents | Items |
 |---|---|---|
-| `issues_and_prs.jsonl.gz` | every issue and PR (title, body, labels, state, author) | 1,302 |
-| `pulls.jsonl.gz` | PR details (head and base branch, merge state) | 3,075 |
-| `issue_comments.jsonl.gz` | conversation comments on issues and PRs | 25,190 |
-| `review_comments.jsonl.gz` | inline code-review comments | 660 |
+| `issues_and_prs.jsonl.gz` | every issue and PR (title, body, labels, state, author) | 1,303 |
+| `pulls.jsonl.gz` | PR details (head and base branch, merge state) | 3,082 |
+| `issue_comments.jsonl.gz` | conversation comments on issues and PRs | 25,273 |
+| `review_comments.jsonl.gz` | inline code-review comments | 670 |
 | `labels.jsonl.gz` | labels | 36 |
 
 Not included: PR approval reviews and images attached to comments (only their links).
