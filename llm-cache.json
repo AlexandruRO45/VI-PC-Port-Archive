@@ -1896,20 +1896,6 @@
       "test_tier": 3,
       "testing_hint": "With XCL_GPU_DETILE=1, verify GPU-detiled output is byte-identical to CPU detiling for 1, 2, 4, 8, and 16-byte elements on pieces above the min-bytes threshold. Confirm the default-off path is unchanged."
     },
-    "3653:5c963d8fe94168b1e5ff1855ce09978300c6c9b5": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated mid-expression (`views.0.ins`), so the reserve_runtime and view-tracking logic cannot be fully verified from this excerpt.",
-        "New recomp test returns early via skip_test when the coherent window is not 3, which can silently drop coverage on default 16-window runs.",
-        "Shared XCL_MIRROR_MB budget (default 4096 MiB) may be contended by large whole-range asks against multi-GiB overflow reservations, as the PR"
-      ],
-      "test_tier": 2,
-      "testing_hint": "With XCL_UMA_WINDOWS=16, confirm trailing windows are write-watched view windows and overflow MEM_GRAPHICS buffers read back non-zero. Run with the default and XCL_SPARSE_WINDOWS=3, and check the sparse test runs rather "
-    },
     "3654:29440ec740c65458b9421a107d78aac9a1a8cdbd": {
       "gpu_targets": [
         "amd"
