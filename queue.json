@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T10:29:43Z",
+  "generated_at": "2026-12-03T10:36:20Z",
   "counts": {
     "total_open_scanned": 902,
     "gate_passing_candidates": 431,
@@ -2920,6 +2920,33 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 915,
+      "title": "Launcher: explain when WARP is selected explicitly",
+      "url": "https://github.com/xcl-dev/xcl/pull/915",
+      "author": "MajorUnfazed",
+      "base": "main",
+      "head_sha": "15a9aa3395efeafe5614ef65324715c5042de3f9",
+      "updated_at": "2026-12-03T10:34:48Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the xcl preflight unit tests. With XCL_ADAPTER=warp or d3d12_adapter=\"warp\", confirm the 'selected in the adapter settings' warning and fix text appear, and that automatic WARP fallback still shows the original messa",
+      "red_flags": [
+        "Gpu now uses ..Default::default(), but the diff does not show a Default derive on the struct; confirm it exists",
+        "Fix text suggests setting d3d12_adapter to \"auto\"; confirm that value is valid in the config parser"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3734,
       "title": "D3D12.X: retain reserved backing through the final tile mapping",
       "url": "https://github.com/xcl-dev/xcl/pull/3734",
@@ -5103,31 +5130,6 @@
         "Diff and test bodies are truncated (llvm_gfx10_buffer_text cuts off mid-loop), so the full change cannot be verified from the excerpt",
         "Intentional deviation from LLVM for LDS loads keeps the data register, so per-line LLVM matching tests will not fully pass for that family",
         "Flat test reads gfx1030_new.txt and the corpus files are assumed present; missing data would fail the count asserts"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 915,
-      "title": "Launcher: explain when WARP is selected explicitly",
-      "url": "https://github.com/xcl-dev/xcl/pull/915",
-      "author": "MajorUnfazed",
-      "base": "main",
-      "head_sha": "15a9aa3395efeafe5614ef65324715c5042de3f9",
-      "updated_at": "2026-12-03T10:27:05Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the xcl preflight unit tests. With XCL_ADAPTER=warp or d3d12_adapter=\"warp\", confirm the 'selected in the adapter settings' warning and fix text appear, and that automatic WARP fallback still shows the original messa",
-      "red_flags": [
-        "Gpu now uses ..Default::default(), but the diff does not show a Default derive on the struct; confirm it exists",
-        "Fix text suggests setting d3d12_adapter to \"auto\"; confirm that value is valid in the config parser"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
