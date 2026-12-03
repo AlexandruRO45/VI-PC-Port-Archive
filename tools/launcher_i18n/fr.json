@@ -397,5 +397,7 @@
   "AMD's FidelityFX files": "les fichiers FidelityFX d'AMD",
   "Not every file could be downloaded: the game starts without them (Tools can fetch them later).": "Tous les fichiers n'ont pas pu être téléchargés : le jeu démarre sans eux (Outils peut les récupérer plus tard).",
   "AMD's FSR 3 files are not here yet: PLAY downloads them first (about 29 MB).": "Les fichiers FSR 3 d'AMD ne sont pas encore là : PLAY les télécharge d'abord (environ 29 Mo).",
-  "AMD's FSR 3 files are not here, so FSR 3 stays off: Tools > Fetch AMD FidelityFX files.": "Les fichiers FSR 3 d'AMD ne sont pas là, donc FSR 3 reste désactivé : Outils > Récupérer les fichiers AMD FidelityFX."
+  "AMD's FSR 3 files are not here, so FSR 3 stays off: Tools > Fetch AMD FidelityFX files.": "Les fichiers FSR 3 d'AMD ne sont pas là, donc FSR 3 reste désactivé : Outils > Récupérer les fichiers AMD FidelityFX.",
+  "{path} is a drive's root.": "{path} est la racine d'un disque.",
+  "{path} holds or is inside {folder}: it is not deleted. Clear it by hand if you are sure.": "{path} contient {folder} ou se trouve dedans : il n'est pas supprimé. Videz-le à la main si vous êtes sûr."
 }

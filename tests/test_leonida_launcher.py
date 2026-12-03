@@ -1012,6 +1012,53 @@ class NoControlCharactersTests(unittest.TestCase):
         self.assertEqual(found, [])
 
 
+class CacheDirGuardTests(unittest.TestCase):
+    """Clear shader cache with an Advanced LEONIDA_CACHE_DIR (review of #3272, P1): a relative value is made absolute
+    from where the runtime starts, and a path that holds or sits in the saves, the game, Mandy's folder, the data
+    folder or the home folder, or a drive's root, is never deleted."""
+
+    def settings(self, tmp, cache):
+        return launcher.normalise({"data_dir": os.path.join(tmp, "Data"), "game_dir": os.path.join(tmp, "Game"),
+                                   "advanced": f"LEONIDA_CACHE_DIR={cache}"})
+
+    def test_relative_is_made_absolute_from_where_the_runtime_starts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = self.settings(tmp, "my-cache")
+            self.assertEqual(launcher.shader_cache_dir(s, windows=True),
+                             os.path.normpath(os.path.join(launcher.REPO, "d3d12", "my-cache")))
+            self.assertEqual(launcher.shader_cache_dir(s, windows=False),
+                             os.path.normpath(os.path.join(launcher.REPO, "my-cache")))
+            # Inside Mandy's own folder: refused, nothing deleted.
+            done, message = launcher.clear_shader_cache(s, running=lambda: False, windows=True)
+            self.assertFalse(done)
+            self.assertIn("not deleted", message)
+
+    def test_overlapping_folders_are_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for rel in ("Data/data/saves/x/0", "Game/game_scarlett_master.exe", "elsewhere/cache/a.bin"):
+                path = os.path.join(tmp, *rel.split("/"))
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                open(path, "wb").close()
+            for cache in (os.path.join(tmp, "Data"), os.path.join(tmp, "Data", "data"),
+                          os.path.join(tmp, "Data", "data", "saves"), os.path.join(tmp, "Game"),
+                          os.path.join(tmp, "Game", "sub"), tmp, launcher.REPO,
+                          os.path.join(launcher.REPO, "d3d12"), os.path.expanduser("~"),
+                          os.path.abspath(os.sep)):
+                s = self.settings(tmp, cache)
+                done, message = launcher.clear_shader_cache(s, running=lambda: False, windows=True)
+                self.assertFalse(done, cache)
+                self.assertTrue(os.path.isfile(os.path.join(tmp, "Data", "data", "saves", "x", "0")), cache)
+                self.assertTrue(os.path.isfile(os.path.join(tmp, "Game", "game_scarlett_master.exe")), cache)
+            # A cache of its own elsewhere is cleared.
+            s = self.settings(tmp, os.path.join(tmp, "elsewhere", "cache"))
+            done, message = launcher.clear_shader_cache(s, running=lambda: False, windows=True)
+            self.assertTrue(done, message)
+            self.assertFalse(os.path.exists(os.path.join(tmp, "elsewhere", "cache")))
+            # The default cache beside the saves stays allowed.
+            self.assertIsNone(launcher.cache_dir_problem(os.path.join(tmp, "Data", "cache-2"),
+                                                         launcher.normalise({"data_dir": os.path.join(tmp, "Data")})))
+
+
 class OutputPumpTests(unittest.TestCase):
     """Issue #3175: with -Log off the runtime's stderr comes through the pipe, and the window's pump drained the whole
     queue in one turn with one insert per line, so the window stopped answering clicks while it caught up."""

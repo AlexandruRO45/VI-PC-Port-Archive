@@ -1789,7 +1789,11 @@ def shader_cache_dir(settings: dict, windows: bool = WINDOWS, environ=None) -> s
     # value; the environment of play-linux.sh), so the cache PLAY uses is that one (review of #3272).
     typed = parse_advanced(settings.get("advanced", ""))[0].get("LEONIDA_CACHE_DIR", "").strip()
     if typed:
-        return typed
+        # Relative to where the runtime starts: play-nvidia.ps1 pushes into d3d12\ before it (Windows), the launcher
+        # starts play-linux.sh in the checkout (Linux). One absolute path for the confirmation and the deletion
+        # (review of #3272).
+        base = os.path.join(REPO, "d3d12") if windows else REPO
+        return os.path.normpath(os.path.join(base, os.path.expanduser(typed)))
     if windows:
         return os.path.join(data_root(settings), SHADER_CACHE)
     env = os.environ if environ is None else environ
@@ -1819,12 +1823,42 @@ def size_text(n: int) -> str:
     return f"{n} B"
 
 
+def _inside(path: str, folder: str) -> bool:
+    """Whether `path` is `folder` or under it (both made absolute, links resolved, case as the system compares)."""
+    a, b = (os.path.normcase(os.path.realpath(x)) for x in (path, folder))
+    try:
+        return os.path.commonpath([a, b]) == b
+    except ValueError:   # other drives
+        return False
+
+
+def cache_dir_problem(path: str, settings: dict, windows: bool = WINDOWS) -> str | None:
+    """Why `path` must not be deleted as the shader cache, or None. Clear shader cache deletes it whole, and an
+    Advanced LEONIDA_CACHE_DIR makes it whatever was typed: a drive's root, the home folder, or a folder that holds or
+    sits in the saves, the game, Mandy's own folder or the data folder is refused (review of #3272)."""
+    full = os.path.realpath(path)
+    if os.path.dirname(full) == full:
+        return t("{path} is a drive's root.", path=full)
+    guarded = [(os.path.expanduser("~"), False), (REPO, True), (settings.get("game_dir", "").strip(), True),
+               (os.path.join(data_root(settings), "data"), True), (data_root(settings), False)]
+    for folder, both_ways in guarded:
+        if not folder:
+            continue
+        if _inside(folder, full) or (both_ways and _inside(full, folder)):
+            return t("{path} holds or is inside {folder}: it is not deleted. Clear it by hand if you are sure.",
+                     path=full, folder=os.path.realpath(folder))
+    return None
+
+
 def clear_shader_cache(settings: dict, running=None, windows: bool = WINDOWS) -> tuple[bool, str]:
     """Tools > Clear shader cache: deletes the data folder's cache-2 (shader_cache_dir), nothing else, the saves in
     <data>/data included; the next start makes it again. Refused while the game runs. (done, message)."""
     if (running or game_running)():
         return False, t("Close the game first: its cache is in use.")
     path = shader_cache_dir(settings, windows=windows)
+    problem = cache_dir_problem(path, settings, windows=windows)
+    if problem:
+        return False, problem
     if not os.path.isdir(path):
         return True, t("The shader cache is already empty.")
     try:
@@ -4915,6 +4949,10 @@ def run_gui() -> int:
                 messagebox.showinfo(t("Clear shader cache"), t("Close the game first: its cache is in use."))
                 return
             path = shader_cache_dir(self.settings)
+            problem = cache_dir_problem(path, self.settings)
+            if problem:
+                messagebox.showwarning(t("Clear shader cache"), problem)
+                return
             if not os.path.isdir(path):
                 messagebox.showinfo(t("Clear shader cache"), t("The shader cache is already empty."))
                 return
