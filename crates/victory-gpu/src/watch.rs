@@ -6270,6 +6270,26 @@ mod tests {
         }));
     }
 
+    #[test]
+    fn published_alias_defers_to_an_active_journal_writer() {
+        let _one = crate::watch::test_books::one_at_a_time();
+        let (section, one, two) = two_views(BLOCK);
+        writes(two, two + BLOCK, true).expect("first asking");
+        writes(two, two + BLOCK, true).expect("publish the view");
+        // Give every bucket a passing value. Only the publication state or
+        // an overlapping writer can now make the summary decline the check.
+        {
+            let _reader = read_journal();
+            assert!(summary_nothing_new(two, two + BLOCK, u64::MAX));
+        }
+        {
+            let _writer = journal_mut();
+            assert!(published(two, two + BLOCK));
+            assert!(!summary_nothing_new(two, two + BLOCK, u64::MAX));
+        }
+        drop_views(section, &[one, two], BLOCK);
+    }
+
     /// What shaders wrote, put in past the guards and told at one view, is
     /// told at the others, whose copies have not got it; and so is what we
     /// wrote while a submission's one asking stands.
@@ -6280,12 +6300,6 @@ mod tests {
         writes(two, two + BLOCK, true).expect("a view");
         let (before, _) = writes(two, two + BLOCK, true).expect("a view");
         assert!(published(two, two + BLOCK));
-        // Model the interval before landed_beside has recorded the alias.
-        // Its block remains published, but the summary is incomplete.
-        {
-            let _writer = journal_mut();
-            assert!(!summary_nothing_new(two, two + BLOCK, before));
-        }
         landed_beside(&[one / 4096 + 3], &[(one + 3 * 4096, 16)]);
         assert!(!summary_nothing_new(two, two + BLOCK, before));
         let (_, told) = writes(two, two + BLOCK, true).expect("a view");
