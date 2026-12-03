@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T14:28:15Z",
+  "generated_at": "2026-12-03T14:35:23Z",
   "counts": {
     "total_open_scanned": 901,
-    "gate_passing_candidates": 439,
-    "needing_tests": 166,
+    "gate_passing_candidates": 440,
+    "needing_tests": 167,
     "ready_to_merge": 15,
-    "llm_cached": 166,
+    "llm_cached": 167,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -3077,6 +3077,39 @@
         "sub_foldable only inspects the first two sources for zero literals and checks x == y on emitted names, so modifiers or zeros reaching a regi",
         "sub_ieee is emitted into every translated shader and the DXC args change globally, so rendering output across all translated programs is aff",
         "Driver-folding fix relies on AMD behavior reported from a single RX 9060 XT run, and the GPU test is gated by gpu_ready"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3745,
+      "title": "D3D12.X: preserve live texture aliases during L0 promotion",
+      "url": "https://github.com/xcl-dev/xcl/pull/3745",
+      "author": "jeroenhaentjens",
+      "base": "main",
+      "head_sha": "eced294121156fa9a83b0c1ca7e48155ba3a35ce",
+      "updated_at": "2026-12-03T14:25:21Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that render-target creation with XCL_TEXTURE_BUDGET=1 preserves live alias contents and overlap through promotion, and that deferred unmaps complete after reopening. Check native readbacks against expected data.",
+      "red_flags": [
+        "Diff is truncated mid-hunk in real.rs, so the native_queue_execute change and the vram_promotion module are not fully reviewable.",
+        "note_use() no longer returns early when use_again yields no items and now runs remap_if_unmapped before it, which changes the replay and sup",
+        "map_again falls back to clearing the mapped flag when remap fails, and the SUPERSEDED store moved relative to map_again, so the counter and "
       ],
       "triaged_by": "claude-haiku-5-5"
     },

@@ -2012,6 +2012,20 @@
       "test_tier": 2,
       "testing_hint": "With XCL_TEXTURE_BUDGET=1, confirm sampled texture creation and lazy mip uploads fall back correctly under local DXGI pressure, and that l0_phys_ram_guard_denials reports at powers of two. Also run with XCL_L0_MIN_FREE_P"
     },
+    "3745:eced294121156fa9a83b0c1ca7e48155ba3a35ce": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-hunk in real.rs, so the native_queue_execute change and the vram_promotion module are not fully reviewable.",
+        "note_use() no longer returns early when use_again yields no items and now runs remap_if_unmapped before it, which changes the replay and sup",
+        "map_again falls back to clearing the mapped flag when remap fails, and the SUPERSEDED store moved relative to map_again, so the counter and "
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify that render-target creation with XCL_TEXTURE_BUDGET=1 preserves live alias contents and overlap through promotion, and that deferred unmaps complete after reopening. Check native readbacks against expected data."
+    },
     "3778:6010258fb178ae6322517da55eca215c688f11a0": {
       "gpu_targets": [
         "nvidia",
