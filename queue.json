@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T12:56:34Z",
+  "generated_at": "2026-12-03T12:58:29Z",
   "counts": {
     "total_open_scanned": 900,
     "gate_passing_candidates": 434,
     "needing_tests": 162,
     "ready_to_merge": 14,
     "llm_cached": 162,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1758,6 +1758,37 @@
         "forget_resource locks RES and scans the whole map on every final release, even when diagnostics are off",
         "RES visibility changed to pub(super) so a test in real.rs can reach it; the map is shared global state",
         "Call ordering in res_release relative to #2436's park_recyclable and late_release::hold was resolved by hand in a rebase"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3027,
+      "title": "xcl run: dump the memory around an unhandled exception's pointers (XCL_FAULT_DUMP)",
+      "url": "https://github.com/xcl-dev/xcl/pull/3027",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "9d86cd4fb0db5e318f16db1096a21220cc54fe98",
+      "updated_at": "2026-12-03T12:57:17Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:docs-ci",
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_FAULT_DUMP=1, force an unhandled access violation and confirm xcl.log gets at most 300 dump lines per fault, after the crash report, for at most 2 faults. Confirm the switch is off by default.",
+      "red_flags": [
+        "The diff is truncated inside read_here(), so the fault_dump::log() entry point and its ReadProcessMemory error handling are not visible for ",
+        "The dump reads arbitrary title memory inside the unhandled-exception filter, so a hang or re-fault there is a risk; the code only mitigates ",
+        "The README warns that the log can contain stack and data contents, so the dump may expose sensitive memory in shared crash logs."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4388,35 +4419,6 @@
         "The unit test covers only the window_view helper, not the prepare_two_pass_stage bind path it changes",
         "The author says the changed path never triggers on their setup, so the fix is unexercised by any real test",
         "The #2920 reference is an unfinished quote, so the related issue is unclear"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3027,
-      "title": "xcl run: dump the memory around an unhandled exception's pointers (XCL_FAULT_DUMP)",
-      "url": "https://github.com/xcl-dev/xcl/pull/3027",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "9d86cd4fb0db5e318f16db1096a21220cc54fe98",
-      "updated_at": "2026-12-03T12:43:12Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:docs-ci",
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_FAULT_DUMP=1, force an unhandled access violation and confirm xcl.log gets at most 300 dump lines per fault, after the crash report, for at most 2 faults. Confirm the switch is off by default.",
-      "red_flags": [
-        "The diff is truncated inside read_here(), so the fault_dump::log() entry point and its ReadProcessMemory error handling are not visible for ",
-        "The dump reads arbitrary title memory inside the unhandled-exception filter, so a hang or re-fault there is a risk; the code only mitigates ",
-        "The README warns that the log can contain stack and data contents, so the dump may expose sensitive memory in shared crash logs."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
