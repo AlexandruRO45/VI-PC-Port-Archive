@@ -769,7 +769,8 @@ class LinuxPlayTests(unittest.TestCase):
         self.assertEqual(launcher.shader_cache_dir(settings, windows=False, environ={"HOME": "/h"}),
                          os.path.join("/h", ".local", "share", "leonida", "cache"))
         self.assertEqual(launcher.shader_cache_dir(settings, windows=False,
-                                                   environ={"LEONIDA_CACHE_DIR": "/c", "HOME": "/h"}), "/c")
+                                                   environ={"LEONIDA_CACHE_DIR": "/c", "HOME": "/h"}),
+                         os.path.normpath(os.path.join(launcher.REPO, "/c")))   # "/c" on Linux itself
         self.assertEqual(launcher.shader_cache_dir(settings, windows=True),
                          os.path.join("/ignored", launcher.SHADER_CACHE))
         script = (Path(launcher.REPO) / "scripts" / "play-linux.sh").read_text(encoding="utf-8")
@@ -1057,6 +1058,51 @@ class CacheDirGuardTests(unittest.TestCase):
             # The default cache beside the saves stays allowed.
             self.assertIsNone(launcher.cache_dir_problem(os.path.join(tmp, "Data", "cache-2"),
                                                          launcher.normalise({"data_dir": os.path.join(tmp, "Data")})))
+
+
+class RuntimeDirTests(unittest.TestCase):
+    """runtime_dir resolves LEONIDA_CACHE_DIR and LEONIDA_DATA_DIR as PLAY's runtime does (review of #3272): Advanced
+    first, Linux's inherited environment next, then each system's default; relative values from where the runtime
+    starts, ~ left as it is (the runtime does not expand it). Clear shader cache protects the effective saves."""
+
+    def test_inherited_and_typed_values_resolve_alike(self):
+        s = launcher.normalise({"data_dir": "/ignored"})
+        # Linux, inherited relative: from the checkout, as play-linux.sh's runtime sees it.
+        self.assertEqual(launcher.runtime_dir(s, "LEONIDA_CACHE_DIR", windows=False,
+                                              environ={"LEONIDA_CACHE_DIR": "rel", "HOME": "/h"}),
+                         os.path.normpath(os.path.join(launcher.REPO, "rel")))
+        # A typed ~ is not expanded: the runtime takes it literally, relative to where it starts.
+        typed = launcher.normalise({"advanced": "LEONIDA_CACHE_DIR=~/c"})
+        self.assertEqual(launcher.runtime_dir(typed, "LEONIDA_CACHE_DIR", windows=False, environ={"HOME": "/h"}),
+                         os.path.normpath(os.path.join(launcher.REPO, "~/c")))
+        self.assertEqual(launcher.runtime_dir(typed, "LEONIDA_CACHE_DIR", windows=True),
+                         os.path.normpath(os.path.join(launcher.REPO, "d3d12", "~/c")))
+        # Windows ignores an inherited value (play-d3d12.ps1 sets its own); Advanced wins there.
+        self.assertEqual(launcher.runtime_dir(s, "LEONIDA_DATA_DIR", windows=True,
+                                              environ={"LEONIDA_DATA_DIR": "/elsewhere"}),
+                         os.path.join("/ignored", "data"))
+
+    def test_the_effective_saves_are_protected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            xdg = os.path.join(tmp, "xdg")
+            saves = os.path.join(xdg, "leonida", "data")
+            os.makedirs(os.path.join(saves, "7952987A", "saves"))
+            s = launcher.normalise({"data_dir": os.path.join(tmp, "Data")})
+            env = {"XDG_DATA_HOME": xdg, "HOME": os.path.join(tmp, "home")}
+            # Linux default saves, and a cache typed onto them or their parent: refused.
+            for cache in (saves, os.path.join(xdg, "leonida")):
+                self.assertIsNotNone(launcher.cache_dir_problem(cache, s, windows=False, environ=env), cache)
+            # An Advanced LEONIDA_DATA_DIR elsewhere is protected too (both systems).
+            custom = os.path.join(tmp, "MySaves")
+            s2 = launcher.normalise({"data_dir": os.path.join(tmp, "Data"),
+                                     "advanced": f"LEONIDA_DATA_DIR={custom}"})
+            for windows in (True, False):
+                self.assertIsNotNone(launcher.cache_dir_problem(custom, s2, windows=windows, environ=env), windows)
+                self.assertIsNotNone(launcher.cache_dir_problem(os.path.join(custom, "x"), s2, windows=windows,
+                                                                environ=env), windows)
+            # The Linux default cache beside them stays allowed.
+            self.assertIsNone(launcher.cache_dir_problem(os.path.join(xdg, "leonida", "cache"), s, windows=False,
+                                                         environ=env))
 
 
 class OutputPumpTests(unittest.TestCase):

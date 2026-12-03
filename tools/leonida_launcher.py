@@ -1781,26 +1781,31 @@ def data_root(settings: dict) -> str:
 SHADER_CACHE = "cache-2"   # scripts/play-d3d12.ps1: LEONIDA_CACHE_DIR = <data>\cache-2 (made again at each start)
 
 
-def shader_cache_dir(settings: dict, windows: bool = WINDOWS, environ=None) -> str:
-    """The runtime's cache for PLAY's starts: translated shaders, pipelines, the title's prepared images. Windows:
-    play-d3d12.ps1's <data>\\cache-2. Linux: play-linux.sh's LEONIDA_CACHE_DIR, by default
-    ${XDG_DATA_HOME:-~/.local/share}/leonida/cache (the launcher passes no data folder there; review of #3272)."""
-    # LEONIDA_CACHE_DIR in the Advanced options goes to the runtime on both systems (-More over play-d3d12.ps1's own
-    # value; the environment of play-linux.sh), so the cache PLAY uses is that one (review of #3272).
-    typed = parse_advanced(settings.get("advanced", ""))[0].get("LEONIDA_CACHE_DIR", "").strip()
-    if typed:
-        # Relative to where the runtime starts: play-nvidia.ps1 pushes into d3d12\ before it (Windows), the launcher
-        # starts play-linux.sh in the checkout (Linux). One absolute path for the confirmation and the deletion
-        # (review of #3272).
-        base = os.path.join(REPO, "d3d12") if windows else REPO
-        return os.path.normpath(os.path.join(base, os.path.expanduser(typed)))
-    if windows:
-        return os.path.join(data_root(settings), SHADER_CACHE)
+def runtime_dir(settings: dict, key: str, windows: bool = WINDOWS, environ=None) -> str:
+    """The absolute folder the runtime uses for LEONIDA_CACHE_DIR or LEONIDA_DATA_DIR (the saves) when PLAY starts it,
+    resolved as the runtime does (leonida-core's config: the value as it is, no ~, relative to the folder it starts
+    in). Windows: Advanced's value (-More, over play-d3d12.ps1's), else <data>/cache-2 and <data>/data; the runtime
+    starts in d3d12/ (play-nvidia.ps1 pushes there). Linux: Advanced's value, else the launcher's own environment
+    (play-linux.sh keeps an inherited one), else ${XDG_DATA_HOME:-~/.local/share}/leonida/cache or /data; it starts in
+    the checkout (the launcher's working folder for PLAY). Review of #3272."""
+    name = {"LEONIDA_CACHE_DIR": "cache", "LEONIDA_DATA_DIR": "data"}[key]
     env = os.environ if environ is None else environ
-    if env.get("LEONIDA_CACHE_DIR"):
-        return env["LEONIDA_CACHE_DIR"]
+    value = parse_advanced(settings.get("advanced", ""))[0].get(key, "").strip()
+    if not value and not windows:
+        value = env.get(key, "")
+    if value:
+        base = os.path.join(REPO, "d3d12") if windows else REPO
+        return os.path.normpath(os.path.join(base, value))
+    if windows:
+        return os.path.join(data_root(settings), SHADER_CACHE if name == "cache" else "data")
     data = env.get("XDG_DATA_HOME") or os.path.join(env.get("HOME") or os.path.expanduser("~"), ".local", "share")
-    return os.path.join(data, "leonida", "cache")
+    return os.path.join(data, "leonida", name)
+
+
+def shader_cache_dir(settings: dict, windows: bool = WINDOWS, environ=None) -> str:
+    """The runtime's cache for PLAY's starts: translated shaders, pipelines, the title's prepared images
+    (runtime_dir's LEONIDA_CACHE_DIR: one absolute path for PLAY, the confirmation and the deletion)."""
+    return runtime_dir(settings, "LEONIDA_CACHE_DIR", windows, environ)
 
 
 def folder_size(path: str) -> int:
@@ -1832,15 +1837,18 @@ def _inside(path: str, folder: str) -> bool:
         return False
 
 
-def cache_dir_problem(path: str, settings: dict, windows: bool = WINDOWS) -> str | None:
+def cache_dir_problem(path: str, settings: dict, windows: bool = WINDOWS, environ=None) -> str | None:
     """Why `path` must not be deleted as the shader cache, or None. Clear shader cache deletes it whole, and an
     Advanced LEONIDA_CACHE_DIR makes it whatever was typed: a drive's root, the home folder, or a folder that holds or
     sits in the saves, the game, Mandy's own folder or the data folder is refused (review of #3272)."""
     full = os.path.realpath(path)
     if os.path.dirname(full) == full:
         return t("{path} is a drive's root.", path=full)
+    # The saves where PLAY really puts them (runtime_dir: Advanced's LEONIDA_DATA_DIR, Linux's own default or
+    # environment), and the launcher's data folder's too.
+    saves = runtime_dir(settings, "LEONIDA_DATA_DIR", windows, environ)
     guarded = [(os.path.expanduser("~"), False), (REPO, True), (settings.get("game_dir", "").strip(), True),
-               (os.path.join(data_root(settings), "data"), True), (data_root(settings), False)]
+               (saves, True), (os.path.join(data_root(settings), "data"), True), (data_root(settings), False)]
     for folder, both_ways in guarded:
         if not folder:
             continue
