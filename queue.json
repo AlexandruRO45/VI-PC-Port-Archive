@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T02:01:57Z",
+  "generated_at": "2026-12-03T02:08:56Z",
   "counts": {
     "total_open_scanned": 900,
     "gate_passing_candidates": 447,
@@ -1225,7 +1225,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "cb4b133553997f9061796a2cf5c6537e0521d424",
-      "updated_at": "2026-12-03T01:47:33Z",
+      "updated_at": "2026-12-03T02:06:38Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1324,7 +1324,7 @@
       "author": "bmjask",
       "base": "main",
       "head_sha": "630afdac479e44095356b32d466b7cf32b4d09c5",
-      "updated_at": "2026-12-02T23:13:33Z",
+      "updated_at": "2026-12-03T02:06:37Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1717,6 +1717,40 @@
         "Stacked on unmerged #3349; the null view is only a buffer once that lands, so this is not standalone-testable on main",
         "Diff is truncated in the console_heap.rs hunk; the full shared_heap write order cannot be verified from the provided text",
         "DXC-dependent test returns early via skip_test when DXC is absent, so the scalar flat-read assertion may silently not run"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3032,
+      "title": "D3D12.X: forget a released resource in the console heap's resource map",
+      "url": "https://github.com/xcl-dev/xcl/pull/3032",
+      "author": "Pipodi",
+      "base": "main",
+      "head_sha": "273cce7a519056021acd8a031c0ec88217722239",
+      "updated_at": "2026-12-03T02:06:55Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the new console_heap forget test and the extended release test in real.rs. With XCL_TRACE_FRAME set, confirm a released resource no longer resolves through the view-slot map and no GetDesc runs on it.",
+      "red_flags": [
+        "forget_resource locks RES and scans the whole map on every final release, even when diagnostics are off",
+        "RES visibility changed to pub(super) so a test in real.rs can reach it; the map is shared global state",
+        "Call ordering in res_release relative to #2436's park_recyclable and late_release::hold was resolved by hand in a rebase"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2529,7 +2563,7 @@
       "author": "tiagonleal",
       "base": "main",
       "head_sha": "3407d22183bda181f3d90f9122bb0a518d040c07",
-      "updated_at": "2026-12-02T23:25:29Z",
+      "updated_at": "2026-12-03T02:06:36Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4266,38 +4300,6 @@
         "The unit test covers only the window_view helper, not the prepare_two_pass_stage bind path it changes",
         "The author says the changed path never triggers on their setup, so the fix is unexercised by any real test",
         "The #2920 reference is an unfinished quote, so the related issue is unclear"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3032,
-      "title": "D3D12.X: forget a released resource in the console heap's resource map",
-      "url": "https://github.com/xcl-dev/xcl/pull/3032",
-      "author": "Pipodi",
-      "base": "main",
-      "head_sha": "273cce7a519056021acd8a031c0ec88217722239",
-      "updated_at": "2026-12-03T01:59:56Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new console_heap forget test and the extended release test in real.rs. With XCL_TRACE_FRAME set, confirm a released resource no longer resolves through the view-slot map and no GetDesc runs on it.",
-      "red_flags": [
-        "forget_resource locks RES and scans the whole map on every final release, even when diagnostics are off",
-        "RES visibility changed to pub(super) so a test in real.rs can reach it; the map is shared global state",
-        "Call ordering in res_release relative to #2436's park_recyclable and late_release::hold was resolved by hand in a rebase"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
