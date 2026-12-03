@@ -58,7 +58,6 @@
   "the runtime build": "a compilação do runtime",
   "PLAY": "JOGAR",
   "Runs your own copy of GTA VI · Unofficial": "Roda a sua própria cópia de GTA VI · Não oficial",
-  "{exe} is not in the game folder.\nChoose the folder of your own copy in Settings.": "{exe} não está na pasta do jogo.\nEscolha a pasta da sua própria cópia em Configurações.",
   "Something is already running. Stop it first.": "Algo já está em execução. Pare-o primeiro.",
   "Stopped with an error (code {code}).": "Parou com um erro (código {code}).",
   "Update Mandy": "Atualizar Mandy",
@@ -105,7 +104,6 @@
   "Open the screenshots folder": "Abrir a pasta de capturas de tela",
   "The F4 menu's screenshots, else the F9 captures": "As capturas de tela do menu F4; senão, as capturas F9",
   "This downloads about 70 MB from NVIDIA's GitHub (DLSS and Streamline, under NVIDIA's own licences).\n\nContinue?": "Isto baixa cerca de 70 MB do GitHub da NVIDIA (DLSS e Streamline, sob as licenças da própria NVIDIA).\n\nContinuar?",
-  "Choose your game folder in Settings": "Escolha a pasta do jogo em Configurações",
   "The game closed.": "O jogo fechou.",
   "Done.": "Concluído.",
   "Diagnostic run over: the logs folder is {folder}": "Execução de diagnóstico concluída: a pasta de logs é {folder}",
@@ -323,5 +321,8 @@
   "Git is not installed: install it with your package manager, then press Update Mandy again.": "O Git não está instalado: instale-o com o seu gerenciador de pacotes e clique de novo em Atualizar Mandy.",
   "This copy was downloaded as a zip, so it cannot update itself. Update Mandy makes this folder a git copy of the repository: it downloads the repository, keeps a copy of every file that differs in {folder}, puts the current version in their place, then rebuilds the runtime (a few minutes). Your settings, saves and builds are not touched.": "Esta cópia foi baixada como zip, então não consegue se atualizar. Atualizar Mandy transforma esta pasta em uma cópia git do repositório: baixa o repositório, guarda uma cópia de cada arquivo diferente em {folder}, coloca a versão atual no lugar deles e depois recompila o runtime (alguns minutos). Suas configurações, saves e compilações não são tocados.",
   "Git is not installed: it is installed first, with winget (Windows may ask for permission).": "O Git não está instalado: ele é instalado primeiro, com o winget (o Windows pode pedir permissão).",
-  "Continue?": "Continuar?"
+  "Continue?": "Continuar?",
+  "Where is your game?": "Onde está o seu jogo?",
+  "Choose the folder of your own copy, the one with {exe}.": "Escolha a pasta da sua própria cópia, a que tem {exe}.",
+  "Choose game folder": "Escolher a pasta do jogo"
 }

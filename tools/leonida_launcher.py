@@ -2664,6 +2664,27 @@ def run_gui() -> int:
                      justify="left", wraplength=px(420)).grid(row=play.next_row, column=0, columnspan=2, sticky="ew",
                                                               padx=px(16), pady=(px(4), 0))
             play.next_row += 1
+            # While no game folder with the executable is set: a box that says so where PLAY is, with the button that
+            # picks it (refresh_hint shows or hides it; the same field as Settings' Game folder).
+            self.folder_box = tk.Frame(play, bg=PANEL2, highlightthickness=1, highlightbackground=WARN)
+            self.folder_box.grid(row=play.next_row, column=0, columnspan=2, sticky="ew", padx=px(16),
+                                 pady=(px(12), px(4)))
+            self.folder_box.columnconfigure(0, weight=1)
+            tk.Label(self.folder_box, text=t("Where is your game?"), bg=PANEL2, fg=TEXT, font=("Segoe UI", 10),
+                     anchor="w").grid(row=0, column=0, sticky="ew", padx=px(12), pady=(px(10), 0))
+            tk.Label(self.folder_box, text=t("Choose the folder of your own copy, the one with {exe}.",
+                                             exe=EXPECTED_EXE),
+                     bg=PANEL2, fg=MUTED, font=("Segoe UI", 8), anchor="w", justify="left",
+                     wraplength=px(380)).grid(row=1, column=0, sticky="ew", padx=px(12), pady=(px(2), 0))
+            self.folder_error = tk.StringVar()
+            self.folder_error_label = tk.Label(self.folder_box, textvariable=self.folder_error, bg=PANEL2, fg=DANGER,
+                                               font=("Segoe UI", 8), anchor="w", justify="left", wraplength=px(380))
+            self.folder_error_label.grid(row=2, column=0, sticky="ew", padx=px(12), pady=(px(2), 0))
+            self.folder_error_label.grid_remove()
+            PrimaryButton(self.folder_box, t("Choose game folder"), self.choose_game_folder, self.k,
+                          bg=PANEL2).grid(row=3, column=0, sticky="w", padx=px(12), pady=(px(10), px(12)))
+            self.folder_box.grid_remove()
+            play.next_row += 1
             # One line while the saved profile is Series X and Windows' commit limit is under what it needs
             # (memory_note); refresh_hint shows or hides it. A warning only: PLAY stays as it is.
             self.memory_line = tk.Label(play, text="", bg=PANEL, fg=WARN, font=("Segoe UI", 8), anchor="w",
@@ -3028,9 +3049,42 @@ def run_gui() -> int:
             if self.process is not None:
                 self.hint_var.set("")
             elif not game_exe_present(self.settings["game_dir"]):
-                self.hint_var.set(t("Choose your game folder in Settings"))
+                self.hint_var.set("")
             else:
                 self.hint_var.set(self.settings["game_dir"])
+            box = getattr(self, "folder_box", None)
+            if box is not None:
+                if self.process is None and not game_exe_present(self.settings["game_dir"]):
+                    box.grid()
+                else:
+                    box.grid_remove()
+                    self.folder_error.set("")
+                    self.folder_error_label.grid_remove()
+
+        def choose_game_folder(self):
+            """The Play page's Choose game folder (and PLAY without one): the folder picker; a folder with the
+            executable is saved at once, as Settings' Game folder; another one says so in the box and changes nothing.
+            True when a folder with the executable is set."""
+            start = self.settings.get("game_dir") or os.path.expanduser("~")
+            chosen = filedialog.askdirectory(title=t("Where is your game?"), initialdir=start, mustexist=True)
+            if not chosen:
+                return False
+            folder = os.path.normpath(chosen)
+            if not game_exe_present(folder):
+                self.folder_error.set(t("{exe} is not in this folder", exe=EXPECTED_EXE) + ": " + folder)
+                self.folder_error_label.grid()
+                return False
+            if "game_dir" in self.vars:
+                self.vars["game_dir"].set(folder)
+            self.settings["game_dir"] = folder
+            try:
+                save_settings(self.settings)
+            except OSError as exc:
+                self.folder_error.set(t("Could not save: {error}", error=exc))
+                self.folder_error_label.grid()
+                return False
+            self.refresh_hint()
+            return True
 
         def append(self, text):
             self.log.configure(state="normal")
@@ -3054,11 +3108,7 @@ def run_gui() -> int:
             if self.process is not None:
                 return
             self.collect_settings()
-            if not game_exe_present(self.settings["game_dir"]):
-                messagebox.showwarning(t("Game folder"), t(
-                    "{exe} is not in the game folder.\nChoose the folder of your own copy in Settings.",
-                    exe=EXPECTED_EXE))
-                self.show("Settings")
+            if not game_exe_present(self.settings["game_dir"]) and not self.choose_game_folder():
                 return
             settings, extra = dict(self.settings), None
             if diagnostic:

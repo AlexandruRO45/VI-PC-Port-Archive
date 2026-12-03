@@ -37,8 +37,9 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
 - **Play**: three cards.
   - *Play*: the PLAY pill runs `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\play-d3d12.ps1 -Game
     <folder> -Data <folder>` plus the switches chosen in Settings (on Linux `scripts/play-linux.sh
-    <folder>/game_scarlett_master.exe`, with `--series-x` if chosen). Under it: the state, the game folder (or where
-    to choose it), a one-line warning while the profile the next PLAY runs is Series X and the commit limit is under
+    <folder>/game_scarlett_master.exe`, with `--series-x` if chosen). Under it: the state, the game folder (while none
+    holding the game is set, a box with **Choose game folder**, the same picker as Settings', saved at once; PLAY
+    without one opens that picker and starts once a folder with the game is chosen), a one-line warning while the profile the next PLAY runs is Series X and the commit limit is under
     64 GiB (as in Settings, below; that profile is the launcher's when it was changed since the last PLAY, otherwise
     the F1 menu's `LEONIDA_MENU_CONSOLE` when the menu saved one, as the scripts decide it, below), the options PLAY
     passes and what the in-game F1 menu saved (below). The state reads a
