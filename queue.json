@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T15:34:07Z",
+  "generated_at": "2026-12-03T15:35:55Z",
   "counts": {
     "total_open_scanned": 901,
     "gate_passing_candidates": 451,
-    "needing_tests": 174,
+    "needing_tests": 177,
     "ready_to_merge": 15,
-    "llm_cached": 174,
-    "llm_calls_this_run": 4
+    "llm_cached": 177,
+    "llm_calls_this_run": 3
   },
   "items": [
     {
@@ -1220,6 +1220,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3766,
+      "title": "dxil/mask_exchange: unfold eager reductions and fix RMW/swap VGPR tracking",
+      "url": "https://github.com/xcl-dev/xcl/pull/3766",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "1c83c301c89edadcf1c55d3e89d555202c6d40d1",
+      "updated_at": "2026-12-03T15:34:12Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify the new split-wave64 fold test passes on wave32 hardware, confirming lanes 32..63 survive when the final readlane is forced eager. Also check that V_SWAP/FMAC/DOT RMW shaders recompile and match reference output.",
+      "red_flags": [
+        "Diff is truncated, so the full mask_exchange planning and test changes cannot be fully reviewed.",
+        "rdna2::vgpr_uses now reports reads for V_SWAP*, changing liveness for every caller (kernel.rs, idioms.rs, recomp/*).",
+        "Substring match on \"REL\" and \"SWAP\" is broad and could over-match unrelated VALU opcodes."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3734,
       "title": "D3D12.X: retain reserved backing through the final tile mapping",
       "url": "https://github.com/xcl-dev/xcl/pull/3734",
@@ -1284,6 +1317,72 @@
         "Diff is truncated mid-hunk in real.rs; srv_tsharp_from_desc body and the MIN_LOD call site cannot be fully reviewed",
         "MaxAnisotropy is clamped and reduced via ilog2, so non-power-of-two values silently round down; confirm this matches D3D12 behavior",
         "Sampler and SRV encoding changes alter shader-visible descriptor words for all heap samplers, so regressions could affect many rendering pat"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3729,
+      "title": "D3D12.X: resource-creation fallbacks accept console descriptions (desc, flags, clear values, heap props)",
+      "url": "https://github.com/xcl-dev/xcl/pull/3729",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "26eaea260b2e311726cdae61546f992d1e6c60ac",
+      "updated_at": "2026-12-03T15:33:33Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify buffer and texture creation with console-style flags, depth/render-target conflicts, and optimized clear values, then run the D3D12.X smoke test for regressions in resource creation and initial state.",
+      "red_flags": [
+        "Diff is truncated mid-function in pc_clear_for_resource_desc, so the full logic cannot be reviewed.",
+        "pc_clear_for_desc is gated #[cfg(test)] while its replacement is added; confirm no non-test callers depend on it.",
+        "pc_initial_state_for_desc drops its orig_flags parameter semantics; verify all call sites were updated."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3728,
+      "title": "Direct DXIL: MIMG operand layout fixes (A16 bias VGPR, S# FORCE_UNORMALIZED)",
+      "url": "https://github.com/xcl-dev/xcl/pull/3728",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "99de451f6cc1c3c7bb2b43193e13e2c7c32ca65e",
+      "updated_at": "2026-12-03T15:34:01Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify A16 biased image_sample renders with correct LOD bias and FORCE_UNORMALIZED static and heap samplers match reference output, including unnormalized sample_d gradients. Confirm no register-use regressions in the A1",
+      "red_flags": [
+        "Description is truncated mid-sentence at the FORCE_UNORMALIZED heap-sampler paragraph, so the full intended behavior cannot be verified from",
+        "Changes the packing of body[0] for all A16 sampling, not only gradient cases, which alters address layout beyond the stated bias fix",
+        "mimg_s0 relies on waterfall VGPR arithmetic (v - 3) that must stay consistent with the collapsed-loop sampler setup"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -1393,7 +1492,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "1f287a928352ac71dcb238a3a5d3d4dd4741c3e0",
-      "updated_at": "2026-12-03T15:28:50Z",
+      "updated_at": "2026-12-03T15:33:07Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1430,7 +1529,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "0e42eb3f876009db0576a68c69bd043d426e4c6a",
-      "updated_at": "2026-12-03T15:32:31Z",
+      "updated_at": "2026-12-03T15:32:45Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1466,7 +1565,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "93ac812337a7171f3c16bb28f007682e2d9c8f59",
-      "updated_at": "2026-12-03T15:32:08Z",
+      "updated_at": "2026-12-03T15:32:23Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",

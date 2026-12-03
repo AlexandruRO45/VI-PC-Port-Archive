@@ -2039,6 +2039,34 @@
       "test_tier": 2,
       "testing_hint": "Verify that newer-layout command lists route #126 and #127 to PC RSSetShadingRate and RSSetShadingRateImage, not DispatchMesh, and that #148 returns non-null, aligned memory when size and alignment arguments have poisone"
     },
+    "3728:99de451f6cc1c3c7bb2b43193e13e2c7c32ca65e": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Description is truncated mid-sentence at the FORCE_UNORMALIZED heap-sampler paragraph, so the full intended behavior cannot be verified from",
+        "Changes the packing of body[0] for all A16 sampling, not only gradient cases, which alters address layout beyond the stated bias fix",
+        "mimg_s0 relies on waterfall VGPR arithmetic (v - 3) that must stay consistent with the collapsed-loop sampler setup"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify A16 biased image_sample renders with correct LOD bias and FORCE_UNORMALIZED static and heap samplers match reference output, including unnormalized sample_d gradients. Confirm no register-use regressions in the A1"
+    },
+    "3729:26eaea260b2e311726cdae61546f992d1e6c60ac": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-function in pc_clear_for_resource_desc, so the full logic cannot be reviewed.",
+        "pc_clear_for_desc is gated #[cfg(test)] while its replacement is added; confirm no non-test callers depend on it.",
+        "pc_initial_state_for_desc drops its orig_flags parameter semantics; verify all call sites were updated."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify buffer and texture creation with console-style flags, depth/render-target conflicts, and optimized clear values, then run the D3D12.X smoke test for regressions in resource creation and initial state."
+    },
     "3730:1f2b9f04520fb58f4cfacd542506c5da34c3bd54": {
       "gpu_targets": [
         "nvidia",
@@ -2122,6 +2150,20 @@
       ],
       "test_tier": 2,
       "testing_hint": "Verify that render-target creation with XCL_TEXTURE_BUDGET=1 preserves live alias contents and overlap through promotion, and that deferred unmaps complete after reopening. Check native readbacks against expected data."
+    },
+    "3766:1c83c301c89edadcf1c55d3e89d555202c6d40d1": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated, so the full mask_exchange planning and test changes cannot be fully reviewed.",
+        "rdna2::vgpr_uses now reports reads for V_SWAP*, changing liveness for every caller (kernel.rs, idioms.rs, recomp/*).",
+        "Substring match on \"REL\" and \"SWAP\" is broad and could over-match unrelated VALU opcodes."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify the new split-wave64 fold test passes on wave32 hardware, confirming lanes 32..63 survive when the final readlane is forced eager. Also check that V_SWAP/FMAC/DOT RMW shaders recompile and match reference output."
     },
     "3778:6010258fb178ae6322517da55eca215c688f11a0": {
       "gpu_targets": [
