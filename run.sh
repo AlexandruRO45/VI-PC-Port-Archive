@@ -186,11 +186,12 @@ inhibit=()
 if command -v systemd-inhibit >/dev/null && systemd-inhibit --what=sleep:idle true 2>/dev/null; then
   inhibit=(systemd-inhibit --what=sleep:idle --who=VIctory "--why=game running ($mode)")
 fi
+memory_scope --unit "um-$mode-$$" -p "MemoryMax=${cap}M" -p MemorySwapMax=2G
 if [ -n "${PROTON_DIR:-}" ]; then
-  "${inhibit[@]}" systemd-run --user --scope --collect -q --unit "um-$mode-$$" -p "MemoryMax=${cap}M" -p MemorySwapMax=2G -- \
+  "${inhibit[@]}" "${scope[@]}" \
     "$root/tools/play-wine.sh" "$exe" "${args[@]}"
 else
-  "${inhibit[@]}" systemd-run --user --scope --collect -q --unit "um-$mode-$$" -p "MemoryMax=${cap}M" -p MemorySwapMax=2G -- \
+  "${inhibit[@]}" "${scope[@]}" \
     unshare -rnm --propagation private "$root/tools/play-wine.sh" "$exe" "${args[@]}"
 fi
 code=$?
@@ -216,10 +217,12 @@ if [ -n "$again" ]; then
   # Let the old session give its memory back first: the RAM cap of the next
   # one is taken from what is available now. Wait for its unit to end, then
   # until available memory has stopped growing (at most 60 s).
-  for _ in $(seq 30); do
-    systemctl --user is-active -q "um-$mode-$$.scope" || break
-    sleep 1
-  done
+  if (( ${#scope[@]} )); then
+    for _ in $(seq 30); do
+      systemctl --user is-active -q "um-$mode-$$.scope" || break
+      sleep 1
+    done
+  fi
   sync
   prev=0
   for _ in $(seq 60); do
