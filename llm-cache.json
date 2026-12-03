@@ -2016,20 +2016,6 @@
       "test_tier": 3,
       "testing_hint": "Verify sampled and gathered image reads with A16 bias and unnormalized (FORCE_UNORMALIZED) samplers, including image_sample_d gradients, on both static and heap samplers. Confirm the new mimg_layout_tests pass and emitte"
     },
-    "3729:e751b21215c8adf623372915e2a389a96de4ebad": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff ends mid-statement at '// console-only', so the change appears truncated and may not compile.",
-        "pc_clear_for_desc is now #[cfg(test)] but its production-era doc comment remains; confirm no non-test caller still needs it.",
-        "pc_clear_for_resource_desc now returns null for buffers and for textures without RT/DS, which changes clear-value behavior on existing paths"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Verify resource creation for buffer, depth, render-target, and UAV descriptors with mixed console flags, and confirm no E_INVALIDARG from clear values or initial states. Run the D3D12.X smoke test."
-    },
     "3730:1f2b9f04520fb58f4cfacd542506c5da34c3bd54": {
       "gpu_targets": [
         "nvidia",
