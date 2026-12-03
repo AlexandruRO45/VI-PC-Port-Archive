@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T15:00:26Z",
+  "generated_at": "2026-12-03T15:06:13Z",
   "counts": {
     "total_open_scanned": 901,
-    "gate_passing_candidates": 441,
-    "needing_tests": 168,
+    "gate_passing_candidates": 442,
+    "needing_tests": 169,
     "ready_to_merge": 15,
-    "llm_cached": 168,
-    "llm_calls_this_run": 0
+    "llm_cached": 169,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -3181,6 +3181,39 @@
         "Diff is truncated mid-hunk in real.rs, so the native_queue_execute change and the vram_promotion module are not fully reviewable.",
         "note_use() no longer returns early when use_again yields no items and now runs remap_if_unmapped before it, which changes the replay and sup",
         "map_again falls back to clearing the mapped flag when remap fails, and the SUPERSEDED store moved relative to map_again, so the counter and "
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3742,
+      "title": "D3D12.X: route sparse physical-page heaps through the L0 budget",
+      "url": "https://github.com/xcl-dev/xcl/pull/3742",
+      "author": "jeroenhaentjens",
+      "base": "main",
+      "head_sha": "1ec8a97051eaa808df4986968bda42aacecad440",
+      "updated_at": "2026-12-03T14:57:22Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify sparse buffer heaps spill to L0 only above 80% local DXGI usage, and that XCL_BUDGET_L0_PHYS_HEAPS=0 and L0 refusal both fall back to local allocation. Check the sparse L0 memory report parts and a 60s smoke run.",
+      "red_flags": [
+        "The diff is truncated at real.rs, so the L0 admission and fallback paths cannot be fully reviewed.",
+        "note_use now calls vram::remap_if_unmapped while holding the REGISTRY lock, where map_again previously ran after release. Check for lock ord",
+        "Stacked on #3740 at 2ff33838 and shares its physical RAM guard, so it cannot be validated in isolation."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

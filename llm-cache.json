@@ -2025,6 +2025,20 @@
       "test_tier": 2,
       "testing_hint": "With XCL_TEXTURE_BUDGET=1, confirm sampled texture creation and lazy mip uploads fall back correctly under local DXGI pressure, and that l0_phys_ram_guard_denials reports at powers of two. Also run with XCL_L0_MIN_FREE_P"
     },
+    "3742:1ec8a97051eaa808df4986968bda42aacecad440": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "The diff is truncated at real.rs, so the L0 admission and fallback paths cannot be fully reviewed.",
+        "note_use now calls vram::remap_if_unmapped while holding the REGISTRY lock, where map_again previously ran after release. Check for lock ord",
+        "Stacked on #3740 at 2ff33838 and shares its physical RAM guard, so it cannot be validated in isolation."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Verify sparse buffer heaps spill to L0 only above 80% local DXGI usage, and that XCL_BUDGET_L0_PHYS_HEAPS=0 and L0 refusal both fall back to local allocation. Check the sparse L0 memory report parts and a 60s smoke run."
+    },
     "3745:eced294121156fa9a83b0c1ca7e48155ba3a35ce": {
       "gpu_targets": [
         "nvidia",
