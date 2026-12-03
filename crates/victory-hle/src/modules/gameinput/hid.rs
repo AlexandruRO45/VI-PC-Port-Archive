@@ -151,6 +151,27 @@ fn crc32(parts: &[&[u8]]) -> u32 {
     !crc
 }
 
+/// `VICTORY_RUMBLE_GAIN`: motor level multiplier (default 2, 0.5 to 8).
+fn gain() -> f32 {
+    static GAIN: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| {
+        std::env::var("VICTORY_RUMBLE_GAIN")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(2.0)
+            .clamp(0.5, 8.0)
+    });
+    *GAIN
+}
+
+/// `VICTORY_DUALSENSE_RUMBLE=0`: leave the motors alone.
+fn rumble_on() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::var_os("VICTORY_DUALSENSE_RUMBLE").is_none_or(|v| v != "0")
+    });
+    *ON
+}
+
 /// The output report that sets the motors (`low` the left, low-frequency
 /// one; `high` the right), `length` bytes as the device declares its
 /// output reports. Lights are left as they are.
@@ -500,6 +521,9 @@ mod host {
 
         /// Sets pad `id`'s motors, if it has any we can drive.
         pub fn rumble(&self, id: u64, low: u16, high: u16) {
+            if !rumble_on() {
+                return;
+            }
             let pad = super::super::lock(&self.pads)
                 .iter()
                 .find(|p| p.id == id)
@@ -508,6 +532,9 @@ mod host {
             let Some((sony, handle, bluetooth, length)) = &pad.output else {
                 return;
             };
+            // The report keeps the high byte: scale the level before it.
+            let level = |v: u16| (((f32::from(v) / 255.0) * gain()).clamp(0.0, 255.0) as u16) << 8;
+            let (low, high) = (level(low), level(high));
             let mut last = super::super::lock(&pad.rumble);
             if *last == (low, high) {
                 return;

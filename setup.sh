@@ -1,5 +1,9 @@
 #!/bin/bash
 set -euo pipefail
+if (( EUID == 0 )); then
+  echo "run setup.sh as your normal user, not with sudo: the build uses systemd-run --user and must not leave root-owned files in the checkout"
+  exit 1
+fi
 source "$(dirname "$(readlink -f "$0")")/env.sh"
 deps=$root/deps
 sys=$WINEPREFIX/drive_c/windows/system32
@@ -51,7 +55,11 @@ source_of() {
       git -C "$dir" remote add origin "$url"
   fi
   if [ "$(cat "$dir/.git/um-stamp" 2>/dev/null)" = "$stamp" ]; then return; fi
-  if [ -f "$dir/.git/um-patch" ] && [ "$(patched "$dir" | sha256sum)" != "$(sha256sum < "$dir/.git/um-patch")" ]; then
+  local saved_patch
+  if [ -f "$dir/.git/um-patch" ]; then saved_patch=$(sha256sum < "$dir/.git/um-patch"); fi
+  if [ -f "$dir/.git/um-patch" ] &&
+     [ "$(patched "$dir" | sha256sum)" != "$saved_patch" ] &&
+     [ "$(patched "$dir" --abbrev=7 | sha256sum)" != "$saved_patch" ]; then
     echo "deps/$name has changes the patch does not: keep them with tools/patch.sh $name"
     exit 1
   fi
@@ -70,14 +78,26 @@ source_of() {
 }
 
 step_tools() {
-  local missing=() pc=() need_mesa_deps=0 step
-  for t in git curl unzip tar xz python3 pkg-config ninja glslangValidator clang-cl lld-link llvm-lib x86_64-w64-mingw32-gcc x86_64-w64-mingw32-g++ x86_64-w64-mingw32-strip widl cargo rustup make flex bison systemd-run unshare; do
+  local missing=() pc=() need_mesa_deps=0 step rustup_init=0
+  if ! command -v rustup >/dev/null; then
+    if command -v rustup-init >/dev/null; then
+      rustup_init=1
+    else
+      missing+=(rustup)
+    fi
+  fi
+  for t in git curl unzip tar xz python3 pkg-config ninja glslangValidator clang-cl lld-link llvm-lib x86_64-w64-mingw32-gcc x86_64-w64-mingw32-g++ x86_64-w64-mingw32-strip widl cargo make flex bison systemd-run unshare; do
+    if [ "$t" = cargo ] && (( rustup_init )); then continue; fi
     command -v "$t" >/dev/null || missing+=("$t")
   done
   if [ -z "${PROTON_DIR:-}" ]; then
     command -v wine >/dev/null || missing+=(wine)
   fi
-  if (( ${#missing[@]} )); then echo "install first: ${missing[*]}"; exit 1; fi
+  if (( ${#missing[@]} )); then echo "install first: ${missing[*]}"; fi
+  if (( rustup_init )); then
+    echo "rustup is installed but not set up: run rustup-init once (Fedora's rustup package installs rustup-init), then open a new shell or put ~/.cargo/bin on PATH"
+  fi
+  if (( ${#missing[@]} || rustup_init )); then exit 1; fi
   for step in "$@"; do
     if [ "$step" = mesa ]; then need_mesa_deps=1; fi
   done
@@ -147,6 +167,13 @@ step_vkd3d() {
   fi
   echo "building vkd3d"
   logged vkd3d meson compile -C "$b"
+  # A prefix made earlier runs the DLLs it was given: hand it the new ones.
+  if [ -d "$sys" ]; then install_vkd3d; fi
+}
+
+install_vkd3d() {
+  x86_64-w64-mingw32-strip -o "$sys/d3d12.dll" "$deps/vkd3d/build/libs/d3d12/d3d12.dll"
+  x86_64-w64-mingw32-strip -o "$sys/d3d12core.dll" "$deps/vkd3d/build/libs/d3d12core/d3d12core.dll"
 }
 
 step_wine() {
@@ -194,8 +221,7 @@ step_prefix() {
     "$WINESERVER_BIN" -w
   fi
   mkdir -p "$sys"
-  x86_64-w64-mingw32-strip -o "$sys/d3d12.dll" "$deps/vkd3d/build/libs/d3d12/d3d12.dll"
-  x86_64-w64-mingw32-strip -o "$sys/d3d12core.dll" "$deps/vkd3d/build/libs/d3d12core/d3d12core.dll"
+  install_vkd3d
   install -m 644 "$deps/dxgi.dll" "$deps/d3dcompiler_47.dll" "$sys/"
   if [ -d "$deps/fsr4/system32" ]; then install -m 644 "$deps/fsr4/system32"/*.dll "$sys/"; fi
 }
