@@ -144,7 +144,7 @@ explained at the bottom; `Enter` plays, `Esc` closes.
 | **Performance** | The fast renderer, larger streaming limits and software page table (all recommended), the log |
 | **Safe settings**, **Defaults** | The first thing to try when something is wrong; everything as recommended |
 | **Translate**, **Warm used**, **Warm all** | Shaders and pipelines ahead of time, in a window of their own. **Translate and warm before playing** does the first two before every start |
-| **More** | Any other setting, `VICTORY_NAME=value` with `;` between several. These win over the rest |
+| **More** | Any other setting, `VICTORY_<NAME>=<value>` with `;` between several. These win over the rest |
 | **Logs** | Opens `%LOCALAPPDATA%\revictory\logs`. What the game's process printed is in `launcher-output.txt` there |
 
 The window hides while the game runs and comes back with its exit code. The FSR profile
