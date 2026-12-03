@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T11:08:33Z",
+  "generated_at": "2026-12-03T11:14:23Z",
   "counts": {
     "total_open_scanned": 902,
     "gate_passing_candidates": 430,
-    "needing_tests": 160,
+    "needing_tests": 159,
     "ready_to_merge": 14,
-    "llm_cached": 160,
+    "llm_cached": 158,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -621,6 +621,41 @@
         "Diff is truncated mid-sentence in the runtime_sparse_windows description, so the full change cannot be verified",
         "New test returns via skip_test when the coherent window is not 3, which can hide a regression as a skip",
         "Comment says 3.5 GB reservation while the summary cites 3.39 GB; XCL_SPARSE_WINDOWS=8 on small layouts may leave no room for coherent or vie"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3505,
+      "title": "D3D12.X: pipelines not built yet share the copies of equal shaders",
+      "url": "https://github.com/xcl-dev/xcl/pull/3505",
+      "author": "ArtuArtaza",
+      "base": "main",
+      "head_sha": "12713ec6a4f0f87320f7ee7206d64796ec69421f",
+      "updated_at": "2026-12-02T19:05:20Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 2,
+      "not_yet_checks": 2,
+      "checked_by": [
+        "saintwolf",
+        "tiagonleal"
+      ],
+      "disagrees": true,
+      "testing_hint": "Verify that equal shader bytes across graphics, stream, and compute descriptions share one pool copy, that copies outlive their descriptions, and that compute build keys remain stable after the Vec change.",
+      "red_flags": [
+        "New test checks Windows page state via VirtualQuery and retries up to 8 times, so it may be timing- or heap-dependent and flaky.",
+        "Compute build key now derives from shader_set_key over slices, which may change persisted cache keys and invalidate existing entries.",
+        "Diff is truncated; the full own_graphics and compute paths and their test coverage could not be fully reviewed."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4535,37 +4570,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2443,
-      "title": "Tests: the GPU-wait watchdog releases a bridged Wait64 whose producer was never submitted",
-      "url": "https://github.com/xcl-dev/xcl/pull/2443",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "82d0e7add48ae6312799b09bd35ffaa73319aece",
-      "updated_at": "2026-12-03T11:01:21Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new test alone and in the full list_x suite. Confirm the fence stays at 0 while the wait is armed, releases only after the watchdog timeout (5 s default), and later work on the queue completes.",
-      "red_flags": [
-        "Timing-dependent: relies on a 300 ms sleep and a wait loop with up to timeout+15 s slack, which may be flaky on loaded CI.",
-        "Depends on the process-wide OnceLock timeout and shared global SYNC_GRAPH/present::QUEUES state, so ordering with other tests may matter.",
-        "Test falls back to WARP when no hardware device exists, so coverage on real GPU drivers is not guaranteed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2417,
       "title": "D3D12.X: retain resolved async pipelines until reset and retirement",
       "url": "https://github.com/xcl-dev/xcl/pull/2417",
@@ -4594,38 +4598,6 @@
         "Diff is truncated; late_release.rs and pso_async.rs changes cannot be fully reviewed.",
         "record_generation was removed from PreparedNativePipeline; confirm no remaining call sites.",
         "Fallback COM references via retain_com must be released on every reset and retirement path to avoid leaks."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2302,
-      "title": "Recompiler: replace tn[4]/id[4] local arrays in bvh_intersect with scalars",
-      "url": "https://github.com/xcl-dev/xcl/pull/2302",
-      "author": "fixgep",
-      "base": "main",
-      "head_sha": "b1d353e4464987c0bc7f4f0eda36f8d1da0ee393",
-      "updated_at": "2026-12-01T20:25:01Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": false,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify BVH ray-box and triangle intersection results match the previous implementation for box16 and box32 nodes, with and without sorting and grow. Check that DXIL compiles and validates at -O0, -O1, and default.",
-      "red_flags": [
-        "Folds main's bvh_grow_lo/bvh_grow_hi ULP expansion and valid-before-grow change into a refactor, mixing behavior changes with a no-functiona",
-        "The DXIL test returns early without failing when dxc is unavailable, so it can pass vacuously.",
-        "Test doc comment says -O0 and default only, but the loop also covers -O1; the test also checks only for absence of allocas, not hit-result e"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
