@@ -196,6 +196,11 @@ struct Translation {
     std::unordered_map<u64, ID3D12PipelineState*> pipelines;  // by target formats
     std::vector<x2w_startup::PsoRecipe> pso_recipes;  // opt-in X2W_PSO_RECIPE_DIR records for this key
     u64 key = 0;
+    bool native_candidate = false;  // shaders and manifest were prepared in-process; a published disk pair may also exist
+    bool candidate_pipeline_failed = false;     // the native candidate's PSO failed; only the published pair can draw
+    x2w_startup::ManifestRetry candidate_retry;  // when to look again for that published pair
+    u64 revision = 0;               // bumped when a disk pair replaces the native shaders, invalidating created PSOs
+    std::string rtv_request;        // the RTV variant text this translation was prepared for, else empty
     LONG logged_draws = 0, logged_bindings = 0, logged_large = 0;  // diagnostics budget per translation
 };
 
@@ -698,7 +703,10 @@ bool native_shaders_only()
     return enabled;
 }
 
-void load_translation(Translation& tr, const std::string& rtv_request = {}, std::string manifest = {})
+// count=false: a reload that does not count as a missing translation. use_absent_cache=false: read the disk even
+// when the cache index still lists the manifest absent (its change feed may not have seen a pair just published).
+void load_translation(Translation& tr, const std::string& rtv_request = {}, std::string manifest = {}, bool count = true,
+                      bool use_absent_cache = true)
 {
     tr.state = 2;
     if (manifest.empty() && native_shaders_only()) {
@@ -708,8 +716,9 @@ void load_translation(Translation& tr, const std::string& rtv_request = {}, std:
     wchar_t path[MAX_PATH];
     const bool provided = !manifest.empty();
     if (!cache_path(path, L"", tr.key, L".txt")) return;
-    if (!provided && (cache_absent(probe_graphics_manifest, L"", tr.key, L".txt", true) || !read_text(path, manifest))) {
-        if (!tr.manifest_retry.pending()) {
+    if (!provided && ((use_absent_cache && cache_absent(probe_graphics_manifest, L"", tr.key, L".txt", true)) ||
+                      !read_text(path, manifest))) {
+        if (count && !tr.manifest_retry.pending()) {
             InterlockedIncrement(&translation_missing);
             static LONG missing;
             if (rtv_request.empty() && first_calls(missing, 12))
@@ -848,8 +857,8 @@ void load_translation(Translation& tr, const std::string& rtv_request = {}, std:
     }
     tr.state = 1;
     load_pso_recipes(tr);
-    if (previously_missing) InterlockedDecrement(&translation_missing);
-    InterlockedIncrement(&translation_ready);
+    if (count && previously_missing) InterlockedDecrement(&translation_missing);
+    if (count) InterlockedIncrement(&translation_ready);
     log("x2w-draw pipeline %016llx translated: %zu entry values, %zu resources, %zu writable views, %zu static samplers, sampler_heap=%u",
         tr.key, tr.uds.size(), tr.srvs.size(), tr.uavs.size(), tr.samplers.statics.size(), tr.samplers.heap ? 1u : 0u);
 }
@@ -884,6 +893,7 @@ static bool try_native_graphics(Translation& tr, bool variant = false)
         auto ps = stage(pair.pixel.dxil_ir, L"ps_6_6", ps_hit);
         Translation candidate;
         candidate.key = tr.key;
+        candidate.rtv_request = request.rtv_request;
         candidate.manifest_retry = tr.manifest_retry;
         candidate.native_graphics_attempted = true;
         if (!pair.input_layout.empty()) {
@@ -901,6 +911,7 @@ static bool try_native_graphics(Translation& tr, bool variant = false)
         }
         candidate.vs = vs.Detach();
         candidate.ps = ps.Detach();
+        candidate.native_candidate = true;
         tr = std::move(candidate);
         log("x2w-draw native graphics %016llx ready=%u cache(frontend,vs,ps)=%u,%u,%u",
             tr.key, tr.state == 1, frontend_hit, vs_hit, ps_hit);
@@ -1563,6 +1574,7 @@ Translation* translation_for_targets(Translation* base, const Pass& pass)
     if (!entry) {
         entry = new Translation;
         entry->key = key;
+        entry->rtv_request = request;
         load_translation(*entry, request);
         if (entry->state != 1) {
             const bool published = publish_shader_request(key, L".rtv", request.data(), request.size());
@@ -1786,8 +1798,51 @@ void depth_target_rebind(ID3D12GraphicsCommandList* list, const Pass& pass)
     list->OMSetRenderTargets(pass.target_count, pass.desktop_targets, FALSE, &pass.desktop_depth);
 }
 
-ID3D12PipelineState* pipeline_for(BoundPipeline& bound, Translation& tr, const Pass& pass, bool indexed_rect)
+ID3D12PipelineState* pipeline_for(BoundPipeline& bound, Translation& tr, const Pass& pass, bool rect, bool indexed_rect);
+
+// Called under draw_lock after a native candidate's PSO failed: load the published pair for the same key and RTV
+// variant and create its PSO instead. A missing manifest is looked for again after the manifest retry delay, so a
+// pair published later in the same process still recovers the draw. A refused manifest ends the retries.
+ID3D12PipelineState* recover_published_pair(BoundPipeline& bound, Translation& tr, const Pass& pass, bool rect, bool indexed_rect)
 {
+    Translation fallback;
+    fallback.key = tr.key;
+    fallback.rtv_request = tr.rtv_request;
+    fallback.manifest_retry = tr.candidate_retry;
+    // Read the disk directly: a pair published just before the candidate failed may still be listed absent until
+    // the change feed drains. This process does not publish the pair, so there is no write to note in the index.
+    load_translation(fallback, tr.rtv_request, {}, false, false);
+    if (fallback.state != 1) {
+        tr.candidate_retry = fallback.manifest_retry;
+        log("x2w-draw native graphics %016llx no valid published disk pair%s", tr.key,
+            tr.candidate_retry.pending() ? " (looking again later)" : "");
+        return nullptr;
+    }
+    fallback.revision = tr.revision + 1;
+    if (tr.vs) tr.vs->Release();
+    if (tr.ps) tr.ps->Release();
+    // The candidate's root signature is kept: a recorded list that drew with it may not have run yet. So is its
+    // indexed command signature, created against that root. Bound pipelines that share this translation create
+    // their own PSOs, so the candidate can draw (and record ExecuteIndirect with this signature) under one state
+    // key and fail under another.
+    tr.indexed_signature.Detach();
+    tr = std::move(fallback);
+    log("x2w-draw native graphics %016llx published disk pair recovered", tr.key);
+    ID3D12PipelineState* recovered = pipeline_for(bound, tr, pass, rect, indexed_rect);
+    if (!recovered)
+        log("x2w-draw native graphics %016llx published disk pair pipeline failed", tr.key);
+    return recovered;
+}
+
+ID3D12PipelineState* pipeline_for(BoundPipeline& bound, Translation& tr, const Pass& pass, bool rect, bool indexed_rect)
+{
+    // Once its PSO failed, a native candidate draws nothing until the published pair replaces it.
+    if (tr.native_candidate && tr.candidate_pipeline_failed)
+        return tr.candidate_retry.due(GetTickCount64()) ? recover_published_pair(bound, tr, pass, rect, indexed_rect) : nullptr;
+    // A direct rectangle needs the geometry stage only while the translation keeps a
+    // fixed vertex stream. A disk fallback may drop that stream, so derive the flag
+    // from the translation the caller now holds rather than the pre-fallback one.
+    const bool geometry_rect = indexed_rect || (rect && !tr.fixed_stream.empty());
     const DXGI_FORMAT dsv_format = pass_dsv_format(bound, pass);
     // A state decoded from registers needs a depth view to act on; with none bound the pass keeps the desktop default.
     const bool use_depth_stencil = bound.has_depth_stencil && (!bound.depth_from_registers || dsv_format != DXGI_FORMAT_UNKNOWN);
@@ -1800,8 +1855,10 @@ ID3D12PipelineState* pipeline_for(BoundPipeline& bound, Translation& tr, const P
     // (message 615), so a state that disables depth must still declare the format. The pipeline cache keys
     // follow the state actually built, so two passes that differ only in an unused DSV format share a pipeline.
     const DXGI_FORMAT pso_dsv_format = use_depth_stencil ? dsv_format : DXGI_FORMAT_UNKNOWN;
-    const u64 key = x2w_startup::pso_state_key(pass.target_count, pass.target_formats, pso_dsv_format, use_depth_stencil,
-                                               bound.depth_stencil, bound.has_rasterizer, bound.rasterizer, indexed_rect);
+    const u64 state_key = x2w_startup::pso_state_key(pass.target_count, pass.target_formats, pso_dsv_format, use_depth_stencil,
+                                                     bound.depth_stencil, bound.has_rasterizer, bound.rasterizer, geometry_rect);
+    u64 key = state_key;
+    if (tr.revision) key = x2w_startup::pso_recipe_hash(&tr.revision, sizeof(tr.revision), key);
     const auto found = bound.pipelines.find(key);
     if (found != bound.pipelines.end()) return found->second;
     D3D12_BLEND_DESC blend{};
@@ -1811,14 +1868,14 @@ ID3D12PipelineState* pipeline_for(BoundPipeline& bound, Translation& tr, const P
         return nullptr;
     }
     const u64 targets_key = x2w_startup::pso_targets_key(pass.target_count, pass.target_formats, pso_dsv_format);
-    if (!tr.pso_recipes.empty() && bound.pso_recipe_targets_tried.insert(targets_key).second) {
+    if (!tr.revision && !tr.pso_recipes.empty() && bound.pso_recipe_targets_tried.insert(targets_key).second) {
         const bool attempted = replay_pso_recipes(bound, tr, pass, pso_dsv_format, use_depth_stencil, blend);
         const auto replayed = bound.pipelines.find(key);
         if (replayed != bound.pipelines.end()) return replayed->second;
         if (attempted) InterlockedIncrement(&pso_recipe_fallbacks);
     }
     D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
-    if (!prepare_translated_pso_desc(tr, indexed_rect, desc)) return nullptr;
+    if (!prepare_translated_pso_desc(tr, geometry_rect, desc)) return nullptr;
     // Blend state as found in the pipeline's state block, else opaque. Depth-stencil state and
     // DSVFormat come from the stream PSO (or bound DSV), else disabled. Raster state comes from
     // the stream RASTERIZER / RASTERIZER1 subobject, else solid fill, no culling, depth clip on.
@@ -1833,17 +1890,34 @@ ID3D12PipelineState* pipeline_for(BoundPipeline& bound, Translation& tr, const P
     desc.SampleDesc.Count = 1;
     ID3D12PipelineState* pipeline = nullptr;
     X2W_ZONE("desktop pipeline creation");
-    const HRESULT hr = device_of(the_device)->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pipeline));
-    log("x2w-draw desktop pipeline for %016llx, %u targets (format %d) -> 0x%08lx (dsv %d, depth %d)", tr.key,
-        pass.target_count, pass.target_count ? pass.target_formats[0] : 0, static_cast<unsigned long>(hr),
-        static_cast<int>(pso_dsv_format), desc.DepthStencilState.DepthEnable ? 1 : 0);
-    check_device("translated CreateGraphicsPipelineState", 0);
+    HRESULT hr = E_FAIL;
+    const bool injected = tr.native_candidate && x2w_local::env_on("X2W_TEST_NATIVE_GRAPHICS_PSO_FAILURE");
+    if (!injected) {
+        hr = device_of(the_device)->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pipeline));
+        log("x2w-draw desktop pipeline for %016llx, %u targets (format %d) -> 0x%08lx (dsv %d, depth %d)", tr.key,
+            pass.target_count, pass.target_count ? pass.target_formats[0] : 0, static_cast<unsigned long>(hr),
+            static_cast<int>(pso_dsv_format), desc.DepthStencilState.DepthEnable ? 1 : 0);
+        check_device("translated CreateGraphicsPipelineState", 0);
+    }
+    if (FAILED(hr) && pipeline) {
+        pipeline->Release();
+        pipeline = nullptr;
+    }
+    if (FAILED(hr) && tr.native_candidate) {
+        // A native candidate whose shaders this device cannot turn into a PSO keeps the published pair usable.
+        log("x2w-draw native graphics %016llx candidate pipeline failed 0x%08lx%s", tr.key,
+            static_cast<unsigned long>(hr), injected ? " (injected)" : "");
+        tr.candidate_pipeline_failed = true;
+        if (!native_shaders_only()) return recover_published_pair(bound, tr, pass, rect, indexed_rect);
+        log("x2w-draw native graphics %016llx no published disk pair in native-only mode", tr.key);
+        return nullptr;
+    }
     bound.pipelines[key] = pipeline;
-    if (pipeline) {
+    if (pipeline && !tr.revision) {
         wchar_t path[MAX_PATH];
         if (pso_recipe_path(path, tr.key)) {
             const x2w_startup::PsoRecipe recipe = x2w_startup::make_pso_recipe(
-                tr.key, key, indexed_rect, use_depth_stencil, bound.has_rasterizer, desc);
+                tr.key, state_key, geometry_rect, use_depth_stencil, bound.has_rasterizer, desc);
             if (!append_pso_recipe(path, recipe)) {
                 static LONG logged;
                 if (first_calls(logged, 16)) log("x2w-draw pso recipe for %016llx was not written (directory, size limit or I/O)", tr.key);
@@ -3683,6 +3757,27 @@ static void diagnose_root_srv(Wrapper* self, u64 address)
     report("committed title", committed); report("list upload", upload);
 }
 
+// draw_lock held. Physical table reads need a direct draw with the guest pipeline's root signature: true (after
+// recording the refusal) when tr reads them and this draw is not one.
+bool physical_tables_refused(const Translation& tr, const BoundPipeline& bound, const Pass& pass,
+                             TranslatedIndirectDraw* indirect)
+{
+    if (!tr.physical_tables || (!indirect && bound.guest_root && bound.guest_root == pass.root)) return false;
+    const char* reason = indirect ? "physical table reads require a direct draw"
+                                  : "physical table reads require the guest pipeline's root signature";
+    if (indirect) indirect->set_refusal(reason, indirect_refusal_code::unsupported_resource_or_entry);
+    note_draw_refusal(tr.key, "physical_table_root_refused", reason);
+    return true;
+}
+
+// X2W_TEST_BUMP_TRANSLATION_REVISION=1 (test only) bumps the revision on every translated draw. Read once: draws
+// are the hot path and env_on reads the environment on each call.
+bool bump_translation_revision()
+{
+    static const bool on = x2w_local::env_on("X2W_TEST_BUMP_TRANSLATION_REVISION");
+    return on;
+}
+
 bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UINT start, INT base_vertex, UINT start_instance,
                      TranslatedIndirectDraw* indirect, bool* used_fallback = nullptr)
 {
@@ -3712,42 +3807,66 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
         return true;
     }
     if (indirect && tr) indirect->shader_key = tr->key;
-    std::uint32_t d16_unorm16[32] = {};
-    FormattedBufferDescriptor formatted_buffers[32] = {};
-    const bool translation_ok = tr && tr->state == 1;
-    const bool d16_ok = translation_ok && d16_srvs_ready(*tr, pass, d16_unorm16);
-    const bool formatted_ok = d16_ok && formatted_buffers_ready(*tr, pass, formatted_buffers);
-    if (!formatted_ok) {
-        if (indirect && tr)
-            indirect->refusal_code = !translation_ok ? indirect_refusal_code::translation_not_ready
-                                     : !d16_ok       ? indirect_refusal_code::d16_srv_not_ready
-                                                     : indirect_refusal_code::formatted_buffer_not_ready;
+    if (!tr || tr->state != 1) {
+        if (indirect && tr) indirect->refusal_code = indirect_refusal_code::translation_not_ready;
         if (tr) {
             const char* native = nullptr;
 #ifdef X2W_NATIVE_SHADERS
             if (!tr->native_refusal.empty()) native = tr->native_refusal.c_str();
 #endif
-            const char* code = translation_ok ? (!d16_ok ? "d16_view_not_ready" : "formatted_buffer_not_ready")
-                             : native ? "native_graphics_refused"
-                             : tr->manifest_retry.pending() ? "manifest_absent" : "manifest_refused";
-            note_draw_refusal(tr->key, code, translation_ok ? (!d16_ok ? "d16 texture view not ready" : "formatted buffer not ready")
-                                       : native ? "native graphics refused"
-                                       : tr->manifest_retry.pending() ? "no translation (manifest absent)"
-                                                                      : "translation unusable (manifest refused)",
-                              translation_ok ? nullptr : native);
+            note_draw_refusal(tr->key, native ? "native_graphics_refused"
+                                       : tr->manifest_retry.pending() ? "manifest_absent" : "manifest_refused",
+                              native ? "native graphics refused"
+                              : tr->manifest_retry.pending() ? "no translation (manifest absent)"
+                                                             : "translation unusable (manifest refused)",
+                              native);
         }
         ReleaseSRWLockExclusive(&draw_lock);
         return false;
     }
-    if (tr->physical_tables && (indirect || !bound->guest_root || bound->guest_root != pass.root)) {
-        const char* reason = indirect ? "physical table reads require a direct draw"
-                                      : "physical table reads require the guest pipeline's root signature";
-        if (indirect) indirect->set_refusal(reason, indirect_refusal_code::unsupported_resource_or_entry);
-        note_draw_refusal(tr->key, "physical_table_root_refused", reason);
+    if (physical_tables_refused(*tr, *bound, pass, indirect)) {
+        ReleaseSRWLockExclusive(&draw_lock);
+        return false;
+    }
+    if (bump_translation_revision())
+        ++tr->revision;
+    // pipeline_for may replace the native candidate with the published disk translation.
+    // Create the PSO first, then derive every binding from the translation it leaves in tr.
+    const u64 revision = tr->revision;
+    ID3D12PipelineState* pipeline = ensure_draw_heap(self->own().list_device) ? pipeline_for(*bound, *tr, pass, rect, indexed_rect) : nullptr;
+    // A recovered published pair (new revision) may read physical tables that the candidate did not.
+    if (tr->revision != revision && physical_tables_refused(*tr, *bound, pass, indirect)) {
         ReleaseSRWLockExclusive(&draw_lock);
         return false;
     }
     const bool fixed_stream = !tr->fixed_stream.empty();
+    const bool geometry_rect = indexed_rect || (rect && fixed_stream);
+    if (indirect && indexed_rect && !pipeline) {
+        indirect->set_refusal("translated indexed rectangle geometry unavailable",
+                              indirect_refusal_code::indexed_rect_unavailable);
+    }
+    if (!pipeline || (tr->samplers.heap && !prepare_draw_sampler_heap(self, pass, list, tr->samplers.reserved_fallback))) {
+        if (indirect && !(indexed_rect && !pipeline))
+            indirect->refusal_code = !pipeline ? indirect_refusal_code::pipeline_unavailable
+                                               : indirect_refusal_code::sampler_heap_unavailable;
+        note_draw_refusal(tr->key, !pipeline ? "pipeline_state_unavailable" : "sampler_heap_unavailable",
+                          !pipeline ? "pipeline state unavailable" : "sampler heap unavailable");
+        ReleaseSRWLockExclusive(&draw_lock);
+        return false;
+    }
+    std::uint32_t d16_unorm16[32] = {};
+    FormattedBufferDescriptor formatted_buffers[32] = {};
+    const bool d16_ok = d16_srvs_ready(*tr, pass, d16_unorm16);
+    const bool formatted_ok = d16_ok && formatted_buffers_ready(*tr, pass, formatted_buffers);
+    if (!formatted_ok) {
+        if (indirect)
+            indirect->refusal_code = !d16_ok ? indirect_refusal_code::d16_srv_not_ready
+                                             : indirect_refusal_code::formatted_buffer_not_ready;
+        note_draw_refusal(tr->key, !d16_ok ? "d16_view_not_ready" : "formatted_buffer_not_ready",
+                          !d16_ok ? "d16 texture view not ready" : "formatted buffer not ready");
+        ReleaseSRWLockExclusive(&draw_lock);
+        return false;
+    }
     D3D12_VERTEX_BUFFER_VIEW fixed_view{};
     ID3D12Resource* fixed_resource = nullptr;
     if (fixed_stream && (indirect || !fixed_vertex_view(self, pass, *tr, indexed, start, count, fixed_view, fixed_resource))) {
@@ -3810,21 +3929,6 @@ bool draw_translated(Wrapper* self, bool indexed, UINT count, UINT instances, UI
             ReleaseSRWLockExclusive(&draw_lock);
             return false;
         }
-    }
-    const bool geometry_rect = indexed_rect || (rect && fixed_stream);
-    ID3D12PipelineState* pipeline = ensure_draw_heap(self->own().list_device) ? pipeline_for(*bound, *tr, pass, geometry_rect) : nullptr;
-    if (indirect && indexed_rect && !pipeline) {
-        indirect->set_refusal("translated indexed rectangle geometry unavailable",
-                              indirect_refusal_code::indexed_rect_unavailable);
-    }
-    if (!pipeline || (tr->samplers.heap && !prepare_draw_sampler_heap(self, pass, list, tr->samplers.reserved_fallback))) {
-        if (indirect && !(indexed_rect && !pipeline))
-            indirect->refusal_code = !pipeline ? indirect_refusal_code::pipeline_unavailable
-                                               : indirect_refusal_code::sampler_heap_unavailable;
-        note_draw_refusal(tr->key, !pipeline ? "pipeline_state_unavailable" : "sampler_heap_unavailable",
-                          !pipeline ? "pipeline state unavailable" : "sampler heap unavailable");
-        ReleaseSRWLockExclusive(&draw_lock);
-        return false;
     }
     const bool raw_uav = std::any_of(tr->uavs.begin(), tr->uavs.end(), [](const PixelUav& uav) { return uav.raw; });
     // ponytail: prove direct draws with one writable buffer first. SRVs and indexed
