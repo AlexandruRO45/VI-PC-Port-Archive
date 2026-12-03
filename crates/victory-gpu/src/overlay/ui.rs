@@ -1521,6 +1521,7 @@ fn lighting_tab(ui: &mut egui::Ui, state: &mut MenuState, ambient_on: bool, body
                 "VICTORY_REFLECT_WATER",
                 "VICTORY_REFLECT_RAYMISS",
                 "VICTORY_REFLECT_STANDIN_MOST",
+                "VICTORY_REFLECT_HISTORY_MOST",
                 "VICTORY_REFLECT_STANDIN_LEAST",
                 "VICTORY_REFLECT_SKYLIT",
                 "VICTORY_AMBIENT_LOCAL_GATE",

@@ -199,6 +199,11 @@ pub(crate) static PARTICLE_DEPTH: LiveBool = LiveBool::new("VICTORY_PARTICLE_DEP
 pub(crate) static REFLECT_MOST: LiveF32 = LiveF32::new("VICTORY_REFLECT_STANDIN_MOST", || {
     env_f32("VICTORY_REFLECT_STANDIN_MOST").filter(|v| *v >= 0.0).unwrap_or(2.0)
 });
+/// Opt-in Mandy/Leonida reflection-history guard. Zero leaves history alone;
+/// a positive value bounds it relative to the visible scene's slow mean.
+pub(crate) static REFLECT_HISTORY_MOST: LiveF32 = LiveF32::new("VICTORY_REFLECT_HISTORY_MOST", || {
+    env_f32("VICTORY_REFLECT_HISTORY_MOST").filter(|v| *v >= 0.0).unwrap_or(0.0)
+});
 pub(crate) static REFLECT_LEAST: LiveF32 = LiveF32::new("VICTORY_REFLECT_STANDIN_LEAST", || {
     env_f32("VICTORY_REFLECT_STANDIN_LEAST").filter(|v| *v >= 0.0).unwrap_or(0.0)
 });
@@ -446,7 +451,7 @@ const fn number(value: &'static LiveF32, min: f32, max: f32, decimals: usize, un
 
 /// The switches the menu can change, in the order shown.
 pub(crate) fn entries() -> &'static [Entry] {
-    static ENTRIES: [Entry; 32] = [
+    static ENTRIES: [Entry; 33] = [
         Entry {
             group: "Lighting",
             label: "Indirect light",
@@ -571,6 +576,13 @@ pub(crate) fn entries() -> &'static [Entry] {
             label: "Reflection limit",
             description: "The most a surface reflects, as a multiple of the light from the reflected direction. Lower: duller floors indoors.",
             kind: number(&REFLECT_MOST, 0.0, 10.0, 2, "×"),
+            apply: None,
+        },
+        Entry {
+            group: "Lighting",
+            label: "Reflection history limit",
+            description: "Experimental Mandy/Leonida guard for excessive reflections and white eyes without RT. 0: off. Positive values cap history relative to the scene light; can also dim legitimate reflections.",
+            kind: number(&REFLECT_HISTORY_MOST, 0.0, 4.0, 2, "×"),
             apply: None,
         },
         Entry {

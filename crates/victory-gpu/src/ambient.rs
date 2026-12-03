@@ -181,6 +181,9 @@ pub(crate) enum Role {
     /// indirectly): `VICTORY_REFLECT_STANDIN`, `VICTORY_REFLECT_GLASS`, and
     /// `VICTORY_REFLECT_WATER`.
     Reflect(ReflectKind),
+    /// Bounds the packed reflection history after its update (Mandy/Leonida).
+    /// Separate from the directional temporal-resolve bounds; opt-in, no RT.
+    History,
     /// Secondary views where screen probes do not run (`CS_ApplyProbeIrradiance`:
     /// pause menu, wardrobe, mirrors): `VICTORY_AMBIENT_SECONDARY`.
     Secondary,
@@ -211,7 +214,7 @@ impl Role {
             Self::RayMiss => Some(VIEW_RAYMISS),
             Self::Secondary => Some(VIEW_SECONDARY),
             Self::Lights => Some(VIEW_LIGHTS),
-            Self::Radiance | Self::Air | Self::Alpha | Self::Laser | Self::Particle => None,
+            Self::Radiance | Self::Air | Self::Alpha | Self::History | Self::Laser | Self::Particle => None,
         }
     }
 }
@@ -239,6 +242,10 @@ pub(crate) fn role(container: &[u8]) -> Option<Role> {
         Some(Role::Laser)
     } else if has(b"CS_CollisionRaytraced") {
         Some(Role::Particle)
+    } else if has(b"CS_UpdateHistory_e877ef6e_Wrapped") {
+        // Only the program verified in this title's catalog. Other similarly
+        // named history updates need their own resource-layout verification.
+        Some(Role::History)
     } else if has(b"CS_TemporalResolve2_Opaque") {
         Some(Role::Reflect(ReflectKind { target: ReflectTarget::Opaque, slots: REFLECTED, depth: REFLECT_DEPTH }))
     } else if has(b"CS_TemporalResolve1_Opaque") {
@@ -278,6 +285,9 @@ pub(crate) const RAW_LIGHT_CB: (u8, u32) = (1, 128);
 /// places, until 2026-11-28.)
 pub(crate) const DEPTH: (u8, u32) = (0, 688);
 pub(crate) const RADIANCE: (u8, u32) = (1, 16);
+/// Reflection-history UAV of `CS_UpdateHistory_e877ef6e_Wrapped`, R32_UINT
+/// holding R9G9B9E5. Slot/layout from ProjectLeonida/mandy's reflection guard.
+pub(crate) const REFLECTION_HISTORY: (u8, u32) = (1, 40);
 /// Where the light the air scatters is.
 pub(crate) const AIR: (u8, u32) = (1, 32);
 /// Where `CS_SpatialFilterAlpha` writes the filtered alpha light froxels
@@ -659,7 +669,8 @@ mod live {
             AMBIENT_RADIUS, AMBIENT_SECONDARY, AMBIENT_SETTLE_MS, LASER_DEPTH, PARTICLE_DEPTH,
         };
         use crate::live::{
-            REFLECT_GLASS, REFLECT_LEAST, REFLECT_LEVEL, REFLECT_MOST, REFLECT_RAYMISS, REFLECT_SKYLIT, REFLECT_WATER,
+            REFLECT_GLASS, REFLECT_HISTORY_MOST, REFLECT_LEAST, REFLECT_LEVEL, REFLECT_MOST, REFLECT_RAYMISS,
+            REFLECT_SKYLIT, REFLECT_WATER,
         };
         AMBIENT_LEVEL.store(AMBIENT_LEVEL.start());
         AMBIENT_SHADED.store(AMBIENT_SHADED.start());
@@ -682,6 +693,7 @@ mod live {
             &REFLECT_WATER,
             &REFLECT_RAYMISS,
             &REFLECT_MOST,
+            &REFLECT_HISTORY_MOST,
             &REFLECT_LEAST,
         ] {
             v.store(v.start());
@@ -1712,6 +1724,26 @@ void sample_probe(uint3 gtid : SV_GroupThreadID) {
 }
 #endif
 
+#ifdef HISTORY
+// Adapted from ProjectLeonida/mandy, ambient.rs, commit
+// 3fdfbaa46f8a9811d6521ce6017b4094765c15de, guard_reflect (GPL-3.0).
+// Bound excessive brightness and saturated contamination in the history
+// itself, after CS_UpdateHistory; the regular MIRROR pass remains unchanged.
+RWTexture2D<uint> kept : register(u0);
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void guard_history(uint3 at : SV_DispatchThreadID) {
+    if (at.x >= width || at.y >= height) return;
+    float3 c = unpack(kept[at.xy]);
+    float y = dot(c, LUMA);
+    float peak = max(c.r, max(c.g, c.b));
+    c = lerp(c, y.xxx, saturate((peak / max(y, 1e-6) - 2.0) * 0.5));
+    float cap = most * max(dot(cells[CELLS].rgb, LUMA), 0.05);
+    if (y > cap) c *= cap / y;
+    kept[at.xy] = pack(c);
+}
+#endif
+
 #ifdef MIRROR
 // The reflections the title resolved: what a pixel reflects is no more
 // than `most` times the light the estimate has for the reflected direction,
@@ -2702,6 +2734,7 @@ struct Pass {
     sky_local: ID3D12PipelineState,
     probe: ID3D12PipelineState,
     mirror: ID3D12PipelineState,
+    history: ID3D12PipelineState,
     raymiss: ID3D12PipelineState,
     tally_raw: ID3D12PipelineState,
     secondary_u32: ID3D12PipelineState,
@@ -2892,7 +2925,7 @@ pub(crate) fn reflect_words_gated(
 }
 
 fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -> windows::core::Result<Pass> {
-    let (root, [keep, mean, place, gather, tally, typical, raise, air, alpha, sky_bands, sky_local, probe, mirror]) = pipelines(device, [
+    let (root, [keep, mean, place, gather, tally, typical, raise, air, alpha, sky_bands, sky_local, probe, mirror, history]) = pipelines(device, [
         ("KEEP", s!("keep")),
         ("KEEP", s!("mean")),
         ("PLACE", s!("place")),
@@ -2906,6 +2939,7 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
         ("SKY", s!("sky_local")),
         ("SKY", s!("sample_probe")),
         ("MIRROR", s!("mirror")),
+        ("HISTORY", s!("guard_history")),
     ])?;
     let (
         ext_root,
@@ -2939,6 +2973,7 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
         sky_local,
         probe,
         mirror,
+        history,
         raymiss,
         tally_raw,
         secondary_u32,
@@ -3065,7 +3100,8 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     let lights = lights_level();
     let laser_depth = laser_depth_on();
     let particle_depth = particle_depth_on();
-    let any_extra = reflect > 0.0 || glass > 0.0 || water > 0.0 || raymiss > 0.0 || alpha > 0.0;
+    let history = crate::live::REFLECT_HISTORY_MOST.get().max(0.0);
+    let any_extra = reflect > 0.0 || glass > 0.0 || water > 0.0 || raymiss > 0.0 || alpha > 0.0 || history > 0.0;
     let lit = level > 0.0 || constant > 0.0;
     let need_depth_cache = laser_depth || particle_depth;
     // Turned down to nothing while playing: the title's own output.
@@ -3076,6 +3112,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
             ReflectTarget::Water => water > 0.0 && GATHERED.load(Ordering::Relaxed) && SKY_READY.load(Ordering::Relaxed),
         },
         Role::Radiance => lit || any_extra,
+        Role::History => history > 0.0 && constant == 0.0 && KEPT.load(Ordering::Relaxed),
         Role::Resolve { .. } => lit || any_extra || need_depth_cache,
         Role::Air => lit,
         Role::Alpha => alpha > 0.0 && GATHERED.load(Ordering::Relaxed),
@@ -3307,7 +3344,11 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
             words[6] = views.size[0];
             words[7] = views.size[1];
             words[8] = follow(role).to_bits();
-            words[9] = if role == Role::Alpha { alpha } else { 4.0f32 }.to_bits();
+            words[9] = match role {
+                Role::Alpha => alpha,
+                Role::History => history,
+                _ => 4.0f32,
+            }.to_bits();
             words[10] = air().to_bits();
             words[11] = u32::from(if role == Role::Alpha { local_gate } else { crate::lightprobe::on() });
             words[12] = settle().map_or(0.0, |s| s.jump).to_bits();
@@ -3347,6 +3388,17 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
                 uav_barrier(l);
                 bind_main();
                 dispatch(&pass.air, w, h, views.slices.div_ceil(2));
+                uav_barrier(l);
+            }
+            Role::History => {
+                static SAID_HISTORY: std::sync::Once = std::sync::Once::new();
+                SAID_HISTORY.call_once(|| {
+                    tracing::info!(limit = history, size = ?views.size,
+                        "experimental Mandy reflection-history guard active (no RT)");
+                });
+                uav_barrier(l);
+                bind_main();
+                dispatch(&pass.history, w, h, 1);
                 uav_barrier(l);
             }
             Role::Alpha => {
@@ -3536,6 +3588,9 @@ mod tests {
         assert_eq!(role(b"..CS_ShadowTileBalanceRTCost_7b2c3c1d.."), Some(Role::Lights));
         assert_eq!(role(b"..CS_LaserLightShadowRaytracing_32ed072b.."), Some(Role::Laser));
         assert_eq!(role(b"..CS_CollisionRaytraced_caf96a32.."), Some(Role::Particle));
+        assert_eq!(role(b"..CS_UpdateHistory_e877ef6e_Wrapped.."), Some(Role::History));
+        assert_eq!(role(b"..CS_UpdateHistory_other_Wrapped.."), None);
+        assert_eq!(Role::History.view_slot(), None);
         assert_eq!(role(b"CS_TemporalResolve"), None);
         assert_eq!(
             role(b"..CS_TemporalResolve2_Opaque_FrameStatistics_357e0818_Wrapped.."),
@@ -3782,9 +3837,12 @@ mod tests {
     #[test]
     fn the_passes_build() {
         let Some(host) = host() else {
+            assert_ne!(std::env::var("VICTORY_REQUIRE_GPU_TEST").as_deref(), Ok("1"),
+                "GPU pass validation requested but no D3D12 device could be opened");
             return;
         };
         make(&host.device, |bytes| host.uav_buffer(bytes)).expect("the passes");
+        eprintln!("Ambient GPU pipelines created, including the experimental reflection-history guard");
     }
 
     #[test]
