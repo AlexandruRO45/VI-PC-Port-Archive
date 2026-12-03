@@ -272,7 +272,10 @@ void __stdcall list_copy_buffer_region(Wrapper* self, u64 destination, u64 desti
     if (refusal == x2w_startup::CopyRefusal::none && !authoritative && !sync_title_source(self, from) &&
         !title_copy_snapshot(self, from, source_offset, bytes, &snapshot, &snapshot_offset))
         refusal = x2w_startup::CopyRefusal::title_backed_source;
-    if (refusal != x2w_startup::CopyRefusal::none) return refuse_copy("CopyBufferRegion", refusal);
+    if (refusal != x2w_startup::CopyRefusal::none) {
+        note_gpu_to_cpu_dest_refusal(to.wrapper);
+        return refuse_copy("CopyBufferRegion", refusal);
+    }
     if (snapshot) {
         static LONG snapshot_copies = 0;
         if (InterlockedIncrement(&snapshot_copies) <= 10)
@@ -310,6 +313,7 @@ void __stdcall list_copy_buffer_region(Wrapper* self, u64 destination, u64 desti
         note_copy_gpu_range(self, to.resource, destination_offset, bytes, authoritative && info &&
             info->placement == Placement::copied_buffer && info->placement_device == self->own().list_device);
     }
+    note_gpu_to_cpu_copy_dest(to.wrapper);
     InterlockedIncrement(&list_buffer_copies);
 }
 
@@ -325,7 +329,10 @@ void __stdcall list_copy_resource(Wrapper* self, u64 destination, u64 source)
     auto refusal = x2w_startup::check_copy_resource(to.resource ? &to_desc : nullptr, from.resource ? &from_desc : nullptr,
                                                     to.resource == from.resource);
     if (refusal == x2w_startup::CopyRefusal::none) refusal = check_roles_and_sync(self, to, from, true);
-    if (refusal != x2w_startup::CopyRefusal::none) return refuse_copy("CopyResource", refusal);
+    if (refusal != x2w_startup::CopyRefusal::none) {
+        note_gpu_to_cpu_dest_refusal(to.wrapper);
+        return refuse_copy("CopyResource", refusal);
+    }
     require_copy_state(self, from.resource, D3D12_RESOURCE_STATE_COPY_SOURCE);
     require_copy_state(self, to.resource, D3D12_RESOURCE_STATE_COPY_DEST);
     static_cast<ID3D12GraphicsCommandList*>(self->own().real)->CopyResource(to.resource, from.resource);
@@ -339,6 +346,7 @@ void __stdcall list_copy_resource(Wrapper* self, u64 destination, u64 source)
         note_linear_gpu_write(self, to);
     x2w_coherent_placed::mark_gpu_written(to.resource);
     } else mark_gpu_written(self, to);
+    note_gpu_to_cpu_copy_dest(to.wrapper);
     InterlockedIncrement(&list_resource_copies);
 }
 
@@ -359,13 +367,17 @@ void __stdcall list_resolve_subresource(Wrapper* self, u64 destination, UINT des
                                                 desktop_format(static_cast<DXGI_FORMAT>(format)), to.resource == from.resource);
     auto refusal = plan.refusal;
     if (refusal == x2w_startup::CopyRefusal::none) refusal = check_roles_and_sync(self, to, from, false);
-    if (refusal != x2w_startup::CopyRefusal::none) return refuse_copy("ResolveSubresource", refusal);
+    if (refusal != x2w_startup::CopyRefusal::none) {
+        note_gpu_to_cpu_dest_refusal(to.wrapper);
+        return refuse_copy("ResolveSubresource", refusal);
+    }
     require_copy_state(self, from.resource, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
     require_copy_state(self, to.resource, D3D12_RESOURCE_STATE_RESOLVE_DEST);
     static_cast<ID3D12GraphicsCommandList*>(self->own().real)
         ->ResolveSubresource(to.resource, destination_subresource, from.resource, source_subresource, plan.format);
     retire_hold(self, to.wrapper);  // the source is multisampled, so never a member of the retire class
     mark_gpu_written(self, to);
+    note_gpu_to_cpu_resolve_dest(to.wrapper);
     InterlockedIncrement(&list_resolves);
 }
 

@@ -12,6 +12,10 @@ The direct pixel translator lowers a proven wave64 CMPX live-mask kill to
 per-invocation discard and predicates subsequent raw DWORD atomic adds with
 surviving coverage. [Instruction shape, refusals and readback](experiments/native-pixel-live-mask-kill.md)
 
+## Branches in masked pixel regions
+
+[EXEC proofs, refusal controls and pixel readbacks](experiments/native-pixel-branch-masked-region.md)
+
 ## First native graphics draw through the stand-in
 
 Set `X2W_NATIVE_SHADERS` to the desktop DXC directory and `X2W_SHADER_CACHE` to a writable cache.

@@ -1,4 +1,5 @@
 #include "gfx1013_compute_clear.h"
+#include "gfx1013_registers.h"
 #include "shader_compute_request.h"
 #include <windows.h>
 #include <d3d12.h>
@@ -42,7 +43,7 @@ x2w::ComputeClear x2w::replay_group_clear(const fs::path& marker,unsigned entry_
     const D3D12_VERSIONED_ROOT_SIGNATURE_DESC* layout=nullptr;
     if(FAILED(signature->GetRootSignatureDescAtVersion(D3D_ROOT_SIGNATURE_VERSION_1_1,&layout)) ||
        layout->Desc_1_1.NumParameters!=2) throw std::runtime_error("expected two descriptor tables");
-    std::array<Value,128> scalar{};
+    std::array<Value,gfx1013::reg::sgpr_count> scalar{};
     std::array<Value,256> vector{};
     // A descriptor occupies four SGPRs. Updating any component makes the old base unusable.
     auto write_scalar=[&](unsigned reg,Value value) {
@@ -68,9 +69,10 @@ x2w::ComputeClear x2w::replay_group_clear(const fs::path& marker,unsigned entry_
         if((op>>16)==0xbfa0 || (op>>16)==0xbfa1 || op==0xbf8cc07f) continue; // prefetch, clause, wait for scalar loads
         if((op&0xff80ff00)==0xbe800300) {
             unsigned source=op&255;
-            require(((op>>16)&127)<102 && (source==128 || source<102));
-            require(source==128 || (scalar[source].kind!=Kind::descriptor && scalar[source].kind!=Kind::unknown));
-            write_scalar((op>>16)&127,source==128?Value{Kind::zero}:scalar[source]);
+            require(((op>>16)&127)<102 && (source==gfx1013::operand::zero || source<102));
+            require(source==gfx1013::operand::zero ||
+                    (scalar[source].kind!=Kind::descriptor && scalar[source].kind!=Kind::unknown));
+            write_scalar((op>>16)&127,source==gfx1013::operand::zero?Value{Kind::zero}:scalar[source]);
         } else if((op&~0x1fffu)==0xf4080000) { // s_load_dwordx4
             unsigned base=(op&63)*2,dst=(op>>6)&127;
             auto imm=word();
@@ -90,8 +92,9 @@ x2w::ComputeClear x2w::replay_group_clear(const fs::path& marker,unsigned entry_
             require((operands&0xfffc01ff)==193);
             unsigned source=(operands>>9)&511;
             bool low=(op>>8)==0xd76500;
-            require(low ? source<128 && scalar[source].kind==Kind::wave_base :
-                    source>=256 && vector[source-256].kind==Kind::low_count);
+            require(low ? source<gfx1013::reg::sgpr_count && scalar[source].kind==Kind::wave_base :
+                    source>=gfx1013::operand::vgpr_base &&
+                    vector[source-gfx1013::operand::vgpr_base].kind==Kind::low_count);
             vector[op&255]={low?Kind::low_count:Kind::bin};
         } else if(op==0xe2102000) { // buffer_store_format_d16_x, idxen only, offset zero
             auto args=word();

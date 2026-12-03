@@ -103,8 +103,11 @@ void __stdcall list_copy_texture(Wrapper* self, const D3D12_TEXTURE_COPY_LOCATIO
                                  const D3D12_TEXTURE_COPY_LOCATION* src, const D3D12_BOX* box)
 {
     if (!self->own().list_open) return;
+    Wrapper* const dst_wrapper =
+        dst && x2w_local::readable(dst, sizeof(*dst)) ? as_wrapper(dst->pResource) : nullptr;
     static LONG logged;
     const auto refuse = [&](const char* why) {
+        note_gpu_to_cpu_dest_refusal(dst_wrapper);
         InterlockedIncrement(&list_copy_texture_refused);
         if (first_calls(logged, 6)) log("x2w-d3d12 CopyTextureRegion refused: %s", why);
     };
@@ -139,7 +142,6 @@ void __stdcall list_copy_texture(Wrapper* self, const D3D12_TEXTURE_COPY_LOCATIO
     const bool dst_fixed = fixed_heap_state(real_dst, heap);
     if (dst_fixed && heap == D3D12_HEAP_TYPE_UPLOAD) return refuse("bad_heap");
     Wrapper* const src_wrapper = as_wrapper(src->pResource);
-    Wrapper* const dst_wrapper = as_wrapper(dst->pResource);
     // A copied (non-aliased) buffer has no refresh path here, so its desktop bytes may be stale.
     if (side_src.kind == x2w_list_copy_texture::Kind::placed_footprint) {
         const auto* info = resource_info(src_wrapper);
@@ -171,6 +173,7 @@ void __stdcall list_copy_texture(Wrapper* self, const D3D12_TEXTURE_COPY_LOCATIO
     if (side_dst.kind == x2w_list_copy_texture::Kind::subresource) mark_gpu_written(self, {real_dst, dst_wrapper});
     retire_hold(self, dst_wrapper);
     retire_hold(self, src_wrapper);
+    note_gpu_to_cpu_copy_dest(dst_wrapper);
     InterlockedIncrement(&list_copy_texture_forwarded);
 }
 

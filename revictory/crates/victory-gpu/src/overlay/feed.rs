@@ -408,14 +408,15 @@ pub(crate) fn title_settings() -> Option<TitleSettings> {
     TITLE.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// The menu asks for these levels (name, value); a request not taken yet
-/// is replaced.
+/// The menu asks for these levels (name, value) and forces immediate apply on
+/// the title's next frame/input callback if the game's settings update is idle.
 pub(crate) fn request_title_settings(changes: Vec<(&'static str, u32)>) {
-    tracing::info!(?changes, "menu: the title's quality levels asked for (applied by the title's next settings update)");
+    tracing::info!(?changes, "menu: the title's quality levels asked for (force apply enabled)");
     *REQUEST.lock().unwrap_or_else(|e| e.into_inner()) = Some(changes);
     *ASKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    FORCE.store(true, Relaxed);
     PENDING.store(true, Relaxed);
-    title_settings_outcome(Outcome::Waiting, "Asked; waiting for the game's settings update to take it.".to_owned());
+    title_settings_outcome(Outcome::Waiting, "Applying on the game's next frame...".to_owned());
 }
 
 /// The menu's "Force apply": the waiting change may be made at the next
@@ -444,6 +445,27 @@ pub fn title_settings_forced() -> bool {
 #[inline]
 pub fn title_settings_pending() -> bool {
     PENDING.load(Relaxed)
+}
+
+/// Callback notified when the live Vignette or Depth of Field switches change
+/// in the menu (`(vignette_on, dof_on)`).
+static POSTFX_CB: std::sync::OnceLock<fn(bool, bool)> = std::sync::OnceLock::new();
+
+/// Registers the PostFX live toggle callback and returns the initial
+/// `(vignette, dof)` states from `VICTORY_VIGNETTE` / `VICTORY_DOF` or
+/// `overlay.txt`.
+pub fn set_postfx_callback(cb: fn(bool, bool)) -> (bool, bool) {
+    let _ = POSTFX_CB.set(cb);
+    let state = (crate::live::VIGNETTE.get(), crate::live::DOF.get());
+    cb(state.0, state.1);
+    state
+}
+
+/// Notifies the registered PostFX callback of updated `(vignette, dof)` states.
+pub(crate) fn notify_postfx(vignette: bool, dof: bool) {
+    if let Some(cb) = POSTFX_CB.get() {
+        cb(vignette, dof);
+    }
 }
 
 /// The change asked for, once.

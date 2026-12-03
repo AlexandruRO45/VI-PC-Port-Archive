@@ -31,6 +31,22 @@ pub mod bench;
 #[cfg(windows)]
 pub use title_settings::update_hook as title_settings_update_hook;
 
+/// Installs the live Vignette and Depth of Field PostFX hooks on the title
+/// image and wires them to the overlay's live switches (`VICTORY_VIGNETTE`,
+/// `VICTORY_DOF`, persisted in `overlay.txt`).
+///
+/// # Safety
+/// The image stays mapped and no thread runs its code yet.
+#[cfg(windows)]
+pub unsafe fn install_postfx(base: usize, size: usize) {
+    let (vignette, dof) = victory_gpu::overlay::feed::set_postfx_callback(|v, d| {
+        victory_loader::postfx::set_vignette(v);
+        victory_loader::postfx::set_dof(d);
+    });
+    // SAFETY: forwarded from caller.
+    unsafe { victory_loader::postfx::apply_asked(base, size, vignette, dof) };
+}
+
 /// What the title's task-queue function calls first
 /// (`victory_loader::queue_hook`): the Cheats tab's call-in on threads with
 /// the game's queues. Must not unwind.

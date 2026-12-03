@@ -202,6 +202,9 @@ struct Card {
     /// Byte offset of this chunk inside `Shadow::buffer` (0 for standalone
     /// buffers, multiple of 64 MiB for chunks of a reserved BVH arena pool).
     offset: u64,
+    /// Whether `Shadow::buffer` is a standalone device-local UAV buffer
+    /// eligible to recycle into [`CARD_UAV_SPARE`] on drop.
+    reusable_vram: bool,
 }
 
 /// Whether the host copies of big title buffers are in the card's own
@@ -438,21 +441,16 @@ static CARD_REFUSED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// copies of title buffers not made yet ([`card_room_kept_on`]): 0 with
 /// the switch off or without card copies.
 pub(crate) fn card_room_kept() -> u64 {
-    let mut kept = 0u64;
-    if card_room_kept_on() && cards() {
-        // Not more than such copies came to in any session, whatever they may
-        // come to: on a card of 24 GB a quarter of its budget was kept for them,
-        // 5 GB that never came (941 MB in 97 copies after fifteen minutes), and
-        // no texture was made any more with 5 GB of the card free (session
-        // play-1125-0127: 1,453 passes refused, the ground and people black).
-        const SEEN: u64 = 1 << 30;
-        kept += card_limits().1.min(SEEN).saturating_sub(CARD_BYTES[0].load(Ordering::Relaxed) + CARD_REFUSED[1].load(Ordering::Relaxed));
+    if !card_room_kept_on() || !cards() {
+        return 0;
     }
-    let mapped_cap = window_mapped_most();
-    if mapped_cap > 0 && host().is_some_and(|h| h.mapped_card_memory()) {
-        kept += mapped_cap.min(2560 << 20).saturating_sub(WINDOW_MAPPED_BYTES.load(Ordering::Relaxed));
-    }
-    kept
+    // Not more than such copies came to in any session, whatever they may
+    // come to: on a card of 24 GB a quarter of its budget was kept for them,
+    // 5 GB that never came (941 MB in 97 copies after fifteen minutes), and
+    // no texture was made any more with 5 GB of the card free (session
+    // play-1125-0127: 1,453 passes refused, the ground and people black).
+    const SEEN: u64 = 1 << 30;
+    card_limits().1.min(SEEN).saturating_sub(CARD_BYTES[0].load(Ordering::Relaxed) + CARD_REFUSED[1].load(Ordering::Relaxed))
 }
 
 /// The copies in the card's memory.
@@ -497,10 +495,16 @@ pub(crate) fn card_hash_bytes(size: u64) -> u64 {
 /// copy, if the copy is to be there: [`cards`] is on, the size is within
 /// [`card_limits`] and below 1 GiB (the compare counts in 32 bits), and the
 /// host has what it takes (`Host::card_ready`).
-fn card_for(size: u64) -> Option<ID3D12Resource> {
-    let there = card_room_for(size);
-    if there.is_some() || !card_all() || size >= 1 << 30 {
-        return there;
+///
+/// Returns `(buffer, reusable_vram, recycled)` where `recycled` is true when
+/// `buffer` came from [`CARD_UAV_SPARE`] (and therefore must have its full
+/// `[0, size)` range uploaded from the zeroed staging buffer before reads).
+fn card_for(size: u64) -> Option<(ID3D12Resource, bool, bool)> {
+    if let Some((buffer, recycled)) = card_room_for(size) {
+        return Some((buffer, true, recycled));
+    }
+    if !card_all() || size >= 1 << 30 {
+        return None;
     }
     // Two sides all the same, the card's in the PC's memory.
     let host = host()?;
@@ -509,7 +513,7 @@ fn card_for(size: u64) -> Option<ID3D12Resource> {
     }
     let (buffer, _) = host.shared_buffer(size)?;
     CARD_BYTES[0].fetch_add(size, Ordering::Relaxed);
-    Some(buffer)
+    Some((buffer, false, false))
 }
 
 /// Whether every title buffer's copy has two sides, however small
@@ -527,7 +531,7 @@ fn card_all() -> bool {
 }
 
 /// [`card_for`] in the card's own memory.
-fn card_room_for(size: u64) -> Option<ID3D12Resource> {
+fn card_room_for(size: u64) -> Option<(ID3D12Resource, bool)> {
     if !cards() {
         return None;
     }
@@ -538,6 +542,15 @@ fn card_room_for(size: u64) -> Option<ID3D12Resource> {
     let host = host()?;
     if !host.card_ready() {
         return None;
+    }
+    // Reusing an already-resident VRAM UAV buffer from `CARD_UAV_SPARE` adds
+    // 0 bytes of new VRAM and avoids a synchronous `MakeResident` stall.
+    if CARD_BYTES[0].fetch_add(size, Ordering::Relaxed) + size > most {
+        CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
+        return None;
+    }
+    if let Some(buffer) = take_card_uav_buffer(size) {
+        return Some((buffer, true));
     }
     // Only while the card has room: with this copy on it, a fifth of the
     // budget the system gives us must still be free. Copies are made when
@@ -551,6 +564,7 @@ fn card_room_for(size: u64) -> Option<ID3D12Resource> {
     if let Some([budget, used, ..]) = host.video_memory()
         && used + size > budget / 100 * hundredths
     {
+        CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
         // Said, with the numbers it was decided by: run 193 made 31 copies
         // of 95 and no line named the others. The first 64, then every
         // 32nd.
@@ -573,15 +587,11 @@ fn card_room_for(size: u64) -> Option<ID3D12Resource> {
         }
         return None;
     }
-    if CARD_BYTES[0].fetch_add(size, Ordering::Relaxed) + size > most {
-        CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
-        return None;
-    }
     let buffer = host.uav_buffer(size);
     if buffer.is_none() {
         CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
     }
-    buffer
+    buffer.map(|b| (b, false))
 }
 
 /// The most bytes of windows outside buffers whose copies go to the card's
@@ -614,10 +624,14 @@ static WINDOW_CARD_BYTES: AtomicU64 = AtomicU64::new(0);
 
 /// A buffer in the card's memory for a window of `size` bytes, if it is to
 /// be there ([`window_card_most`]).
-fn window_card_for(size: u64) -> Option<ID3D12Resource> {
-    let there = window_room_for(size);
-    if there.is_some() || !windows_own() || !cards() {
-        return there;
+///
+/// Returns `(buffer, reusable_vram, recycled)` matching [`card_for`].
+fn window_card_for(size: u64) -> Option<(ID3D12Resource, bool, bool)> {
+    if let Some((buffer, recycled)) = window_room_for(size) {
+        return Some((buffer, true, recycled));
+    }
+    if !windows_own() || !cards() {
+        return None;
     }
     // Two sides all the same, the card's in the PC's memory.
     let host = host()?;
@@ -626,7 +640,7 @@ fn window_card_for(size: u64) -> Option<ID3D12Resource> {
     }
     let (buffer, _) = host.shared_buffer(size)?;
     WINDOW_CARD_BYTES.fetch_add(size, Ordering::Relaxed);
-    Some(buffer)
+    Some((buffer, false, false))
 }
 
 /// The most bytes of windows outside buffers that lie in the card's memory
@@ -681,10 +695,17 @@ unsafe impl Send for MappedSpare {}
 
 static MAPPED_CARD_SPARE: Mutex<MappedSpare> = Mutex::new(MappedSpare { kept: Vec::new(), bytes: 0 });
 const MAPPED_SPARE_MOST: u64 = 64 << 20;
+const MAPPED_SPARE_MOST_LIMITED: u64 = 32 << 20;
 const MAPPED_SPARE_MAX_ONE: u64 = 8 << 20;
 
 fn mapped_spare_most() -> u64 {
-    if victory_shader::emit::nvidia_mode() { 128 << 20 } else { MAPPED_SPARE_MOST }
+    if crate::residency::limited_host_ram() {
+        MAPPED_SPARE_MOST_LIMITED
+    } else if victory_shader::emit::nvidia_mode() {
+        128 << 20
+    } else {
+        MAPPED_SPARE_MOST
+    }
 }
 
 fn mapped_bucket(size: u64) -> u64 {
@@ -719,7 +740,7 @@ fn give_mapped_card_buffer(buffer: ID3D12Resource, data: *mut u8, size: u64) {
     let alloc = mapped_bucket(size);
     if alloc == 0
         || alloc > MAPPED_SPARE_MAX_ONE
-        || crate::residency::limited_host_ram()
+        || crate::residency::pressured()
         || crate::commit::low()
     {
         return;
@@ -739,10 +760,15 @@ fn give_mapped_card_buffer(buffer: ID3D12Resource, data: *mut u8, size: u64) {
 static EXACT_SPARE: Mutex<MappedSpare> = Mutex::new(MappedSpare { kept: Vec::new(), bytes: 0 });
 const EXACT_SPARE_MAX_ONE: u64 = 4 << 20;
 const EXACT_SPARE_MOST: u64 = 384 << 20;
+const EXACT_SPARE_MOST_LIMITED: u64 = 128 << 20;
+
+fn exact_spare_most(limited: bool) -> u64 {
+    if limited { EXACT_SPARE_MOST_LIMITED } else { EXACT_SPARE_MOST }
+}
 
 fn take_exact_buffer(host: &crate::host::Host, alloc: u64, zero: bool) -> Option<(ID3D12Resource, *mut u8)> {
     if !victory_shader::emit::nvidia_mode() {
-        return host.shared_buffer(alloc);
+        return crate::host::take_shared_buffer(host, alloc, zero);
     }
     if alloc <= EXACT_SPARE_MAX_ONE {
         let popped = {
@@ -769,20 +795,79 @@ fn take_exact_buffer(host: &crate::host::Host, alloc: u64, zero: bool) -> Option
 fn give_exact_buffer(buffer: ID3D12Resource, data: *mut u8, alloc: u64) {
     if alloc == 0
         || alloc > EXACT_SPARE_MAX_ONE
-        || crate::residency::limited_host_ram()
+        || crate::residency::pressured()
         || crate::commit::low()
     {
         return;
     }
+    let limit = exact_spare_most(crate::residency::limited_host_ram());
     let mut spare = EXACT_SPARE.lock().unwrap_or_else(|e| e.into_inner());
-    if spare.bytes + alloc <= EXACT_SPARE_MOST {
+    if spare.bytes + alloc <= limit {
         spare.bytes += alloc;
         spare.kept.push((buffer, data as usize, alloc));
     }
 }
 
-/// Drops idle ReBAR and NVIDIA exact-view spare buffers under memory/commit
-/// pressure (`crate::commit::valve`).
+/// Recycled small device-local UAV buffers (`<= 1 MiB`) returned by dropped
+/// card-backed title buffers so short-lived 64 KiB–1 MiB buffers do not
+/// trigger thousands of `CreateCommittedResource`/`MakeResident` stalls.
+/// Kept tiny (`16 MiB` max) and drained immediately under host memory/commit
+/// pressure or when local VRAM exceeds 80% of budget.
+struct UavSpare {
+    kept: Vec<(ID3D12Resource, u64)>,
+    bytes: u64,
+}
+
+// SAFETY: D3D12 resources are free-threaded and popped exclusively here.
+unsafe impl Send for UavSpare {}
+
+static CARD_UAV_SPARE: Mutex<UavSpare> = Mutex::new(UavSpare { kept: Vec::new(), bytes: 0 });
+const CARD_UAV_SPARE_MAX_ONE: u64 = 1 << 20;
+const CARD_UAV_SPARE_MOST: u64 = 16 << 20;
+
+fn take_card_uav_buffer(size: u64) -> Option<ID3D12Resource> {
+    if size == 0 || size > CARD_UAV_SPARE_MAX_ONE {
+        return None;
+    }
+    let mut spare = CARD_UAV_SPARE.lock().unwrap_or_else(|e| e.into_inner());
+    let i = spare.kept.iter().position(|&(_, s)| s == size)?;
+    let (buf, s) = spare.kept.swap_remove(i);
+    spare.bytes -= s;
+    Some(buf)
+}
+
+fn give_card_uav_buffer(buffer: ID3D12Resource, size: u64) {
+    if size == 0
+        || size > CARD_UAV_SPARE_MAX_ONE
+        || crate::residency::pressured()
+        || crate::commit::low()
+    {
+        return;
+    }
+    if let Some([budget, used, ..]) = host().and_then(|h| h.video_memory())
+        && used > budget / 10 * 8
+    {
+        return;
+    }
+    let mut spare = CARD_UAV_SPARE.lock().unwrap_or_else(|e| e.into_inner());
+    if spare.bytes + size <= CARD_UAV_SPARE_MOST {
+        spare.bytes += size;
+        spare.kept.push((buffer, size));
+    }
+}
+
+/// Drops idle small VRAM UAV spare buffers when local VRAM is tight.
+pub(crate) fn trim_card_uav_pool() {
+    let dropped = {
+        let mut spare = CARD_UAV_SPARE.lock().unwrap_or_else(|e| e.into_inner());
+        spare.bytes = 0;
+        std::mem::take(&mut spare.kept)
+    };
+    drop(dropped);
+}
+
+/// Drops idle ReBAR, NVIDIA exact-view, and card UAV spare buffers under
+/// memory/commit pressure (`crate::residency::pressured` / `crate::commit::valve`).
 pub(crate) fn trim_mapped_card_pool() {
     let dropped = {
         let mut spare = MAPPED_CARD_SPARE.lock().unwrap_or_else(|e| e.into_inner());
@@ -796,6 +881,7 @@ pub(crate) fn trim_mapped_card_pool() {
         std::mem::take(&mut spare.kept)
     };
     drop(dropped_exact);
+    trim_card_uav_pool();
 }
 
 /// A buffer for a window of `size` bytes in card memory the CPU maps, if it is
@@ -836,7 +922,7 @@ fn windows_own() -> bool {
 }
 
 /// [`window_card_for`] in the card's own memory.
-fn window_room_for(size: u64) -> Option<ID3D12Resource> {
+fn window_room_for(size: u64) -> Option<(ID3D12Resource, bool)> {
     let most = window_card_most();
     if most == 0 || !cards() {
         return None;
@@ -845,12 +931,16 @@ fn window_room_for(size: u64) -> Option<ID3D12Resource> {
     if !host.card_ready() {
         return None;
     }
+    if WINDOW_CARD_BYTES.fetch_add(size, Ordering::Relaxed) + size > most {
+        WINDOW_CARD_BYTES.fetch_sub(size, Ordering::Relaxed);
+        return None;
+    }
+    if let Some(buffer) = take_card_uav_buffer(size) {
+        return Some((buffer, true));
+    }
     if let Some([budget, used, ..]) = host.video_memory()
         && used + size > budget / 10 * 8
     {
-        return None;
-    }
-    if WINDOW_CARD_BYTES.fetch_add(size, Ordering::Relaxed) + size > most {
         WINDOW_CARD_BYTES.fetch_sub(size, Ordering::Relaxed);
         return None;
     }
@@ -858,7 +948,7 @@ fn window_room_for(size: u64) -> Option<ID3D12Resource> {
     if buffer.is_none() {
         WINDOW_CARD_BYTES.fetch_sub(size, Ordering::Relaxed);
     }
-    buffer
+    buffer.map(|b| (b, false))
 }
 
 /// What went up, by send: its number, and the offsets, in order and joined
@@ -3432,6 +3522,19 @@ impl Drop for Shadow {
             if card.before.get_mut().unwrap_or_else(|e| e.into_inner()).is_some() {
                 CARD_BYTES[1].fetch_sub(card_hash_bytes(card.size), Ordering::Relaxed);
             }
+            if self.shared_cap > 0
+                && self.gpu != 0
+                && crate::host::references(&card.staging) == 1
+            {
+                crate::host::give_shared_buffer(card.staging.clone(), self.data, self.shared_cap);
+            }
+            if card.reusable_vram
+                && card.offset == 0
+                && self.gpu != 0
+                && crate::host::references(&self.buffer) == 1
+            {
+                give_card_uav_buffer(self.buffer.clone(), card.size);
+            }
         } else if self.shared_cap > 0
             && self.gpu != 0
             && crate::host::references(&self.buffer) == 1
@@ -4210,7 +4313,11 @@ pub(crate) fn let_go_idle() {
         idle_ms = by_ram;
     }
     let ruled = ruled && idle_ms < by_ram;
-    if (ruled && loose_bytes > WINDOWS_MANY + (1 << 30)) || keep < u64::MAX {
+    if keep < u64::MAX
+        || ((crate::residency::limited_host_ram() || crate::residency::pressured() || crate::commit::low())
+            && ruled
+            && loose_bytes > WINDOWS_MANY + (1 << 30))
+    {
         flush_caches(30_000);
     }
     let vram_idle = vram_window_idle_ms(
@@ -6513,6 +6620,7 @@ impl Shadow {
                 touched: Default::default(),
                 size: len.next_multiple_of(PIECE as u64),
                 offset: 0,
+                reusable_vram: false,
             });
         }
         let shadow = Arc::new(shadow);
@@ -6670,6 +6778,7 @@ mod land_tests {
                 touched: Default::default(),
             size: len as u64,
             offset: 0,
+            reusable_vram: false,
         });
         Some(shadow)
     }
@@ -7605,21 +7714,23 @@ fn lookup_slow(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
         // A big one, with `cards`: shaders get a buffer in the card's own
         // memory, and the one just made is the CPU's side.
         let (buffer, card) = match card_for(size) {
-            Some(on_card) => {
+            Some((on_card, reusable_vram, recycled)) => {
                 crate::host::name(&on_card, || format!("title buffer {:#x}+{buf_len:#x} on the card", key.0));
                 tracing::info!(
                     start = format_args!("{:#x}", key.0),
                     len = buf_len,
                     "a buffer's host copy is in the card's memory"
                 );
+                let dirty = if recycled { vec![(0, size as usize)] } else { Vec::new() };
                 let card = Card {
                     staging: buffer,
                     before: Mutex::default(),
-                    dirty: Mutex::default(),
+                    dirty: Mutex::new(dirty),
                     sent: Mutex::default(),
-                    touched: Default::default(),
+                    touched: std::sync::atomic::AtomicBool::new(recycled),
                     size,
                     offset: 0,
+                    reusable_vram,
                 };
                 (on_card, Some(card))
             }
@@ -7641,9 +7752,7 @@ fn lookup_slow(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
             );
         }
         let mut shadow = Shadow::new(buffer, data, gpu, key.0, buf_len);
-        if card.is_none() {
-            shadow.shared_cap = size;
-        }
+        shadow.shared_cap = size;
         shadow.card = card;
         Arc::new(shadow)
     };
@@ -7887,6 +7996,7 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
         touched: Default::default(),
         size: len,
         offset: 0,
+        reusable_vram: false,
     });
     let shadow = Arc::new(shadow);
     CARDED.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&shadow));
@@ -7932,6 +8042,7 @@ pub(crate) fn by_address_in(
         touched: Default::default(),
         size: len,
         offset,
+        reusable_vram: false,
     });
     let shadow = Arc::new(shadow);
     CARDED.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&shadow));
@@ -8203,16 +8314,18 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
                 // With room for windows on the card (`window_card_most`): shaders get a
                 // buffer there, and the one just made is the CPU's side.
                 let (buffer, card) = match window_card_for(len) {
-                    Some(on_card) => {
+                    Some((on_card, reusable_vram, recycled)) => {
                         crate::host::name(&on_card, || format!("title memory {start:#x}+{len:#x} on the card"));
+                        let dirty = if recycled { vec![(0, len as usize)] } else { Vec::new() };
                         let card = Card {
                             staging: buffer,
                             before: Mutex::default(),
-                            dirty: Mutex::default(),
+                            dirty: Mutex::new(dirty),
                             sent: Mutex::default(),
-                            touched: Default::default(),
+                            touched: std::sync::atomic::AtomicBool::new(recycled),
                             size: len,
                             offset: 0,
+                            reusable_vram,
                         };
                         (on_card, Some(card))
                     }
@@ -8227,9 +8340,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
                 );
                 let mut shadow = Shadow::new(buffer, data, gpu, start, len);
                 shadow.window = true;
-                if card.is_none() {
-                    shadow.shared_cap = len;
-                }
+                shadow.shared_cap = len;
                 shadow.card = card;
                 Arc::new(shadow)
             }
@@ -8469,19 +8580,13 @@ pub(crate) fn exact(address: u64, len: u64) -> Option<Arc<Shadow>> {
     // `EXACT_SPARE` / `SHARED_RESIDENT_SPARE` (critical on NVIDIA where
     // `raw_twins=false`).
     let raw = len.next_multiple_of(256);
-    let alloc = if victory_shader::emit::nvidia_mode() && raw <= 4 << 20 {
-        raw.max(64 << 10).next_power_of_two()
-    } else {
-        raw
-    };
+    let alloc = if raw <= 4 << 20 { raw.max(64 << 10).next_power_of_two() } else { raw };
     let (buffer, data) = take_exact_buffer(host()?, alloc, true)?;
     crate::host::name(&buffer, || format!("title view {address:#x}+{len:#x}"));
     // SAFETY: a live buffer.
     let gpu = unsafe { buffer.GetGPUVirtualAddress() };
     let mut made = Shadow::new(buffer, data, gpu, address, len);
-    if victory_shader::emit::nvidia_mode() {
-        made.shared_cap = alloc;
-    }
+    made.shared_cap = alloc;
     let made = Arc::new(made);
     let winner = {
         let mut shard = EXACT[shard_idx].write().unwrap_or_else(|e| e.into_inner());
@@ -8932,5 +9037,13 @@ mod held_tests {
             Some(vec![(0x3910_0000, 0x4000_0000), (0x4100_0000, 0x424b_0000)])
         );
         assert_eq!(super::writable_subranges_from(&ro, 0x376b_0000, 0x0100_0000), Some(vec![]));
+    }
+
+    #[test]
+    fn exact_spare_cap_shrinks_on_limited_host_ram_instead_of_disabling() {
+        assert_eq!(super::exact_spare_most(false), super::EXACT_SPARE_MOST);
+        assert_eq!(super::exact_spare_most(true), super::EXACT_SPARE_MOST_LIMITED);
+        assert!(super::exact_spare_most(true) > 0);
+        assert!(super::exact_spare_most(true) < super::exact_spare_most(false));
     }
 }

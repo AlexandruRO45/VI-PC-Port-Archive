@@ -44,28 +44,28 @@ const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
     )
 }
 
-// Native dusk violet-plum palette inspired by the game's Settings & Pause UI.
-const SCRIM: Color32 = rgba(14, 8, 24, 124);
-const SHELL_TL: Color32 = rgba(46, 26, 66, 238);
-const SHELL_TR: Color32 = rgba(102, 46, 90, 232);
-const SHELL_BL: Color32 = rgba(28, 16, 44, 244);
-const SHELL_BR: Color32 = rgba(70, 32, 68, 238);
+// Native GTA VI Vice City dusk violet-magenta palette.
+const SHELL_TL: Color32 = rgba(72, 34, 88, 244);
+const SHELL_TR: Color32 = rgba(148, 76, 126, 240);
+const SHELL_BL: Color32 = rgba(42, 20, 62, 248);
+const SHELL_BR: Color32 = rgba(102, 48, 104, 244);
+const PALM_BACK: Color32 = rgba(44, 18, 60, 74);
+const PALM_FRONT: Color32 = rgba(28, 12, 44, 108);
 
-const PANEL_DARK: Color32 = rgba(18, 10, 30, 126);
-const PANEL_INNER: Color32 = rgba(14, 8, 24, 142);
-const FOOTER_BG: Color32 = rgba(16, 9, 26, 138);
+const PANEL_DARK: Color32 = rgba(24, 12, 38, 136);
+const PANEL_INNER: Color32 = rgba(18, 9, 30, 152);
 const HUD_BG: Color32 = rgba(22, 13, 36, 224);
 
-const INK_DARK: Color32 = Color32::from_rgb(24, 16, 32);
-const TEXT: Color32 = Color32::from_rgb(246, 242, 250);
-const SUBTEXT: Color32 = Color32::from_rgb(208, 196, 222);
-const DIM: Color32 = Color32::from_rgb(176, 162, 194);
-const FAINT: Color32 = Color32::from_rgb(144, 130, 164);
+const INK_DARK: Color32 = Color32::from_rgb(28, 16, 38);
+const TEXT: Color32 = Color32::from_rgb(248, 244, 252);
+const SUBTEXT: Color32 = Color32::from_rgb(228, 218, 238);
+const DIM: Color32 = Color32::from_rgb(196, 180, 212);
+const FAINT: Color32 = Color32::from_rgb(156, 140, 176);
 
-// Signature rose-pink accents + semantic telemetry colors.
-const ROSE: Color32 = Color32::from_rgb(246, 138, 178);
-const ROSE_TOGGLE: Color32 = Color32::from_rgb(248, 152, 182);
-const ROSE_BRIGHT: Color32 = Color32::from_rgb(255, 114, 168);
+// Signature Vice rose-pink accents + semantic telemetry colors.
+const ROSE: Color32 = Color32::from_rgb(244, 122, 166);
+const ROSE_TOGGLE: Color32 = Color32::from_rgb(242, 104, 155);
+const ROSE_BRIGHT: Color32 = Color32::from_rgb(248, 112, 164);
 const ORANGE: Color32 = Color32::from_rgb(255, 158, 92);
 const TEAL: Color32 = Color32::from_rgb(68, 218, 202);
 const AMBER: Color32 = Color32::from_rgb(255, 198, 96);
@@ -73,9 +73,9 @@ const BAD: Color32 = Color32::from_rgb(255, 102, 128);
 const BLUE_ACCENT: Color32 = Color32::from_rgb(122, 180, 255);
 const VIOLET_ACCENT: Color32 = Color32::from_rgb(184, 148, 255);
 
-const HAIRLINE: Color32 = rgba(255, 255, 255, 36);
-const HAIRLINE_SOFT: Color32 = rgba(255, 255, 255, 24);
-const BORDER_CRISP: Color32 = rgba(255, 255, 255, 44);
+const HAIRLINE: Color32 = rgba(255, 255, 255, 42);
+const HAIRLINE_SOFT: Color32 = rgba(255, 255, 255, 28);
+const BORDER_CRISP: Color32 = rgba(255, 255, 255, 48);
 
 const fn white_alpha(alpha: u8) -> Color32 {
     rgba(255, 255, 255, alpha)
@@ -327,6 +327,11 @@ pub(crate) struct MenuState {
     pub(crate) selected_key: String,
     /// Tracks which tab `selected_key` belongs to so switching tabs resets cleanly.
     pub(crate) selected_tab: Tab,
+    /// Ordered row keys rendered in the left settings column during the previous
+    /// frame (drives `Up`/`Down` navigation and the bottom-left `i / N` counter).
+    pub(crate) row_keys: Vec<String>,
+    /// Row keys collected during the current frame.
+    pub(crate) frame_keys: Vec<String>,
 }
 
 /// The FSR profiles the menu offers for the next start: saved value, label.
@@ -422,20 +427,120 @@ fn quad_gradient(painter: &egui::Painter, rect: Rect, tl: Color32, tr: Color32, 
     painter.add(egui::Shape::mesh(mesh));
 }
 
-/// Signature GTA VI white-to-lavender horizontal highlight bar (crisp white on
-/// the left fading smoothly to soft translucent mauve-white on the right).
+/// Paints subtle layered Vice City palm tree silhouettes rising from the
+/// bottom-right corner of the fullscreen settings backdrop.
+fn paint_palm_silhouettes(painter: &egui::Painter, rect: Rect) {
+    let draw_palm = |base: Pos2, crown: Pos2, scale: f32, color: Color32| {
+        // Curved tapering trunk (6 segments).
+        let mid = pos2((base.x + crown.x) * 0.5 - 14.0 * scale, (base.y + crown.y) * 0.52);
+        let mut pts = Vec::with_capacity(8);
+        for i in 0..=7 {
+            let t = i as f32 / 7.0;
+            let inv = 1.0 - t;
+            let x = inv * inv * base.x + 2.0 * inv * t * mid.x + t * t * crown.x;
+            let y = inv * inv * base.y + 2.0 * inv * t * mid.y + t * t * crown.y;
+            pts.push(pos2(x, y));
+        }
+        for i in 0..pts.len() - 1 {
+            let t = i as f32 / (pts.len() - 1) as f32;
+            let w = (11.5 - 6.5 * t) * scale;
+            painter.line_segment([pts[i], pts[i + 1]], Stroke::new(w, color));
+        }
+
+        // Graceful arching palm fronds radiating from the crown.
+        let fronds: [(f32, f32, f32); 11] = [
+            (-2.65, 1.00, 0.34),
+            (-2.22, 1.08, 0.28),
+            (-1.78, 1.04, 0.22),
+            (-1.32, 0.96, 0.16),
+            (-0.85, 1.05, 0.22),
+            (-0.42, 1.12, 0.30),
+            (-0.05, 1.02, 0.38),
+            (0.32, 0.92, 0.44),
+            (0.75, 0.78, 0.48),
+            (2.92, 0.88, 0.42),
+            (2.48, 0.80, 0.48),
+        ];
+        for (angle, len_mul, droop) in fronds {
+            let len = 84.0 * scale * len_mul;
+            let dx = angle.cos();
+            let dy = angle.sin();
+            let p1 = pos2(crown.x + dx * len * 0.45, crown.y + dy * len * 0.45 - 8.0 * scale);
+            let p2 = pos2(crown.x + dx * len, crown.y + dy * len + len * droop);
+            let mut spine = [Pos2::ZERO; 6];
+            for (k, slot) in spine.iter_mut().enumerate() {
+                let t = k as f32 / 5.0;
+                let inv = 1.0 - t;
+                *slot = pos2(
+                    inv * inv * crown.x + 2.0 * inv * t * p1.x + t * t * p2.x,
+                    inv * inv * crown.y + 2.0 * inv * t * p1.y + t * t * p2.y,
+                );
+            }
+            for k in 0..5 {
+                let t = k as f32 / 4.0;
+                painter.line_segment([spine[k], spine[k + 1]], Stroke::new((3.4 - 2.0 * t) * scale, color));
+                // Leaflets hanging slightly down from each frond segment.
+                if k >= 1 {
+                    let seg_dir = spine[k + 1] - spine[k];
+                    let seg_len = seg_dir.length().max(1.0);
+                    let nx = -seg_dir.y / seg_len;
+                    let ny = seg_dir.x / seg_len;
+                    let leaf_len = (16.0 * (1.0 - 0.55 * t)) * scale;
+                    let a = spine[k];
+                    let tip_down = pos2(a.x + nx * leaf_len * 0.45, a.y + ny.abs() * leaf_len + 6.0 * scale);
+                    let tip_up = pos2(a.x - nx * leaf_len * 0.35, a.y - ny.abs() * leaf_len * 0.35 + 4.0 * scale);
+                    painter.line_segment([a, tip_down], Stroke::new(1.8 * scale, color));
+                    painter.line_segment([a, tip_up], Stroke::new(1.5 * scale, color));
+                }
+            }
+        }
+    };
+
+    let w = rect.width();
+    let h = rect.height();
+    let scale = (h / 720.0).clamp(0.75, 1.85);
+    // Distant smaller palms (soft violet shadow).
+    draw_palm(
+        pos2(rect.right() - w * 0.40, rect.bottom() + 8.0),
+        pos2(rect.right() - w * 0.42, rect.bottom() - h * 0.16),
+        scale * 0.72,
+        PALM_BACK,
+    );
+    draw_palm(
+        pos2(rect.right() - w * 0.16, rect.bottom() + 12.0),
+        pos2(rect.right() - w * 0.19, rect.bottom() - h * 0.21),
+        scale * 0.88,
+        PALM_BACK,
+    );
+    // Hero foreground palms in bottom-right corner matching GTA VI's composition.
+    draw_palm(
+        pos2(rect.right() - w * 0.27, rect.bottom() + 14.0),
+        pos2(rect.right() - w * 0.30, rect.bottom() - h * 0.29),
+        scale * 1.12,
+        PALM_FRONT,
+    );
+    draw_palm(
+        pos2(rect.right() - w * 0.04, rect.bottom() + 10.0),
+        pos2(rect.right() - w * 0.07, rect.bottom() - h * 0.24),
+        scale * 1.02,
+        PALM_FRONT,
+    );
+}
+
+/// Signature GTA VI white-to-lavender horizontal highlight bar (pure bright white
+/// on the left fading smoothly across to translucent mauve-grey on the right).
 fn paint_selection_bar(painter: &egui::Painter, rect: Rect) {
     let x0 = rect.left();
-    let x1 = rect.left() + rect.width() * 0.56;
-    let x2 = rect.left() + rect.width() * 0.78;
+    let x1 = rect.left() + rect.width() * 0.40;
+    let x2 = rect.left() + rect.width() * 0.68;
     let x3 = rect.right();
     let y0 = rect.top();
     let y1 = rect.bottom();
 
-    let c0 = Color32::from_rgba_unmultiplied(255, 255, 255, 252);
+    let c0 = Color32::from_rgba_unmultiplied(255, 255, 255, 255);
     let c1 = Color32::from_rgba_unmultiplied(255, 255, 255, 248);
-    let c2 = Color32::from_rgba_unmultiplied(238, 224, 242, 168);
-    let c3 = Color32::from_rgba_unmultiplied(222, 198, 228, 128);
+    let c2 = Color32::from_rgba_unmultiplied(232, 222, 238, 168);
+    let c3 = Color32::from_rgba_unmultiplied(206, 192, 218, 118);
 
     let mut mesh = Mesh::default();
     for (x, c) in [(x0, c0), (x1, c1), (x2, c2), (x3, c3)] {
@@ -448,7 +553,6 @@ fn paint_selection_bar(painter: &egui::Painter, rect: Rect) {
         mesh.add_triangle(a + 2, a + 3, a + 1);
     }
     painter.add(egui::Shape::mesh(mesh));
-    painter.rect_stroke(rect, 0.0, Stroke::new(1.0f32, white_alpha(120)), StrokeKind::Inside);
 }
 
 /// Signature fading rose-pink horizontal rule (used under Inspector titles &
@@ -471,21 +575,22 @@ fn section_heading(ui: &mut egui::Ui, title: &str) {
     ui.add_space(3.0);
 }
 
-/// Keycap badge (crisp white rounded-square chip with dark charcoal text, like
-/// the console/PC prompt icons in the bottom-right legend).
+/// Keycap badge (crisp circular/pill white button icon with dark text, matching
+/// GTA VI's bottom-right `(Y)` / `(X)` / `(B)` prompts).
 fn keycap(ui: &mut egui::Ui, key: &str) {
+    let radius = if key.len() <= 2 { 10.0 } else { 4.0 };
+    let pad_x = if key.len() <= 2 { 6 } else { 6 };
     egui::Frame::new()
         .fill(Color32::WHITE)
-        .corner_radius(3.0)
-        .inner_margin(Margin::symmetric(5, 1))
+        .corner_radius(radius)
+        .inner_margin(Margin::symmetric(pad_x, 2))
         .show(ui, |ui| {
             ui.label(RichText::new(key).size(10.0).strong().color(INK_DARK));
         });
 }
 
-/// Clickable footer legend item (`LABEL [KEY]`). Must be called inside a
-/// `right_to_left` row so emitting the keycap before the label places the
-/// label on the left and the keycap badge on the right without expanding width.
+/// Clickable GTA VI footer legend item (`LABEL (KEY)`). Transparent floating
+/// style matching the bottom-right prompt bar in GTA VI's settings screen.
 fn legend_action(ui: &mut egui::Ui, label: &str, key: Option<&str>, emphasized: bool, enabled: bool) -> egui::Response {
     ui.add_enabled_ui(enabled, |ui| {
         let (fill, border, fg) = if !enabled {
@@ -493,22 +598,23 @@ fn legend_action(ui: &mut egui::Ui, label: &str, key: Option<&str>, emphasized: 
         } else if emphasized {
             (Color32::WHITE, Stroke::new(1.0f32, Color32::WHITE), INK_DARK)
         } else {
-            (white_alpha(20), Stroke::new(1.0f32, white_alpha(48)), TEXT)
+            (Color32::TRANSPARENT, Stroke::NONE, TEXT)
         };
         let resp = egui::Frame::new()
             .fill(fill)
             .stroke(border)
-            .corner_radius(2.0)
-            .inner_margin(Margin::symmetric(9, 4))
+            .corner_radius(3.0)
+            .inner_margin(Margin::symmetric(if emphasized { 11 } else { 6 }, 4))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     if let Some(k) = key {
                         if emphasized {
+                            let radius = if k.len() <= 2 { 9.0 } else { 3.0 };
                             egui::Frame::new()
                                 .fill(INK_DARK)
-                                .corner_radius(2.0)
-                                .inner_margin(Margin::symmetric(4, 1))
+                                .corner_radius(radius)
+                                .inner_margin(Margin::symmetric(5, 1))
                                 .show(ui, |ui| {
                                     ui.label(RichText::new(k).size(9.5).strong().color(Color32::WHITE));
                                 });
@@ -516,13 +622,13 @@ fn legend_action(ui: &mut egui::Ui, label: &str, key: Option<&str>, emphasized: 
                             keycap(ui, k);
                         }
                     }
-                    ui.label(RichText::new(label).size(11.5).strong().color(fg));
+                    ui.label(RichText::new(label).size(12.0).strong().color(fg));
                 });
             })
             .response
             .interact(Sense::click());
         if resp.hovered() && enabled && !emphasized {
-            ui.painter().rect_filled(resp.rect, 2.0, white_alpha(28));
+            ui.painter().rect_filled(resp.rect, 3.0, white_alpha(26));
         }
         resp
     })
@@ -600,13 +706,14 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgba_premultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
 }
 
-/// Custom flat GTA VI slider rail with rose-pink active fill and crisp white knob.
+/// Custom flat GTA VI slider bar: rectangular outlined rail, vibrant hot-pink
+/// active fill, and crisp vertical tick marker matching GTA VI's settings sliders.
 fn gta_slider(ui: &mut egui::Ui, value: &mut f32, min: f32, max: f32, on_light: bool) -> egui::Response {
-    let (rect, mut response) = ui.allocate_exact_size(vec2(114.0, 20.0), Sense::click_and_drag());
+    let (rect, mut response) = ui.allocate_exact_size(vec2(128.0, 20.0), Sense::click_and_drag());
     let span = (max - min).max(f32::EPSILON);
     if response.dragged() || response.clicked() {
         if let Some(pos) = response.interact_pointer_pos() {
-            let t = ((pos.x - (rect.left() + 6.0)) / (rect.width() - 12.0)).clamp(0.0, 1.0);
+            let t = ((pos.x - (rect.left() + 4.0)) / (rect.width() - 8.0)).clamp(0.0, 1.0);
             let next = min + t * span;
             if (next - *value).abs() > f32::EPSILON {
                 *value = next;
@@ -617,20 +724,19 @@ fn gta_slider(ui: &mut egui::Ui, value: &mut f32, min: f32, max: f32, on_light: 
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         let t = ((*value - min) / span).clamp(0.0, 1.0);
-        let rail = Rect::from_min_max(pos2(rect.left() + 6.0, rect.center().y - 2.0), pos2(rect.right() - 6.0, rect.center().y + 2.0));
-        let track_bg = if on_light { rgba(44, 24, 54, 90) } else { white_alpha(52) };
-        p.rect_filled(rail, 2.0, track_bg);
+        let rail = Rect::from_min_max(pos2(rect.left() + 4.0, rect.center().y - 3.0), pos2(rect.right() - 4.0, rect.center().y + 3.0));
+        let track_bg = if on_light { rgba(44, 24, 54, 72) } else { rgba(255, 255, 255, 42) };
+        let outline = if on_light { rgba(32, 18, 44, 150) } else { rgba(26, 12, 38, 175) };
+        p.rect_filled(rail, 0.0, track_bg);
         let fill_x = rail.left() + rail.width() * t;
         if fill_x > rail.left() + 1.0 {
             let filled = Rect::from_min_max(rail.min, pos2(fill_x, rail.bottom()));
-            p.rect_filled(filled, 2.0, ROSE_BRIGHT);
+            p.rect_filled(filled, 0.0, ROSE_TOGGLE);
         }
-        p.circle(
-            pos2(fill_x, rect.center().y),
-            5.5,
-            Color32::WHITE,
-            Stroke::new(1.0f32, rgba(36, 18, 44, 150)),
-        );
+        p.rect_stroke(rail, 0.0, Stroke::new(1.0f32, outline), StrokeKind::Outside);
+        // Signature vertical tick handle matching GTA VI's slider bar.
+        let tick = Rect::from_center_size(pos2(fill_x, rect.center().y), vec2(3.5, 13.0));
+        p.rect(tick, 0.5, if on_light { INK_DARK } else { Color32::WHITE }, Stroke::new(0.8f32, outline), StrokeKind::Outside);
     }
     response
 }
@@ -705,11 +811,12 @@ fn setting_row(
     modified: bool,
     control: impl FnOnce(&mut egui::Ui, bool),
 ) -> bool {
+    state.frame_keys.push(key.to_owned());
     if state.selected_key.is_empty() {
         state.selected_key = key.to_owned();
     }
     let width = ui.available_width();
-    let height = 36.0;
+    let height = 38.0;
     let (rect, row_resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     let pointer_in = ui.rect_contains_pointer(rect);
     if pointer_in || row_resp.clicked() {
@@ -726,12 +833,12 @@ fn setting_row(
         }
     }
 
-    let inner = rect.shrink2(vec2(10.0, 0.0));
+    let inner = rect.shrink2(vec2(12.0, 0.0));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));
     let fg = if highlighted { INK_DARK } else { TEXT };
     child.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        ui.label(RichText::new(label).size(13.0).color(fg));
+        ui.label(RichText::new(label).size(13.5).color(fg));
         if modified {
             let (dot, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
             ui.painter().circle_filled(dot.center(), 3.0, if highlighted { Color32::from_rgb(200, 32, 102) } else { ROSE_BRIGHT });
@@ -745,18 +852,19 @@ fn setting_row(
 }
 
 /// Renders the right-hand contextual inspector (exact match to GTA VI's
-/// `MUTE LICENSED MUSIC` panel: uppercase heading + fading rose-pink rule +
-/// clean description + optional key-value details and reset button).
+/// floating right-hand panel: bold uppercase title, thin subtle divider rule,
+/// crisp white description, and optional key-value details).
 fn render_inspector(ui: &mut egui::Ui, info: &InspectorInfo) {
     if info.title.is_empty() {
         return;
     }
-    ui.label(RichText::new(info.title.to_ascii_uppercase()).size(14.5).strong().color(TEXT));
-    ui.add_space(1.0);
-    rose_rule(ui);
-    ui.add_space(8.0);
+    ui.label(RichText::new(info.title.to_ascii_uppercase()).size(16.0).strong().color(Color32::WHITE));
+    ui.add_space(4.0);
+    let (rule, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    gradient(ui.painter(), rule, white_alpha(72), Color32::TRANSPARENT);
+    ui.add_space(10.0);
     if !info.body.is_empty() {
-        ui.label(RichText::new(&info.body).size(12.5).color(SUBTEXT));
+        ui.label(RichText::new(&info.body).size(13.5).color(TEXT));
     }
     if !info.meta.is_empty() {
         ui.add_space(10.0);
@@ -1284,8 +1392,9 @@ fn entry_row_by_name(ui: &mut egui::Ui, state: &mut MenuState, name: &str, inspe
     }
 }
 
-/// Two-column GTA VI Settings layout: scrollable flat list on the left (`55%`),
-/// clean vertical separator, and right-hand contextual inspector (`45%`).
+/// Two-column GTA VI Settings layout: scrollable flat list on the left (`~50%`)
+/// with bottom-left `i / N` item counter, wide breathing space, and floating
+/// right-hand contextual inspector (`~40%`).
 fn split_settings_view<R>(
     ui: &mut egui::Ui,
     state: &mut MenuState,
@@ -1294,36 +1403,63 @@ fn split_settings_view<R>(
     left: impl FnOnce(&mut egui::Ui, &mut MenuState) -> R,
     right: impl FnOnce(&mut egui::Ui, &mut MenuState, R),
 ) {
+    // Up / Down keyboard row navigation when no text input is active.
+    if !wants_keyboard() && !state.row_keys.is_empty() {
+        let up = ui.input(|i| i.key_pressed(Key::ArrowUp));
+        let down = ui.input(|i| i.key_pressed(Key::ArrowDown));
+        if up || down {
+            let cur = state.row_keys.iter().position(|k| *k == state.selected_key).unwrap_or(0);
+            let next = if down {
+                (cur + 1) % state.row_keys.len()
+            } else {
+                (cur + state.row_keys.len() - 1) % state.row_keys.len()
+            };
+            state.selected_key = state.row_keys[next].clone();
+        }
+    }
+
+    state.frame_keys.clear();
     let total_w = ui.available_width();
-    let left_w = (total_w * 0.55).floor();
-    let gap = 24.0;
-    let right_w = (total_w - left_w - gap - 1.0).max(180.0);
+    let left_w = (total_w * 0.50).clamp(360.0, 740.0).min(total_w * 0.56);
+    let gap = (total_w * 0.085).clamp(28.0, 120.0);
+    let right_w = (total_w - left_w - gap).max(200.0);
+    let counter_h = 26.0;
+    let list_h = (body_h - counter_h).max(120.0);
 
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         let out = ui
             .allocate_ui_with_layout(vec2(left_w, body_h), Layout::top_down(Align::Min), |ui| {
-                egui::ScrollArea::vertical()
+                let res = egui::ScrollArea::vertical()
                     .id_salt(("gta list", tab as u8))
                     .auto_shrink([false, false])
-                    .min_scrolled_height(body_h)
-                    .max_height(body_h)
+                    .min_scrolled_height(list_h)
+                    .max_height(list_h)
                     .show(ui, |ui| {
-                        ui.set_width((left_w - 10.0).max(160.0));
+                        ui.set_width((left_w - 14.0).max(180.0));
                         ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
-                        let res = left(ui, state);
-                        ui.add_space(12.0);
-                        res
+                        let r = left(ui, state);
+                        ui.add_space(10.0);
+                        r
                     })
-                    .inner
+                    .inner;
+                // GTA VI bottom-left `2 / 27` item counter.
+                ui.add_space(6.0);
+                let total = state.frame_keys.len();
+                if total > 0 {
+                    let cur = state.frame_keys.iter().position(|k| *k == state.selected_key).map_or(1, |i| i + 1);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(RichText::new(format!("{cur}")).size(12.5).strong().color(TEXT));
+                        ui.label(RichText::new("/").size(12.0).color(DIM));
+                        ui.label(RichText::new(format!("{total}")).size(12.5).color(DIM));
+                    });
+                }
+                res
             })
             .inner;
 
-        // Subtle vertical divider (matches the clean scrollbar/rail separator in GTA VI).
-        ui.add_space(gap * 0.45);
-        let (sep, _) = ui.allocate_exact_size(vec2(1.0, (body_h - 8.0).max(40.0)), Sense::hover());
-        ui.painter().rect_filled(sep, 0.0, HAIRLINE_SOFT);
-        ui.add_space(gap * 0.55);
+        ui.add_space(gap);
 
         ui.allocate_ui_with_layout(vec2(right_w, body_h), Layout::top_down(Align::Min), |ui| {
             egui::ScrollArea::vertical()
@@ -1332,14 +1468,17 @@ fn split_settings_view<R>(
                 .min_scrolled_height(body_h)
                 .max_height(body_h)
                 .show(ui, |ui| {
-                    ui.set_width((right_w - 6.0).max(160.0));
+                    ui.set_width((right_w - 8.0).max(180.0));
                     ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                    ui.add_space(6.0);
+                    ui.add_space(10.0);
                     right(ui, state, out);
                     ui.add_space(10.0);
                 });
         });
     });
+
+    state.row_keys.clear();
+    state.row_keys.extend(state.frame_keys.iter().cloned());
 }
 
 fn lighting_tab(ui: &mut egui::Ui, state: &mut MenuState, ambient_on: bool, body_h: f32) {
@@ -1664,6 +1803,7 @@ fn knob_label(name: &str) -> &'static str {
         "mirrorQuality" => "Mirrors",
         "particleQuality" => "Particles",
         "reflectionQuality" => "Reflections",
+        "taa" => "Anti-aliasing",
         "tessellation" => "Tessellation",
         "textureQuality" => "Textures",
         "volumetricsQuality" => "Volumetrics",
@@ -1692,6 +1832,7 @@ fn knob_description(name: &str) -> &'static str {
         "globalIlluminationQuality" => "Controls bounce-lighting fidelity across interiors and streets. High GPU cost in dense urban areas.",
         "ambientLightingQuality" => "Controls ambient sky and bounce fill quality across world geometry.",
         "reflectionQuality" => "Controls reflection resolution and update fidelity on glass, water, and vehicles.",
+        "taa" => "Controls the game's built-in Temporal Anti-Aliasing (TAA) and camera subpixel jitter. Off disables TAA and jitter; TAA runs standard temporal resolve; TAA High enables the extra pre-pass. When PC FSR or NVIDIA DLSS is active, the upscaler handles temporal anti-aliasing.",
         "textureQuality" => "Controls streaming mip bias and surface detail resolution. Directly affects VRAM usage and streaming pressure.",
         "volumetricsQuality" => "Controls volumetric fog, clouds, and atmospheric light shafts.",
         "treeQuality" => "Controls near-field foliage density, branches, and leaf geometry detail.",
@@ -1711,6 +1852,9 @@ pub(crate) fn knob_value(name: &str, v: u32) -> String {
         ("localShadowQuality", 0) => "384 px tiles".to_owned(),
         ("localShadowQuality", 1 | 2) => format!("512 px tiles ({v})"),
         ("localShadowQuality", 3) => "1024 px tiles".to_owned(),
+        ("taa", 0) => "Off (no TAA, no jitter)".to_owned(),
+        ("taa", 1) => "TAA (Standard)".to_owned(),
+        ("taa", 2) => "TAA High (with pre-pass)".to_owned(),
         _ => format!("Level {v}"),
     }
 }
@@ -1725,6 +1869,9 @@ fn knob_short_value(name: &str, v: u32) -> String {
         ("localShadowQuality", 0) => "384 px".to_owned(),
         ("localShadowQuality", 1 | 2) => format!("512 px ({v})"),
         ("localShadowQuality", 3) => "1024 px".to_owned(),
+        ("taa", 0) => "Off".to_owned(),
+        ("taa", 1) => "TAA".to_owned(),
+        ("taa", 2) => "TAA High".to_owned(),
         _ => format!("Level {v}"),
     }
 }
@@ -1835,6 +1982,11 @@ fn title_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
                         reset_entry: None,
                     };
                 }
+            }
+
+            section_heading(ui, "POST-PROCESSING");
+            for e in crate::live::entries().iter().filter(|e| e.group == "Post-processing") {
+                entry_row(ui, state, e, &mut inspector);
             }
 
             section_heading(ui, "GRAPHICS QUALITY");
@@ -2147,8 +2299,10 @@ fn cheats_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
     );
 }
 
-/// Top header: `REVICTORY` title (with rose-pink `VI`), live telemetry chip,
-/// and the iconic GTA VI horizontal uppercase tab strip with crisp white active tab.
+/// Top header matching GTA VI's Settings screen: bold uppercase `SETTINGS`
+/// headline on the left, subtle `REVICTORY` + live FPS/VRAM readout on the
+/// right, and the horizontal uppercase tab strip with `Q`/`E` bumper pills
+/// and pure white active tab block directly underneath.
 fn top_header(ui: &mut egui::Ui, stats: &Stats, state: &mut MenuState, width: f32) {
     let shown: Vec<_> = shown_tabs().collect();
     if !shown.iter().any(|(t, _)| *t == state.tab) {
@@ -2168,19 +2322,15 @@ fn top_header(ui: &mut egui::Ui, stats: &Stats, state: &mut MenuState, width: f3
 
     egui::Frame::new()
         .fill(Color32::TRANSPARENT)
-        .inner_margin(Margin { left: 22, right: 22, top: 16, bottom: 10 })
+        .inner_margin(Margin { left: 0, right: 0, top: 0, bottom: 18 })
         .show(ui, |ui| {
-            ui.set_width((width - 44.0).max(200.0));
-            ui.spacing_mut().item_spacing.y = 10.0;
+            ui.set_width(width.max(200.0));
+            ui.spacing_mut().item_spacing.y = 8.0;
 
-            // Row 1: Title + live FPS/VRAM status readout.
+            // Row 1: `SETTINGS` headline (left) + quiet ReVIctory telemetry (right).
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                ui.label(RichText::new("RE").size(20.0).strong().color(Color32::WHITE));
-                ui.label(RichText::new("VI").size(20.0).strong().color(ROSE_BRIGHT));
-                ui.label(RichText::new("CTORY").size(20.0).strong().color(Color32::WHITE));
-                ui.add_space(10.0);
-                ui.label(RichText::new("SETTINGS").size(13.0).strong().color(DIM));
+                ui.label(RichText::new("SETTINGS").size(22.0).strong().color(Color32::WHITE));
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 12.0;
@@ -2197,21 +2347,27 @@ fn top_header(ui: &mut egui::Ui, stats: &Stats, state: &mut MenuState, width: f3
                     let (fps, _) = shown_rate(stats);
                     ui.label(RichText::new(format!("{:.1} ms", stats.frame_ms)).size(11.5).color(SUBTEXT));
                     ui.label(RichText::new(format!("{fps:.0} FPS")).size(12.5).strong().color(fps_color(fps)));
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.label(RichText::new("RE").size(12.0).strong().color(DIM));
+                        ui.label(RichText::new("VI").size(12.0).strong().color(ROSE_BRIGHT));
+                        ui.label(RichText::new("CTORY").size(12.0).strong().color(DIM));
+                    });
                 });
             });
 
-            // Row 2: Horizontal GTA VI uppercase tab strip with [Q] ... [E] caps.
+            // Row 2: Horizontal GTA VI uppercase tab strip with crisp white bumper pills.
             let pending_edits = state.title_edits.len();
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
 
-                // [Q] previous tab button.
+                // [Q] previous tab bumper pill (matches GTA VI's `LB`).
                 let q_resp = egui::Frame::new()
                     .fill(Color32::WHITE)
-                    .corner_radius(3.0)
-                    .inner_margin(Margin::symmetric(6, 2))
+                    .corner_radius(7.0)
+                    .inner_margin(Margin::symmetric(7, 1))
                     .show(ui, |ui| {
-                        ui.label(RichText::new("Q").size(10.5).strong().color(INK_DARK));
+                        ui.label(RichText::new("Q").size(10.0).strong().color(INK_DARK));
                     })
                     .response
                     .interact(Sense::click());
@@ -2222,48 +2378,44 @@ fn top_header(ui: &mut egui::Ui, stats: &Stats, state: &mut MenuState, width: f3
                     state.tab = shown[idx].0;
                 }
 
-                // Continuous translucent strip with crisp vertical dividers & solid white active tab.
+                // Clean uppercase tab bar: solid pure white active block, clean floating inactive tabs.
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    for (i, (tab, name)) in shown.iter().enumerate() {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for (tab, name) in &shown {
                         let selected = state.tab == *tab;
                         let label = if *tab == Tab::Title && pending_edits > 0 {
                             format!("{name} ({pending_edits})")
                         } else {
                             (*name).to_owned()
                         };
-                        let text_w = label.len() as f32 * 7.2 + 24.0;
-                        let (rect, resp) = ui.allocate_exact_size(vec2(text_w.max(76.0), 25.0), Sense::click());
+                        let text_w = label.len() as f32 * 7.6 + 22.0;
+                        let (rect, resp) = ui.allocate_exact_size(vec2(text_w.max(72.0), 25.0), Sense::click());
                         if resp.clicked() {
                             state.tab = *tab;
                         }
                         let p = ui.painter();
                         if selected {
-                            p.rect_filled(rect, 2.0, Color32::WHITE);
-                        } else {
-                            let fill = if resp.hovered() { white_alpha(44) } else { white_alpha(20) };
-                            p.rect_filled(rect, 0.0, fill);
-                            if i > 0 && shown[i - 1].0 != state.tab {
-                                p.line_segment([pos2(rect.left(), rect.top() + 4.0), pos2(rect.left(), rect.bottom() - 4.0)], Stroke::new(1.0f32, white_alpha(55)));
-                            }
+                            p.rect_filled(rect, 0.0, Color32::WHITE);
+                        } else if resp.hovered() {
+                            p.rect_filled(rect, 0.0, white_alpha(28));
                         }
                         p.text(
                             rect.center(),
                             Align2::CENTER_CENTER,
                             label,
-                            FontId::proportional(11.5),
-                            if selected { INK_DARK } else { TEXT },
+                            FontId::proportional(12.0),
+                            if selected { INK_DARK } else if resp.hovered() { Color32::WHITE } else { SUBTEXT },
                         );
                     }
                 });
 
-                // [E] next tab button.
+                // [E] next tab bumper pill (matches GTA VI's `RB`).
                 let e_resp = egui::Frame::new()
                     .fill(Color32::WHITE)
-                    .corner_radius(3.0)
-                    .inner_margin(Margin::symmetric(6, 2))
+                    .corner_radius(7.0)
+                    .inner_margin(Margin::symmetric(7, 1))
                     .show(ui, |ui| {
-                        ui.label(RichText::new("E").size(10.5).strong().color(INK_DARK));
+                        ui.label(RichText::new("E").size(10.0).strong().color(INK_DARK));
                     })
                     .response
                     .interact(Sense::click());
@@ -2277,47 +2429,46 @@ fn top_header(ui: &mut egui::Ui, stats: &Stats, state: &mut MenuState, width: f3
         });
 }
 
-/// Sticky bottom action & keycap legend bar (matching GTA VI's bottom-right bar).
+/// Transparent floating bottom action & keycap legend bar matching GTA VI's
+/// bottom-right prompt row (`RESTORE ALL (Y)   RESTORE DEFAULT (X)   BACK (B)`).
 fn bottom_bar(ui: &mut egui::Ui, state: &mut MenuState, width: f32, open: &mut bool) {
-    hairline(ui);
+    let enter_pressed = !wants_keyboard() && ui.input(|i| i.key_pressed(Key::Enter));
+
     egui::Frame::new()
-        .fill(FOOTER_BG)
-        .corner_radius(CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 })
-        .inner_margin(Margin::symmetric(22, 9))
+        .fill(Color32::TRANSPARENT)
+        .inner_margin(Margin { left: 0, right: 0, top: 8, bottom: 0 })
         .show(ui, |ui| {
-            ui.set_width((width - 44.0).max(200.0));
+            ui.set_width(width.max(200.0));
             ui.horizontal(|ui| {
-                // Left side: contextual status.
+                // Left side: subtle contextual hint / pending count.
                 match state.tab {
                     Tab::Title => {
                         let pending = state.title_edits.len();
                         if pending > 0 {
                             ui.label(
-                                RichText::new(format!("{pending} PENDING CHANGE{}", if pending == 1 { "" } else { "S" }))
-                                    .size(11.0)
+                                RichText::new(format!("{pending} UNAPPLIED CHANGE{}", if pending == 1 { "" } else { "S" }))
+                                    .size(11.5)
                                     .strong()
                                     .color(ROSE_BRIGHT),
                             );
                         } else if let Some(s) = super::feed::title_settings() {
                             let status = match s.update {
-                                (0, _) | (_, None) => "SETTINGS IDLE · QUEUED UNTIL ACTIVE".to_owned(),
+                                (0, _) | (_, None) => "FORCE APPLY READY".to_owned(),
                                 (n, Some(ago)) if ago < 2.0 => format!("SETTINGS SYNC ACTIVE ({n})"),
-                                (n, Some(ago)) => format!("LAST SYNC {ago:.0}S AGO ({n})"),
+                                (_, Some(ago)) => format!("FORCE APPLY READY · LAST SYNC {ago:.0}S AGO"),
                             };
-                            ui.label(RichText::new(status).size(10.5).color(DIM));
+                            ui.label(RichText::new(status).size(11.0).color(DIM));
                         }
                     }
                     Tab::Lighting => {
-                        ui.label(RichText::new("F6 / F7 AMBIENT  ·  F8 CREASES  ·  F9 RESET").size(10.5).color(DIM));
+                        ui.label(RichText::new("F6 / F7 AMBIENT  ·  F8 CREASES  ·  F9 RESET").size(11.0).color(DIM));
                     }
-                    _ => {
-                        ui.label(RichText::new("Q / E SWITCH TABS").size(10.5).color(FAINT));
-                    }
+                    _ => {}
                 }
 
                 // Right side: crisp GTA VI uppercase action legend.
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.spacing_mut().item_spacing.x = 12.0;
 
                     if legend_action(ui, "BACK", Some("ESC"), false, true).clicked() {
                         *open = false;
@@ -2329,7 +2480,7 @@ fn bottom_bar(ui: &mut egui::Ui, state: &mut MenuState, width: f32, open: &mut b
                     }
 
                     if state.tab == Tab::Lighting
-                        && legend_action(ui, "RESET LIGHTING", Some("F9"), false, true).clicked()
+                        && legend_action(ui, "RESTORE ALL", Some("F9"), false, true).clicked()
                     {
                         crate::ambient::reset();
                         tracing::info!("menu: lighting back to what the run started with");
@@ -2338,32 +2489,39 @@ fn bottom_bar(ui: &mut egui::Ui, state: &mut MenuState, width: f32, open: &mut b
                     if state.tab == Tab::Title {
                         let settings = super::feed::title_settings();
                         let editable = settings.as_ref().is_some_and(|s| s.edit.is_ok());
-                        let waiting = settings.as_ref().is_some_and(|s| matches!(s.done, Some((super::feed::Outcome::Waiting, _, _))));
                         let changed_from_launch: Vec<(&'static str, u32)> = settings
                             .as_ref()
                             .map(|s| s.knobs.iter().filter(|k| k.value != k.start).map(|k| (k.name, k.start)).collect())
                             .unwrap_or_default();
                         let pending = state.title_edits.len();
 
+                        // APPLY always force-applies immediately (works with pending edits or forces reapply of current levels).
                         let apply_lbl = if pending > 0 { format!("APPLY ({pending})") } else { "APPLY".to_owned() };
-                        if legend_action(ui, &apply_lbl, None, editable && pending > 0, editable && pending > 0).clicked() {
-                            super::feed::request_title_settings(std::mem::take(&mut state.title_edits));
+                        let apply_clicked =
+                            legend_action(ui, &apply_lbl, Some("↵"), editable && pending > 0, editable).clicked()
+                                || (editable && enter_pressed);
+                        if apply_clicked {
+                            let changes = if !state.title_edits.is_empty() {
+                                std::mem::take(&mut state.title_edits)
+                            } else {
+                                settings
+                                    .as_ref()
+                                    .map(|s| s.knobs.iter().map(|k| (k.name, k.value)).collect())
+                                    .unwrap_or_default()
+                            };
+                            super::feed::request_title_settings(changes);
+                            super::feed::force_title_settings();
                         }
                         if pending > 0 && legend_action(ui, "REVERT", None, false, true).clicked() {
                             state.title_edits.clear();
                         }
                         if editable
-                            && waiting
-                            && !super::feed::title_settings_forced()
-                            && legend_action(ui, "FORCE APPLY", None, false, true).clicked()
-                        {
-                            super::feed::force_title_settings();
-                        }
-                        if editable
                             && !changed_from_launch.is_empty()
                             && legend_action(ui, "RESTORE ALL", None, false, true).clicked()
                         {
+                            state.title_edits.clear();
                             super::feed::request_title_settings(changed_from_launch);
+                            super::feed::force_title_settings();
                         }
                     }
                 });
@@ -2371,85 +2529,75 @@ fn bottom_bar(ui: &mut egui::Ui, state: &mut MenuState, width: f32, open: &mut b
         });
 }
 
-/// The menu's width in points.
-pub(crate) const MENU_WIDTH: f32 = 980.0;
-const MENU_HEIGHT: f32 = 648.0;
-
-/// The menu; what it asks the presenter to do goes to `actions`. False once
-/// closed by its button.
+/// The fullscreen GTA VI-style F1 Settings menu; what it asks the presenter to
+/// do goes to `actions`. False once closed by its Back action.
 pub(crate) fn menu(ctx: &egui::Context, stats: &Stats, state: &mut MenuState, ambient_on: bool, actions: &mut Vec<Action>) -> bool {
     let mut open = true;
     let screen = ctx.content_rect();
-    let margin = 24.0;
-    let width = MENU_WIDTH.min((screen.width() - 2.0 * margin).max(600.0));
-    let height = MENU_HEIGHT.min((screen.height() - 2.0 * margin).max(380.0));
+    let pad_x = (screen.width() * 0.042).clamp(24.0, 68.0);
+    let pad_top = (screen.height() * 0.036).clamp(18.0, 44.0);
+    let pad_bot = (screen.height() * 0.030).clamp(14.0, 34.0);
+    let content_w = (screen.width() - 2.0 * pad_x).max(480.0);
 
-    // Subtle dusk-violet scrim BEHIND the menu window (Order::Background) so
-    // the menu's pure white active tab and rose-pink controls stay full-bright.
-    ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("victory scrim")))
-        .rect_filled(screen, 0.0, SCRIM);
-
-    egui::Window::new("ReVIctory")
-        .id(egui::Id::new("victory menu"))
-        .title_bar(false)
-        .resizable(false)
-        .movable(false)
-        .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-        .fixed_size(vec2(width, height))
-        .frame(egui::Frame::window(&ctx.style()).inner_margin(Margin::same(0)))
+    egui::Area::new(egui::Id::new("victory menu"))
+        .fixed_pos(screen.min)
+        .order(egui::Order::Foreground)
         .show(ctx, |ui| {
-            let shell = ui.max_rect();
-            // Paint the signature Vice-City dusk violet-to-plum atmospheric wash.
+            ui.set_min_size(screen.size());
+            ui.set_max_size(screen.size());
+            let shell = screen;
+
+            // Fullscreen Vice City dusk violet-to-magenta gradient + bottom-right palm silhouettes.
             quad_gradient(ui.painter(), shell, SHELL_TL, SHELL_TR, SHELL_BR, SHELL_BL);
-            ui.painter().rect_stroke(shell, 4.0, Stroke::new(1.0f32, BORDER_CRISP), StrokeKind::Inside);
+            paint_palm_silhouettes(ui.painter(), shell);
 
-            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            let inner_rect = Rect::from_min_max(
+                pos2(shell.left() + pad_x, shell.top() + pad_top),
+                pos2(shell.right() - pad_x, shell.bottom() - pad_bot),
+            );
+            let mut body_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner_rect).layout(Layout::top_down(Align::Min)));
+            body_ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
 
-            // Top brand + horizontal GTA VI tab bar.
-            top_header(ui, stats, state, width);
-            hairline(ui);
+            // Top `SETTINGS` headline + horizontal GTA VI tab bar.
+            top_header(&mut body_ui, stats, state, content_w);
 
             // Reset selected row when switching tabs so each tab highlights its first item.
             if state.selected_tab != state.tab {
                 state.selected_tab = state.tab;
                 state.selected_key.clear();
+                state.row_keys.clear();
             }
 
-            let header_used = (ui.cursor().top() - shell.top()).max(82.0);
-            let footer_h = 44.0;
-            let body_h = (height - header_used - footer_h).max(160.0);
+            let header_used = (body_ui.cursor().top() - inner_rect.top()).max(72.0);
+            let footer_h = 38.0;
+            let body_h = (inner_rect.height() - header_used - footer_h).max(160.0);
 
-            egui::Frame::new()
-                .fill(Color32::TRANSPARENT)
-                .inner_margin(Margin { left: 22, right: 22, top: 10, bottom: 8 })
-                .show(ui, |ui| {
-                    let inner_h = (body_h - 18.0).max(120.0);
-                    ui.set_width((width - 44.0).max(200.0));
-                    match state.tab {
-                        Tab::Stats => {
-                            let scrolled = egui::ScrollArea::vertical()
-                                .id_salt("stats scroll")
-                                .auto_shrink([false, false])
-                                .min_scrolled_height(inner_h)
-                                .max_height(inner_h)
-                                .show(ui, |ui| {
-                                    ui.set_width((width - 54.0).max(200.0));
-                                    ui.spacing_mut().item_spacing = vec2(8.0, 9.0);
-                                    stats_tab(ui, stats);
-                                    ui.add_space(6.0);
-                                });
-                            state.content_height = scrolled.content_size.y;
-                        }
-                        Tab::Title => title_tab(ui, state, inner_h),
-                        Tab::Lighting => lighting_tab(ui, state, ambient_on, inner_h),
-                        Tab::Switches => switches_tab(ui, state, inner_h),
-                        Tab::Diagnostics => diagnostics_tab(ui, actions, state, stats.now, inner_h),
-                        Tab::Cheats => cheats_tab(ui, state, inner_h),
+            body_ui.allocate_ui_with_layout(vec2(content_w, body_h), Layout::top_down(Align::Min), |ui| {
+                match state.tab {
+                    Tab::Stats => {
+                        let scrolled = egui::ScrollArea::vertical()
+                            .id_salt("stats scroll")
+                            .auto_shrink([false, false])
+                            .min_scrolled_height(body_h)
+                            .max_height(body_h)
+                            .show(ui, |ui| {
+                                ui.set_width((content_w - 10.0).max(200.0));
+                                ui.spacing_mut().item_spacing = vec2(8.0, 10.0);
+                                stats_tab(ui, stats);
+                                ui.add_space(6.0);
+                            });
+                        state.content_height = scrolled.content_size.y;
                     }
-                });
+                    Tab::Title => title_tab(ui, state, body_h),
+                    Tab::Lighting => lighting_tab(ui, state, ambient_on, body_h),
+                    Tab::Switches => switches_tab(ui, state, body_h),
+                    Tab::Diagnostics => diagnostics_tab(ui, actions, state, stats.now, body_h),
+                    Tab::Cheats => cheats_tab(ui, state, body_h),
+                }
+            });
 
-            // Sticky bottom action & keycap legend bar.
-            bottom_bar(ui, state, width, &mut open);
+            // Floating bottom-right GTA VI action legend bar.
+            bottom_bar(&mut body_ui, state, content_w, &mut open);
         });
     open
 }
@@ -2678,6 +2826,12 @@ pub(crate) mod tests {
     #[test]
     fn levels_are_named() {
         assert_eq!(knob_value("directionalShadowQuality", 3), "4096 px cascades");
+        assert_eq!(knob_value("taa", 0), "Off (no TAA, no jitter)");
+        assert_eq!(knob_short_value("taa", 1), "TAA");
+        assert_eq!(knob_short_value("taa", 2), "TAA High");
+        assert_eq!(knob_label("taa"), "Anti-aliasing");
+        let taa = TitleKnob { name: "taa", value: 1, start: 1, max: 2 };
+        assert_eq!(knob_choices(&taa), 0..=2);
         assert_eq!(knob_value("treeQuality", 2), "Level 2");
         assert_eq!(knob_label("imposterQuality"), "Far trees");
         let k = TitleKnob { name: "treeQuality", value: 5, start: 0, max: 7 };

@@ -360,6 +360,34 @@ fn cheats_changed() {
     crate::overlay::save("cheats", if CHEATS.get() { "1" } else { "0" });
 }
 
+fn postfx_env_or_saved(env_name: &str, saved_key: &str) -> bool {
+    match std::env::var(env_name) {
+        Ok(v) => !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"),
+        Err(_) => crate::overlay::saved(saved_key).is_none_or(|v| v != "0"),
+    }
+}
+
+/// Screen-edge vignette (`VICTORY_VIGNETTE` if set; else what the menu saved
+/// last; on by default). Switched live via `victory_loader::postfx`.
+pub(crate) static VIGNETTE: LiveBool =
+    LiveBool::new("VICTORY_VIGNETTE", || postfx_env_or_saved("VICTORY_VIGNETTE", "vignette"));
+
+/// Depth of field (`VICTORY_DOF` if set; else what the menu saved last; on by
+/// default). Switched live via `victory_loader::postfx`.
+pub(crate) static DOF: LiveBool = LiveBool::new("VICTORY_DOF", || postfx_env_or_saved("VICTORY_DOF", "dof"));
+
+fn vignette_changed() {
+    let on = VIGNETTE.get();
+    crate::overlay::save("vignette", if on { "1" } else { "0" });
+    crate::overlay::feed::notify_postfx(on, DOF.get());
+}
+
+fn dof_changed() {
+    let on = DOF.get();
+    crate::overlay::save("dof", if on { "1" } else { "0" });
+    crate::overlay::feed::notify_postfx(VIGNETTE.get(), on);
+}
+
 /// What kind of value an entry has.
 pub(crate) enum Kind {
     Bool(&'static LiveBool),
@@ -418,7 +446,7 @@ const fn number(value: &'static LiveF32, min: f32, max: f32, decimals: usize, un
 
 /// The switches the menu can change, in the order shown.
 pub(crate) fn entries() -> &'static [Entry] {
-    static ENTRIES: [Entry; 30] = [
+    static ENTRIES: [Entry; 32] = [
         Entry {
             group: "Lighting",
             label: "Indirect light",
@@ -628,6 +656,20 @@ pub(crate) fn entries() -> &'static [Entry] {
             description: "AMD FSR or NVIDIA DLSS frame generation: generated frames between each two of the game's, from the PC upscaler's depth and motion vectors. Live once the run started with it (FFX or Streamline swap chain); otherwise from the next start. The game's HUD is kept out of interpolation (VICTORY_FRAMEGEN_HUDLESS). Remembered for the next runs.",
             kind: Kind::Bool(&FRAMEGEN),
             apply: Some(framegen_changed),
+        },
+        Entry {
+            group: "Post-processing",
+            label: "Vignette",
+            description: "Darkens screen corners and edges via the game's PostFX vignette layers (TimeCycle and effect vignettes). Switches live on the next frame and is remembered for future runs.",
+            kind: Kind::Bool(&VIGNETTE),
+            apply: Some(vignette_changed),
+        },
+        Entry {
+            group: "Post-processing",
+            label: "Depth of field",
+            description: "Blurs out-of-focus foreground and background areas in gameplay and cutscenes via the game's DoF pass. Turning off skips the DoF passes cleanly on the next frame and is remembered for future runs.",
+            kind: Kind::Bool(&DOF),
+            apply: Some(dof_changed),
         },
     ];
     &ENTRIES

@@ -432,6 +432,10 @@ pub fn run(
         // SAFETY: the image stays mapped and nothing of it has run yet; the
         // hook is a function of ours of that signature.
         unsafe { victory_loader::settings_hook::apply_asked(image.base(), size, hook as usize) };
+        // Live Vignette and Depth of Field toggles (VICTORY_VIGNETTE,
+        // VICTORY_DOF, and F1 Game Settings tab; on by default).
+        // SAFETY: the image stays mapped and nothing of it has run yet.
+        unsafe { victory_hle::install_postfx(image.base(), size) };
     }
     // The Cheats tab needs a call-in on the threads with the game's task
     // queues (VICTORY_TITLE_QUEUE_HOOK, on unless 0): its task-queue

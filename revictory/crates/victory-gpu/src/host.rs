@@ -679,6 +679,7 @@ fn sweep() {
     crate::residency::refresh();
     if crate::residency::pressured() {
         trim_spare_chunks();
+        crate::shadow::trim_mapped_card_pool();
     }
     // Under the commit floor (`crate::commit`): the spare things this module
     // keeps go too. (The windows, staging buffers and host textures go by
@@ -703,6 +704,11 @@ fn sweep() {
         h.video_memory()
     });
     crate::pool::room(memory);
+    if let Some([budget, used, ..]) = memory
+        && used > budget / 10 * 8
+    {
+        crate::shadow::trim_card_uav_pool();
+    }
     crate::vram::tick(memory);
     crate::pipeline::trim_library();
     // On `victory-later` (`VICTORY_SWEEP_ASIDE`, on; `0`: here): over the
@@ -2534,9 +2540,7 @@ const SCRATCH_CHUNK: u64 = 4 << 20;
 /// lists put a few constants or a rectangle's corners there, and every
 /// list that did took 4 MiB of the PC's memory for it.
 const SCRATCH_FIRST: u64 = 256 << 10;
-/// The most bytes of chunks kept while no list holds them.
 const SPARE_MOST: u64 = 64 << 20;
-/// The same with [`keep_freed`].
 const SPARE_KEPT: u64 = 128 << 20;
 
 /// Whether lists share their scratch chunks: a list takes a chunk when it
@@ -2679,30 +2683,26 @@ fn trim_spare_chunks() {
     }
 }
 
-/// Resident shared buffers (`Host::shared_buffer`) returned by dropped shadows
-/// (`exact`, `loose`, and small title buffers) so new copies reuse an already
-/// resident, mapped D3D12 resource without `CreateCommittedResource` or
-/// `MakeResident` stalls.
 static SHARED_RESIDENT_SPARE: Mutex<Spare<Chunk>> = Mutex::new(Spare::new());
 const SHARED_SPARE_MIN_BUCKET: u64 = 64 << 10;
 const SHARED_SPARE_MAX_ONE: u64 = 8 << 20;
 const SHARED_SPARE_MOST: u64 = 128 << 20;
+const SHARED_SPARE_MOST_LIMITED: u64 = 64 << 20;
 
-fn shared_bucket(size: u64) -> u64 {
-    if size > 0 && size <= SHARED_SPARE_MAX_ONE {
+fn shared_spare_limit(limited: bool) -> u64 {
+    if limited { SHARED_SPARE_MOST_LIMITED } else { SHARED_SPARE_MOST }
+}
+
+fn shared_bucket_for(size: u64, nvidia_mode: bool) -> u64 {
+    if nvidia_mode && size > 0 && size <= SHARED_SPARE_MAX_ONE {
         size.max(SHARED_SPARE_MIN_BUCKET).next_power_of_two()
     } else {
         size
     }
 }
 
-/// Takes an already-resident shared buffer of `size` bytes from
-/// [`SHARED_RESIDENT_SPARE`], or creates a new one via [`Host::shared_buffer`].
-/// Sizes up to [`SHARED_SPARE_MAX_ONE`] are rounded to power-of-two buckets
-/// (`>= 64 KiB`) so arbitrary window sizes reuse resident buffers without
-/// `MakeResident` stalls.
 pub(crate) fn take_shared_buffer(host: &Host, size: u64, zero: bool) -> Option<(ID3D12Resource, *mut u8)> {
-    let alloc = shared_bucket(size);
+    let alloc = shared_bucket_for(size, victory_shader::emit::nvidia_mode());
     if alloc <= SHARED_SPARE_MAX_ONE
         && let Some(chunk) = SHARED_RESIDENT_SPARE.lock().unwrap_or_else(|e| e.into_inner()).take(alloc)
     {
@@ -2716,23 +2716,14 @@ pub(crate) fn take_shared_buffer(host: &Host, size: u64, zero: bool) -> Option<(
     host.shared_buffer(alloc)
 }
 
-/// Returns a retired, unreferenced resident shared buffer (`size` bytes) to
-/// [`SHARED_RESIDENT_SPARE`] for reuse unless memory is pressured or the pool
-/// is full.
 pub(crate) fn give_shared_buffer(buffer: ID3D12Resource, data: *mut u8, size: u64) {
-    let alloc = shared_bucket(size);
-    if alloc == 0
-        || alloc > SHARED_SPARE_MAX_ONE
-        || crate::residency::limited_host_ram()
-        || crate::commit::low()
-    {
+    let alloc = shared_bucket_for(size, victory_shader::emit::nvidia_mode());
+    if alloc == 0 || alloc > SHARED_SPARE_MAX_ONE || crate::residency::pressured() || crate::commit::low() {
         return;
     }
+    let limit = shared_spare_limit(crate::residency::limited_host_ram());
     let chunk = Chunk { buffer, data: data as usize };
-    let back = SHARED_RESIDENT_SPARE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .give(chunk, alloc, SHARED_SPARE_MOST);
+    let back = SHARED_RESIDENT_SPARE.lock().unwrap_or_else(|e| e.into_inner()).give(chunk, alloc, limit);
     drop(back);
 }
 
@@ -2742,6 +2733,11 @@ pub(crate) fn give_shared_buffer(buffer: ID3D12Resource, data: *mut u8, size: u6
 static LIST_UPLOAD_SPARE: [Mutex<Spare<Chunk>>; 2] = [Mutex::new(Spare::new()), Mutex::new(Spare::new())];
 const LIST_UPLOAD_MAX_ONE: u64 = 4 << 20;
 const LIST_UPLOAD_MOST: u64 = 64 << 20;
+const LIST_UPLOAD_MOST_LIMITED: u64 = 32 << 20;
+
+fn list_upload_limit(limited: bool) -> u64 {
+    if limited { LIST_UPLOAD_MOST_LIMITED } else { LIST_UPLOAD_MOST }
+}
 
 fn take_list_upload(host: &Host, size: u64, shared: bool) -> Option<(ID3D12Resource, *mut u8, u64, bool)> {
     if size <= LIST_UPLOAD_MAX_ONE {
@@ -2772,7 +2768,8 @@ fn give_list_uploads(uploads: &mut Vec<HeldUpload>) {
     if uploads.is_empty() {
         return;
     }
-    let can_keep = !crate::residency::limited_host_ram() && !crate::commit::low();
+    let can_keep = !crate::residency::pressured() && !crate::commit::low();
+    let limit = list_upload_limit(crate::residency::limited_host_ram());
     let mut freed: Vec<ID3D12Resource> = Vec::new();
     let mut by_kind: [Vec<(Chunk, u64)>; 2] = [Vec::new(), Vec::new()];
     for u in uploads.drain(..) {
@@ -2792,7 +2789,7 @@ fn give_list_uploads(uploads: &mut Vec<HeldUpload>) {
         }
         let mut spare = LIST_UPLOAD_SPARE[kind].lock().unwrap_or_else(|e| e.into_inner());
         for (chunk, size) in items {
-            if let Some(rejected) = spare.give(chunk, size, LIST_UPLOAD_MOST) {
+            if let Some(rejected) = spare.give(chunk, size, limit) {
                 freed.push(rejected.buffer);
             }
         }
@@ -13347,6 +13344,19 @@ mod spare {
         assert_eq!(spare.take(1), Some(2));
         assert_eq!(spare.bytes, 0);
         assert!(spare.kept.is_empty());
+    }
+
+    #[test]
+    fn limited_host_ram_keeps_smaller_spare_caps_instead_of_zero() {
+        assert_eq!(super::shared_spare_limit(false), super::SHARED_SPARE_MOST);
+        assert_eq!(super::shared_spare_limit(true), super::SHARED_SPARE_MOST_LIMITED);
+        assert!(super::shared_spare_limit(true) > 0);
+        assert!(super::shared_spare_limit(true) < super::shared_spare_limit(false));
+
+        assert_eq!(super::list_upload_limit(false), super::LIST_UPLOAD_MOST);
+        assert_eq!(super::list_upload_limit(true), super::LIST_UPLOAD_MOST_LIMITED);
+        assert!(super::list_upload_limit(true) > 0);
+        assert!(super::list_upload_limit(true) < super::list_upload_limit(false));
     }
 }
 

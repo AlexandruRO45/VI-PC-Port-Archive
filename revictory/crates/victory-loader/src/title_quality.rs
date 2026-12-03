@@ -57,6 +57,7 @@ pub const KNOBS: &[Knob] = &[
     Knob { name: "mirrorQuality", offset: 0x6c, max: 7 },
     Knob { name: "particleQuality", offset: 0x70, max: 7 },
     Knob { name: "reflectionQuality", offset: 0x74, max: 7 },
+    Knob { name: "taa", offset: 0x7c, max: 2 },
     Knob { name: "tessellation", offset: 0x80, max: 7 },
     Knob { name: "textureQuality", offset: 0x84, max: 7 },
     Knob { name: "volumetricsQuality", offset: 0x88, max: 7 },
@@ -318,6 +319,9 @@ mod tests {
         assert!(parse("lodScale=1").is_err(), "not an enum: settings.xml holds it");
         assert!(parse("").is_err());
         assert!(parse("taa").is_err());
+        assert_eq!(parse("taa=0").unwrap(), vec![Store { offset: 0x7c, value: 0 }]);
+        assert_eq!(parse("taa=2").unwrap(), vec![Store { offset: 0x7c, value: 2 }]);
+        assert!(parse("taa=3").is_err());
     }
 
     #[test]

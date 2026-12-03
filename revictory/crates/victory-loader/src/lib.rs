@@ -33,6 +33,7 @@ pub mod glass_ssr;
 #[cfg(windows)]
 mod minidump;
 pub mod prepare;
+pub mod postfx;
 pub(crate) mod publish;
 #[cfg(windows)]
 pub mod recomp;

@@ -116,7 +116,7 @@ def test_real_catalogs():
     expected = set(modules[:8]) | {"xgameruntime.dll"}
     check(set(catalogs) == expected,
           f"load_catalogs keys {sorted(catalogs)} != {sorted(expected)}")
-    counts = {"xmem": 54, "d3d12_xs": 84, "acphal": 10, "chad": 5,
+    counts = {"xmem": 54, "d3d12_xs": 85, "acphal": 10, "chad": 5,
               "xapu": 6, "xcrdapi": 3, "xg_xs": 2, "gameinput": 2}
     for stem, path in DEFAULT_DEFS.items():
         catalog = catalogs[stem + ".dll"]
@@ -155,7 +155,7 @@ def test_real_catalogs():
           == Counter({"trap": 9, "implemented": 1}),
           "acphal status counts differ")
     check(Counter(e.status for e in catalogs["d3d12_xs.dll"].entries.values())
-          == Counter({"implemented": 35, "unmeasured": 49}),
+          == Counter({"implemented": 35, "unmeasured": 50}),
           "d3d12_xs status counts differ")
     check(Counter(e.status for e in catalogs["xgameruntime.dll"].entries.values())
           == Counter({"implemented": 38}),
@@ -240,6 +240,8 @@ def test_real_catalogs():
               "src/startup_stubs/d3d12_compute_dispatch.inl",
               "x2w_d3d12_compute_census"),
           "d3d12_xs direct export source is the included file")
+    check(d3d12.lookup("x2w_d3d12_gpu_to_cpu_snapshot").status == "unmeasured",
+          "d3d12_xs GPU-to-CPU census export")
     check(d3d12.lookup("NoSuchExport").status == "absent",
           "d3d12_xs absent name")
     check(d3d12.lookup(999).status == "unmeasured",

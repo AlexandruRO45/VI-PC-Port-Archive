@@ -348,24 +348,26 @@ fn fresh_list() -> Option<crate::host::HostList> {
 #[cfg(windows)]
 pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
     let lag = crate::host::bury_lag() > 0;
+    let mut retired = if lag { Vec::with_capacity(lists.len()) } else { Vec::new() };
     if !pools() {
         if lag {
             for Detached(taken) in lists {
                 let Taken { host, _uploads, _state } = *taken;
-                crate::host::retire((_uploads, _state));
+                retired.push((_uploads, _state));
                 drop(host);
+            }
+            if !retired.is_empty() {
+                crate::host::retire(retired);
             }
         }
         return;
     }
     for (i, Detached(taken)) in lists.into_iter().enumerate() {
         let Taken { host, _uploads, _state } = *taken;
-        // The descriptor slots and the upload memory its commands named:
-        // defer drop through `retire` when `bury_lag` is non-zero so the
-        // `HostList` and its `ID3D12CommandAllocator` recycle immediately on
-        // GPU fence completion without keeping hundreds of allocators pinned.
+        // Batch retired upload/state drops into one `retire()` call per
+        // `recycle()` instead of locking the graveyard mutex per list.
         if lag {
-            crate::host::retire((_uploads, _state));
+            retired.push((_uploads, _state));
         } else {
             drop(_state);
             drop(_uploads);
@@ -382,6 +384,9 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
             idle.0.push(Idle(host, bytes));
             idle.1 += bytes;
         }
+    }
+    if !retired.is_empty() {
+        crate::host::retire(retired);
     }
 }
 
