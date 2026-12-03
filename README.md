@@ -170,7 +170,7 @@ performance HUD, and logs enabled. A warm cache goes straight to play.
 .\scripts\play.ps1 -AmdDonorTrial -Exe "C:\Games\GTA6\game_scarlett_master.exe"
 ```
 
-| Setting | What the trial enables | Source |
+| Setting | What it enables | Source |
 |---|---|---|
 | `VICTORY_SIZE_HANDLE_NONUNIFORM=1` | Alternate RDNA4 shader buffer-size lowering, cached separately | [Mandy #3334](https://github.com/ProjectLeonida/mandy/pull/3334), [MiniVI #385](https://github.com/Androtim/MiniVI/pull/385) |
 | `VICTORY_TEXTURE_DUE_INDEX=1` | Index queued texture slots by the frame they become due | [VIctory-xmem #295](https://github.com/lobomfz/VIctory-xmem/pull/295) |
@@ -179,15 +179,19 @@ performance HUD, and logs enabled. A warm cache goes straight to play.
 | `VICTORY_HEAP_SPAN_INDEX=1` | Cache the union of buffer-view ranges per host copy | [VIctory-xmem #304](https://github.com/lobomfz/VIctory-xmem/pull/304) |
 | `VICTORY_SWEEP_MB=256` | Bound the pressure eviction pass by bytes and periodically check its elapsed time | [Mandy #3296](https://github.com/ProjectLeonida/mandy/pull/3296) |
 
-The trial also enables the shared 8 ms foreground texture budget
-([Mandy #3291](https://github.com/ProjectLeonida/mandy/pull/3291)), GPU timing
-for card sync, hashes, and compares
-([Mandy #3323](https://github.com/ProjectLeonida/mandy/pull/3323)), and
-DualSense output ([VIctory-xmem #273](https://github.com/lobomfz/VIctory-xmem/pull/273)).
-GPU timing adds query and readback work. Compare FPS with it set identically on
-both runs. Use `-More` to override these settings, and F3 to hide the HUD.
-A wired DualSense provides light-bar effects, adaptive triggers, and mixer
-haptics where the title's hook sites match. Logs go to `%LOCALAPPDATA%\revictory\logs`.
+The regular shortcut starts the AMD baseline while the Prologue rendering
+regression is investigated. To compare one renderer change, pass
+`-RenderTrial ShaderSize`, `TextureQueue`, `SkipStaging`, `ScopedWatch`,
+`Eviction`, `HeapSpans`, or `TextureBudget` to the launch command. The first
+six options select the corresponding switches above. `TextureBudget` selects
+the 8 ms foreground texture budget ([Mandy #3291](https://github.com/ProjectLeonida/mandy/pull/3291)).
+
+Preparations show progress by files or pipelines and announce when the game
+is starting. The performance HUD starts visible and F3 toggles it. Sony pad
+input supports USB and Bluetooth. USB mixer haptics
+([VIctory-xmem #273](https://github.com/lobomfz/VIctory-xmem/pull/273)) and
+GPU batch timing ([Mandy #3323](https://github.com/ProjectLeonida/mandy/pull/3323))
+remain available through `-More`. Logs go to `%LOCALAPPDATA%\revictory\logs`.
 
 ## The launcher
 

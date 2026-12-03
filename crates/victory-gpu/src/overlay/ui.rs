@@ -3,7 +3,7 @@
 //! and optional Cheats), built with egui from a [`Stats`] snapshot taken by
 //! the presenter's panel (`host/panel.rs`).
 //!
-//! Visual style: matched to the game's native dusk-plum settings interface —
+//! Visual style: matched to the game's native dusk-plum settings interface â€”
 //! atmospheric violet-to-plum translucent backdrop, uppercase top tab bar with
 //! a crisp white active tab block, flat hairline-separated setting rows with a
 //! white-to-transparent horizontal selection bar, rose-pink toggles and inline
@@ -251,7 +251,7 @@ pub(crate) struct Stats {
 pub(crate) fn shown_rate(s: &Stats) -> (f64, Option<String>) {
     match s.generation {
         Some(g) if g.share > 0.0 => {
-            let estimated = if g.measured { "" } else { " · est." };
+            let estimated = if g.measured { "" } else { " Â· est." };
             (g.presented_fps, Some(format!("real {:.0}{estimated}", g.real_fps)))
         }
         _ => (s.fps, None),
@@ -292,7 +292,7 @@ const TABS: [(Tab, &str); 6] = [
 ];
 
 /// The tabs shown: the Cheats tab only once it is switched on
-/// (`VICTORY_CHEATS`, Runtime → Overlay).
+/// (`VICTORY_CHEATS`, Runtime â†’ Overlay).
 fn shown_tabs() -> impl Iterator<Item = (Tab, &'static str)> {
     let cheats = crate::live::CHEATS.get();
     TABS.into_iter().filter(move |(t, _)| *t != Tab::Cheats || cheats)
@@ -337,9 +337,9 @@ pub(crate) struct MenuState {
 /// The FSR profiles the menu offers for the next start: saved value, label.
 const FSR_PROFILES: [(&str, &str); 4] = [
     ("off", "Off (Native)"),
-    ("quality", "Quality · 1440p"),
-    ("balanced", "Balanced · 1270p"),
-    ("performance", "Performance · 1080p"),
+    ("quality", "Quality Â· 1440p"),
+    ("balanced", "Balanced Â· 1270p"),
+    ("performance", "Performance Â· 1080p"),
 ];
 const FSR_VERSIONS: [(&str, &str); 2] = [("3", "FSR 3.1"), ("4", "FSR 4 (auto)")];
 
@@ -366,7 +366,7 @@ fn gib_or(bytes: Option<u64>) -> String {
 pub(crate) fn video_memory_lines(local: Option<(u64, u64)>, dedicated: Option<u64>, shared: Option<u64>) -> [String; 2] {
     [
         format!("{} of {} GiB budget", gib_or(local.map(|s| s.0)), gib_or(local.map(|s| s.1))),
-        format!("capacity {} GiB · shared {} GiB", gib_or(dedicated), gib_or(shared)),
+        format!("capacity {} GiB Â· shared {} GiB", gib_or(dedicated), gib_or(shared)),
     ]
 }
 
@@ -778,10 +778,10 @@ fn gta_stepper(
     };
 
     // Drawn inside a right-to-left layout, so we emit right-to-left: `>`, `<`, `i / N`, `Value`.
-    if arrow(ui, "›") {
+    if arrow(ui, "â€º") {
         delta = 1;
     }
-    if arrow(ui, "‹") {
+    if arrow(ui, "â€¹") {
         delta = -1;
     }
     if let Some(idx) = index_text {
@@ -1011,7 +1011,29 @@ fn graph(ui: &mut egui::Ui, stats: &Stats, height: f32, guides: bool) {
     }
 }
 
-/// The compact HUD in the upper left corner (matching the Night minimap glass).
+/// One thin bar per logical CPU, oldest style from the old panel.
+fn core_bars(ui: &mut egui::Ui, cores: &[f32]) {
+    if cores.is_empty() {
+        return;
+    }
+    let n = cores.len().min(32);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+    let gap = 2.0;
+    let width = ((rect.width() - gap * (n as f32 - 1.0)) / n as f32).max(2.0);
+    let p = ui.painter();
+    for (i, &pct) in cores.iter().take(n).enumerate() {
+        let x = rect.left() + i as f32 * (width + gap);
+        let bg = Rect::from_min_size(pos2(x, rect.top()), vec2(width, rect.height()));
+        p.rect_filled(bg, 1.0, white_alpha(22));
+        let filled = rect.height() * (pct / 100.0).clamp(0.0, 1.0);
+        if filled >= 1.0 {
+            let fg = Rect::from_min_max(pos2(x, rect.bottom() - filled), pos2(x + width, rect.bottom()));
+            p.rect_filled(fg, 1.0, if pct >= 85.0 { ORANGE } else { TEAL });
+        }
+    }
+}
+
+/// The performance HUD in the upper-left corner.
 pub(crate) fn hud(ctx: &egui::Context, stats: &Stats) {
     egui::Area::new(egui::Id::new("victory hud"))
         .anchor(Align2::LEFT_TOP, vec2(16.0, 16.0))
@@ -1024,7 +1046,7 @@ pub(crate) fn hud(ctx: &egui::Context, stats: &Stats) {
                 .corner_radius(6.0)
                 .inner_margin(Margin::symmetric(12, 10))
                 .show(ui, |ui| {
-                    ui.set_width(214.0);
+                    ui.set_width(300.0);
                     ui.spacing_mut().item_spacing.y = 3.0;
                     ui.horizontal(|ui| {
                         let (fps, real) = shown_rate(stats);
@@ -1060,13 +1082,58 @@ pub(crate) fn hud(ctx: &egui::Context, stats: &Stats) {
                             });
                         });
                     };
+                    row(ui, "GPU", stats.gpu_name.clone(), TEXT);
                     row(ui, "GPU busy", format!("{:.0}% · {:.1} ms", stats.card_busy, stats.card_ms), share_color(stats.card_busy, 90.0, 99.0));
                     row(ui, "Submit", format!("{:.1} ms", stats.submit_ms), if stats.submit_ms > 30.0 { AMBER } else { TEXT });
+                    row(ui, "Res / draws", format!("{}×{} · {}", stats.size.0, stats.size.1, stats.draws), TEXT);
+                    row(ui, "1% low", format!("{:.0} fps", stats.low1_fps), DIM);
                     if let Some((used, budget)) = stats.vram_local {
                         let pct = used as f64 * 100.0 / budget.max(1) as f64;
                         let warn = crate::vram::warn_percent() as f64;
-                        row(ui, "VRAM", format!("{:.1} / {:.1} GB · {pct:.0}%", gib(used), gib(budget)), share_color(pct, warn, 100.0));
+                        row(ui, "VRAM", format!("{:.1} / {:.1} GiB · {pct:.0}%", gib(used), gib(budget)), share_color(pct, warn, 100.0));
                     }
+                    row(
+                        ui,
+                        "VRAM cap",
+                        format!(
+                            "{} GiB ded · {} GiB shared",
+                            gib_or(stats.vram_dedicated),
+                            gib_or(stats.vram_shared)
+                        ),
+                        DIM,
+                    );
+                    let [rt, tex, buf, bvh] = stats.vram_parts;
+                    row(ui, "VRAM RT/TX", format!("RT {:.1} · TX {:.1}", gib(rt), gib(tex)), DIM);
+                    row(
+                        ui,
+                        "VRAM BF/BV/O",
+                        format!("BF {:.1} · BV {:.1} · O {}", gib(buf), gib(bvh), gib_or(stats.vram_other)),
+                        DIM,
+                    );
+                    row(ui, "CPU", format!("{} · {:.0}%", stats.cpu_name, stats.cpu_pct), TEXT);
+                    core_bars(ui, &stats.cores_pct);
+                    row(ui, "VICTORY", format!("commit {:.1} GiB · drop {}", gib(stats.commit), stats.dropped), TEXT);
+                    row(
+                        ui,
+                        "RAM",
+                        format!(
+                            "{:.1}/{:.1} GiB · CMT {:.1}",
+                            gib(stats.ram_used),
+                            gib(stats.ram_total),
+                            gib(stats.commit_used)
+                        ),
+                        TEXT,
+                    );
+                    let q = stats.texture_queue;
+                    let (uploads, upload_bytes) = stats.texture_uploads;
+                    row(
+                        ui,
+                        "Textures",
+                        format!("{:.1} ms · copies {:.1} · oldest {}f", stats.textures_ms, stats.copies_ms, q[4]),
+                        TEXT,
+                    );
+                    row(ui, "Texture queue", format!("{} · {} due · {} wait", q[0], q[1], q[2]), DIM);
+                    row(ui, "Uploaded", format!("{} · {:.2} GiB · {} part", uploads, gib(upload_bytes), q[3]), DIM);
                     if let Some(t) = stats.translators {
                         row(ui, "Late lists", format!("{:.1} · {:.0} ms", t.late_lists, t.latest_ms), if t.late_lists >= 1.0 { AMBER } else { TEXT });
                     }
@@ -1129,7 +1196,7 @@ fn stats_tab(ui: &mut egui::Ui, s: &Stats) {
         kpi_tile(ui, tile_w, format!("{:.0}", s.low1_fps), "FPS", "1% LOW", fps_color(s.low1_fps));
     });
 
-    let worst_meta = format!("LAST {GRAPH_SECONDS:.0}S  ·  WORST {:.0} MS", s.max_ms);
+    let worst_meta = format!("LAST {GRAPH_SECONDS:.0}S  Â·  WORST {:.0} MS", s.max_ms);
     dash_panel(ui, "FRAME TIME HISTORY", Some(&worst_meta), |ui| {
         graph(ui, s, 66.0, true);
     });
@@ -1142,7 +1209,7 @@ fn stats_tab(ui: &mut egui::Ui, s: &Stats) {
             ui.spacing_mut().item_spacing.y = 8.0;
             dash_panel(ui, "FRAME PIPELINE", None, |ui| {
                 let gpu_col = share_color(s.card_busy, 90.0, 99.0);
-                kv(ui, "GPU busy", format!("{:.0}% · {:.1} ms", s.card_busy, s.card_ms), gpu_col);
+                kv(ui, "GPU busy", format!("{:.0}% Â· {:.1} ms", s.card_busy, s.card_ms), gpu_col);
                 bar(ui, s.card_busy / 100.0, if s.card_busy >= 95.0 { AMBER } else { ROSE_BRIGHT });
                 ui.add_space(2.0);
                 kv(ui, "Submit thread", format!("{:.1} ms", s.submit_ms), if s.submit_ms > 30.0 { AMBER } else { TEXT });
@@ -1150,7 +1217,7 @@ fn stats_tab(ui: &mut egui::Ui, s: &Stats) {
                 if let Some(ms) = s.record_ms {
                     kv(ui, "List recording", format!("{ms:.1} ms (all threads)"), TEXT);
                 }
-                kv(ui, "Resolution & draws", format!("{}×{} · {}", s.size.0, s.size.1, s.draws), TEXT);
+                kv(ui, "Resolution & draws", format!("{}Ã—{} Â· {}", s.size.0, s.size.1, s.draws), TEXT);
                 kv(
                     ui,
                     "Upscaler",
@@ -1165,7 +1232,7 @@ fn stats_tab(ui: &mut egui::Ui, s: &Stats) {
                 );
                 if let Some(g) = s.generation {
                     let presented = if g.measured { format!("{:.0}", g.presented_fps) } else { format!("~{:.0}", g.presented_fps) };
-                    kv(ui, "Frame generation", format!("{presented} fps ({:.0} real · {:.0}%)", g.real_fps, g.share * 100.0), TEAL);
+                    kv(ui, "Frame generation", format!("{presented} fps ({:.0} real Â· {:.0}%)", g.real_fps, g.share * 100.0), TEAL);
                     if g.share > 0.0 {
                         kv(ui, "HUD-less UI pass", format!("{:.0}%", g.hudless * 100.0), if g.hudless < 0.5 { AMBER } else { DIM });
                     }
@@ -1184,7 +1251,7 @@ fn stats_tab(ui: &mut egui::Ui, s: &Stats) {
             dash_panel(ui, "COMMAND TRANSLATORS", None, |ui| match s.translators {
                 Some(t) => {
                     kv(ui, "Translated calls", format!("{:.0} ({:.1} ms)", t.calls, t.ms), TEXT);
-                    kv(ui, "Command lists", format!("{:.1} · {:.2} abandoned", t.lists, t.abandoned), TEXT);
+                    kv(ui, "Command lists", format!("{:.1} Â· {:.2} abandoned", t.lists, t.abandoned), TEXT);
                     kv(
                         ui,
                         "Submitted late",
@@ -1252,7 +1319,7 @@ fn stats_tab(ui: &mut egui::Ui, s: &Stats) {
                     legend(ui, white_alpha(165), "Other", format!("{}G", gib_or(s.vram_other)));
                 });
                 let cap_line = match s.vram_reserved {
-                    Some(res) if res > 0 => format!("{capacity} · reserved {:.1} GiB", gib(res)),
+                    Some(res) if res > 0 => format!("{capacity} Â· reserved {:.1} GiB", gib(res)),
                     _ => capacity,
                 };
                 ui.label(RichText::new(cap_line).size(10.5).color(FAINT));
@@ -1263,7 +1330,7 @@ fn stats_tab(ui: &mut egui::Ui, s: &Stats) {
                         format!("Other apps {:.1} GiB", gib(*others_bytes))
                     } else {
                         let names = top.iter().map(|(n, b)| format!("{n} {:.1}G", gib(*b))).collect::<Vec<_>>().join(", ");
-                        format!("Other apps {:.1} GiB · {names}", gib(*others_bytes))
+                        format!("Other apps {:.1} GiB Â· {names}", gib(*others_bytes))
                     };
                     let col = if *others_bytes >= (1536 << 20) { AMBER } else { DIM };
                     ui.label(RichText::new(detail).size(10.5).color(col));
@@ -1283,7 +1350,7 @@ fn stats_tab(ui: &mut egui::Ui, s: &Stats) {
                 kv(
                     ui,
                     "Texture queue",
-                    format!("{} due · {} waiting · {} partial", q[1], q[2], q[3]),
+                    format!("{} due Â· {} waiting Â· {} partial", q[1], q[2], q[3]),
                     if q[2] > 0 || q[1] > 500 { AMBER } else { TEXT },
                 );
                 kv(ui, "Oldest due", format!("{} frames", q[4]), if q[4] > 60 { AMBER } else { DIM });
@@ -1298,15 +1365,15 @@ fn stats_tab(ui: &mut egui::Ui, s: &Stats) {
                     if s.pipelines_making > 0 { AMBER } else { TEAL },
                 );
                 let [made, loaded, early] = s.pipelines;
-                kv(ui, "Pipelines", format!("{loaded} cached · {made} new · {early} early"), TEXT);
-                kv(ui, "Shader cache", format!("{} hits · {} misses", s.shader_cache.0, s.shader_cache.1), TEXT);
+                kv(ui, "Pipelines", format!("{loaded} cached Â· {made} new Â· {early} early"), TEXT);
+                kv(ui, "Shader cache", format!("{} hits Â· {} misses", s.shader_cache.0, s.shader_cache.1), TEXT);
                 let names = ["Library", "Library recompiled", "Driver cache", "Fresh compile"];
                 for (name, [n, us, most]) in names.iter().zip(s.pipeline_paths) {
                     if n > 0 {
                         kv(
                             ui,
                             name,
-                            format!("{n} · {:.1} ms avg · {:.0} ms max", us as f64 / n as f64 / 1e3, most as f64 / 1e3),
+                            format!("{n} Â· {:.1} ms avg Â· {:.0} ms max", us as f64 / n as f64 / 1e3, most as f64 / 1e3),
                             FAINT,
                         );
                     }
@@ -1697,7 +1764,7 @@ fn diagnostics_tab(ui: &mut egui::Ui, actions: &mut Vec<Action>, state: &mut Men
         });
         if clicked {
             actions.push(action);
-            state.note = Some((format!("{title} — written to log."), now));
+            state.note = Some((format!("{title} â€” written to log."), now));
         }
         if highlighted {
             let mut meta = vec![(
@@ -1916,7 +1983,7 @@ fn title_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
                 let ver = crate::dlss::dlss_version_label();
                 let dlss_highlighted = setting_row(ui, state, "dlss.active", "NVIDIA DLSS", true, |ui, on_light| {
                     let fg = if on_light { Color32::from_rgb(10, 120, 105) } else { TEAL };
-                    ui.label(RichText::new(format!("Active · {ver}")).size(12.5).strong().color(fg));
+                    ui.label(RichText::new(format!("Active Â· {ver}")).size(12.5).strong().color(fg));
                 });
                 if dlss_highlighted {
                     inspector = InspectorInfo {
@@ -1949,7 +2016,7 @@ fn title_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
                     body: if dlss_active {
                         "Render resolution preset (Quality / Balanced / Performance) used by NVIDIA DLSS or AMD FSR on the next launch unless overridden by the launcher.".to_owned()
                     } else {
-                        "Replaces the console upscaler with AMD FidelityFX PC upscaling (3840×2160 output). Saved for the next launch unless overridden by command-line flags.".to_owned()
+                        "Replaces the console upscaler with AMD FidelityFX PC upscaling (3840Ã—2160 output). Saved for the next launch unless overridden by command-line flags.".to_owned()
                     },
                     meta: vec![
                         ("Active now".to_owned(), active_upscaler.clone(), TEXT),
@@ -2294,7 +2361,7 @@ fn cheats_tab(ui: &mut egui::Ui, state: &mut MenuState, body_h: f32) {
                 }
             }
             ui.add_space(16.0);
-            ui.label(RichText::new("Story mode only. Disable under Runtime → Overlay & Interface → Cheats tab.").size(11.0).color(FAINT));
+            ui.label(RichText::new("Story mode only. Disable under Runtime â†’ Overlay & Interface â†’ Cheats tab.").size(11.0).color(FAINT));
         },
     );
 }
@@ -2455,13 +2522,13 @@ fn bottom_bar(ui: &mut egui::Ui, state: &mut MenuState, width: f32, open: &mut b
                             let status = match s.update {
                                 (0, _) | (_, None) => "FORCE APPLY READY".to_owned(),
                                 (n, Some(ago)) if ago < 2.0 => format!("SETTINGS SYNC ACTIVE ({n})"),
-                                (_, Some(ago)) => format!("FORCE APPLY READY · LAST SYNC {ago:.0}S AGO"),
+                                (_, Some(ago)) => format!("FORCE APPLY READY Â· LAST SYNC {ago:.0}S AGO"),
                             };
                             ui.label(RichText::new(status).size(11.0).color(DIM));
                         }
                     }
                     Tab::Lighting => {
-                        ui.label(RichText::new("F6 / F7 AMBIENT  ·  F8 CREASES  ·  F9 RESET").size(11.0).color(DIM));
+                        ui.label(RichText::new("F6 / F7 AMBIENT  Â·  F8 CREASES  Â·  F9 RESET").size(11.0).color(DIM));
                     }
                     _ => {}
                 }
@@ -2498,7 +2565,7 @@ fn bottom_bar(ui: &mut egui::Ui, state: &mut MenuState, width: f32, open: &mut b
                         // APPLY always force-applies immediately (works with pending edits or forces reapply of current levels).
                         let apply_lbl = if pending > 0 { format!("APPLY ({pending})") } else { "APPLY".to_owned() };
                         let apply_clicked =
-                            legend_action(ui, &apply_lbl, Some("↵"), editable && pending > 0, editable).clicked()
+                            legend_action(ui, &apply_lbl, Some("â†µ"), editable && pending > 0, editable).clicked()
                                 || (editable && enter_pressed);
                         if apply_clicked {
                             let changes = if !state.title_edits.is_empty() {
@@ -2640,7 +2707,7 @@ pub(crate) fn startup_step(s: &Startup) -> (String, Option<f32>) {
         let (hits, translated) = s.shaders;
         let progress = (s.early.1 > 0).then(|| (s.pipelines_ready as f32 / s.early.1 as f32).min(1.0));
         let text = if s.early.1 > 0 {
-            format!("Preparing shaders: {} ready ({translated} translated) · pipelines {} of {}", hits + translated, s.pipelines_ready.min(s.early.1), s.early.1)
+            format!("Preparing shaders: {} ready ({translated} translated) Â· pipelines {} of {}", hits + translated, s.pipelines_ready.min(s.early.1), s.early.1)
         } else {
             format!("Preparing shaders: {} ready ({translated} translated)", hits + translated)
         };
@@ -2720,7 +2787,7 @@ pub(crate) fn startup_card(ctx: &egui::Context, s: &Startup) {
                     let (hits, translated) = s.shaders;
                     ui.label(
                         RichText::new(format!(
-                            "shaders {} · pipelines {} ready · data {:.1} GB read",
+                            "shaders {} Â· pipelines {} ready Â· data {:.1} GB read",
                             hits + translated,
                             s.pipelines_ready,
                             s.data as f64 / 1e9
@@ -2793,7 +2860,7 @@ pub(crate) mod tests {
     #[test]
     fn video_memory_keeps_budget_capacity_and_usage_distinct() {
         let lines = video_memory_lines(Some((17 << 30, 16 << 30)), Some(24 << 30), Some(1 << 29));
-        assert_eq!(lines, ["17.0 of 16.0 GiB budget", "capacity 24.0 GiB · shared 0.5 GiB"]);
+        assert_eq!(lines, ["17.0 of 16.0 GiB budget", "capacity 24.0 GiB Â· shared 0.5 GiB"]);
         assert_eq!(video_memory_lines(None, None, Some(0))[0], "N/A of N/A GiB budget");
     }
 
@@ -2808,7 +2875,7 @@ pub(crate) mod tests {
         s.early = (3000, 4000);
         s.pipelines_ready = 1000;
         let (text, progress) = startup_step(&s);
-        assert_eq!(text, "Preparing shaders: 904 ready (4 translated) · pipelines 1000 of 4000");
+        assert_eq!(text, "Preparing shaders: 904 ready (4 translated) Â· pipelines 1000 of 4000");
         assert_eq!(progress, Some(0.25));
         s.making = 300;
         s.compiled = 5;
@@ -2884,7 +2951,7 @@ pub(crate) mod tests {
         s.generation = Some(Generation { presented_fps: 118.0, real_fps: 60.0, measured: true, share: 1.0, hudless: 1.0 });
         assert_eq!(shown_rate(&s), (118.0, Some("real 60".to_owned())));
         s.generation = Some(Generation { presented_fps: 90.0, real_fps: 60.0, measured: false, share: 0.5, hudless: 0.0 });
-        assert_eq!(shown_rate(&s), (90.0, Some("real 60 · est.".to_owned())));
+        assert_eq!(shown_rate(&s), (90.0, Some("real 60 Â· est.".to_owned())));
         // Its swap chain, generation switched off.
         s.generation = Some(Generation { presented_fps: 60.0, real_fps: 60.0, measured: true, share: 0.0, hudless: 0.0 });
         assert_eq!(shown_rate(&s), (s.fps, None));

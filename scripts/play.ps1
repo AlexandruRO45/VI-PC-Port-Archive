@@ -129,6 +129,7 @@
 #               N translating threads (default: every core). Run "victory shaders" first after a
 #               translator change, so the processes do not each translate the shaders they need.
 # -AmdDonorTrial  60 FPS RX 9070 XT profile. Checks the cache, prepares it if needed, logs and plays.
+# -RenderTrial    one renderer experiment to compare against the AMD baseline.
 # -More         other settings: -More @{VICTORY_PANEL='1'}
 # -Console      series-x (the default) or series-s: the console model the title sees. It picks its
 #               resolution and memory budgets by it.
@@ -165,6 +166,7 @@ param(
     [switch]$PcQuality,
     [switch]$NoPcQuality,
     [switch]$AmdDonorTrial,
+    [ValidateSet('ShaderSize', 'TextureQueue', 'SkipStaging', 'ScopedWatch', 'Eviction', 'HeapSpans', 'TextureBudget')][string]$RenderTrial,
     [switch]$Log,
     [switch]$StreamLog,
     [switch]$Warm,
@@ -173,6 +175,7 @@ param(
     [int]$Jobs = 0,
     [hashtable]$More = @{}
 )
+if ($RenderTrial) { $AmdDonorTrial = $true }
 if ($WarmAll) { $Warm = $true }
 $amdPlay = $AmdDonorTrial -and -not $Warm -and -not $Shaders
 if ($amdPlay) {
@@ -334,15 +337,18 @@ if ($Nvidia) {
 } else {
     $settings.VICTORY_NVIDIA = '0'
 }
+$profileTag = if ($amdPlay) {
+    if ($RenderTrial) { '-amd-' + $RenderTrial.ToLowerInvariant() } else { '-amd-baseline' }
+} else { '' }
 if ($Log) {
-    $name = 'play-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + $(if ($Cbv) { '-cbv' } elseif ($Fast) { '-fast' } else { '' }) + $(if ($SoftPages) { '-softpages' } else { '' }) + '.log'
+    $name = 'play-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + $(if ($Cbv) { '-cbv' } elseif ($Fast) { '-fast' } else { '' }) + $(if ($SoftPages) { '-softpages' } else { '' }) + $profileTag + '.log'
     $settings.VICTORY_LOG_FILE = Join-Path $env:LOCALAPPDATA "revictory\logs\$name"
     Write-Host "Log: $($settings.VICTORY_LOG_FILE)"
 }
 if ($StreamLog) {
     $dir = Join-Path $env:LOCALAPPDATA 'revictory\logs'
     New-Item -ItemType Directory -Force $dir | Out-Null
-    $settings.VICTORY_DSTORAGE_LOG = Join-Path $dir ('stream-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
+    $settings.VICTORY_DSTORAGE_LOG = Join-Path $dir ('stream-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + $profileTag + '.log')
     Write-Host "Streaming log: $($settings.VICTORY_DSTORAGE_LOG)"
 }
 if ($AmdDonorTrial) {
@@ -353,17 +359,27 @@ if ($AmdDonorTrial) {
     $settings['VICTORY_TITLE_CBV_ALIGN'] = '0'
     $settings.Remove('VICTORY_TITLE_RING_PAGES')
     $settings['VICTORY_FILE_PHYSICAL'] = '0'
-    $settings['VICTORY_SIZE_HANDLE_NONUNIFORM'] = '1'
-    $settings['VICTORY_TEXTURE_DUE_INDEX'] = '1'
-    $settings['VICTORY_SKIP_COVERED_STAGING'] = '1'
-    $settings['VICTORY_ASK_AHEAD_SCOPED'] = '1'
-    $settings['VICTORY_SWEEP_MB'] = '256'
-    $settings['VICTORY_HEAP_SPAN_INDEX'] = '1'
-    $settings['VICTORY_TEXTURE_FRAME_MS'] = '8'
-    $settings['VICTORY_CARD_BATCH_TIMING'] = '1'
-    $settings['VICTORY_DUALSENSE'] = '1'
+    $settings['VICTORY_SIZE_HANDLE_NONUNIFORM'] = '0'
+    $settings['VICTORY_TEXTURE_DUE_INDEX'] = '0'
+    $settings['VICTORY_SKIP_COVERED_STAGING'] = '0'
+    $settings['VICTORY_ASK_AHEAD_SCOPED'] = '0'
+    $settings['VICTORY_SWEEP_MB'] = '0'
+    $settings['VICTORY_HEAP_SPAN_INDEX'] = '0'
+    $settings['VICTORY_TEXTURE_FRAME_MS'] = '0'
+    $settings['VICTORY_CARD_BATCH_TIMING'] = '0'
+    $settings['VICTORY_DUALSENSE'] = '0'
     $settings['VICTORY_PANEL'] = '1'
     $settings['VICTORY_STATS_LOG'] = '1'
+    $settings['VICTORY_HID_PADS'] = '1'
+    switch ($RenderTrial) {
+        ShaderSize    { $settings['VICTORY_SIZE_HANDLE_NONUNIFORM'] = '1' }
+        TextureQueue  { $settings['VICTORY_TEXTURE_DUE_INDEX'] = '1' }
+        SkipStaging   { $settings['VICTORY_SKIP_COVERED_STAGING'] = '1' }
+        ScopedWatch   { $settings['VICTORY_ASK_AHEAD_SCOPED'] = '1' }
+        Eviction      { $settings['VICTORY_SWEEP_MB'] = '256' }
+        HeapSpans     { $settings['VICTORY_HEAP_SPAN_INDEX'] = '1' }
+        TextureBudget { $settings['VICTORY_TEXTURE_FRAME_MS'] = '8' }
+    }
 }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 
@@ -400,6 +416,38 @@ $discarded = $inherited | Where-Object {
 if ($discarded) {
     Write-Host "Discarded inherited values for $($discarded.Name -join ', '). Use -More to pass them explicitly."
 }
+function Invoke-CachePreparation {
+    param([string]$Activity, [string]$Startup, [string]$Unit, [string[]]$Arguments)
+
+    $lastTick = -1
+    Write-Host "$Activity - $Startup"
+    Write-Progress -Activity $Activity -Status $Startup
+    try {
+        & $victory @Arguments --progress | ForEach-Object {
+            if ($_ -match '^PROGRESS (?:shaders|warm) (\d+) (\d+) ') {
+                $done = [long]$Matches[1]
+                $total = [long]$Matches[2]
+                if ($total -gt 0) {
+                    $percent = [int][Math]::Min(100, [Math]::Floor(100.0 * $done / $total))
+                    $status = "$percent% ($done / $total $Unit)"
+                    Write-Progress -Activity $Activity -Status $status -PercentComplete $percent
+                    $tick = [int][Math]::Floor($percent / 10)
+                    if ($tick -gt $lastTick) {
+                        Write-Host "$Activity - $status"
+                        $lastTick = $tick
+                    }
+                }
+            } elseif ($_ -notmatch '^(\d+ shaders in the cache,|\d+ of \d+,|\d+ pipelines known,)') {
+                Write-Host $_
+            }
+        }
+        if ($LASTEXITCODE -ne 0) { throw "$Activity failed (exit $LASTEXITCODE)." }
+        Write-Host "$Activity finished."
+    } finally {
+        Write-Progress -Activity $Activity -Completed
+    }
+}
+
 Push-Location (Join-Path $PSScriptRoot '..')   # victory.toml is looked for here
 try {
     $jobsArg = @(if ($Jobs -gt 0) { '--jobs', "$Jobs" })
@@ -423,21 +471,24 @@ try {
             foreach ($key in @('VICTORY_LOG_FILE', 'VICTORY_DSTORAGE_LOG')) {
                 Remove-Item "Env:$key" -ErrorAction SilentlyContinue
             }
+            $profile = if ($RenderTrial) { "AMD baseline + $RenderTrial" } else { 'AMD baseline' }
+            Write-Host "[1/3] Checking the graphics cache ($profile)..."
             $cache = & $victory warm --check | Where-Object { $_ -match '^CACHE_STATUS ' } | Select-Object -Last 1
             if ($LASTEXITCODE -ne 0 -or $cache -notmatch '\bshaders_fresh=([01])\b') {
                 throw 'Could not check the AMD shader and pipeline cache.'
             }
             $needsShaders = $Matches[1] -eq '0'
             if ($needsShaders) {
-                Write-Host 'Translating AMD shaders...'
-                & $victory shaders @jobsArg
-                if ($LASTEXITCODE -ne 0) { throw "Shader translation failed (exit $LASTEXITCODE)." }
+                Invoke-CachePreparation -Activity '[2/3] Preparing shaders' -Startup 'Finding game files...' -Unit 'files' -Arguments (@('shaders') + $jobsArg)
+            } else {
+                Write-Host '[2/3] Shaders are ready.'
             }
             if ($needsShaders -or $cache -match '\bused_missing=[1-9][0-9]*\b') {
-                Write-Host 'Warming previously used AMD pipelines...'
-                & $victory warm --used @jobsArg
-                if ($LASTEXITCODE -ne 0) { throw "Pipeline warming failed (exit $LASTEXITCODE)." }
+                Invoke-CachePreparation -Activity '[3/3] Preparing graphics pipelines' -Startup 'Loading the list of previously used pipelines...' -Unit 'pipelines' -Arguments (@('warm', '--used') + $jobsArg)
+            } else {
+                Write-Host '[3/3] Graphics pipelines are ready.'
             }
+            Write-Host 'Preparation complete. Starting the game...'
             foreach ($key in @('VICTORY_LOG_FILE', 'VICTORY_DSTORAGE_LOG')) {
                 if ($settings[$key]) { Set-Item "Env:$key" $settings[$key] }
             }

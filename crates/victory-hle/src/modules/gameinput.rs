@@ -1341,6 +1341,10 @@ pub(crate) fn module() -> HleModule {
 }
 
 /// Host input: XInput pads, the keyboard while our process has focus.
+// Native Sony USB/Bluetooth support from Foxhound.
+#[cfg(windows)]
+mod hid;
+
 #[cfg(windows)]
 mod host {
     use std::time::{Duration, Instant};
@@ -1405,6 +1409,7 @@ mod host {
     #[derive(Default)]
     pub(super) struct Host {
         empty_until: [Option<Instant>; PADS],
+        hid: hid::devices::Pads,
         mouse_locked: bool,
         just_locked: bool,
         toggle_was_down: bool,
@@ -1415,6 +1420,14 @@ mod host {
     }
 
     impl Host {
+        fn hid_pad(&mut self, slot: usize) -> Option<PadState> {
+            static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            if !*ENABLED.get_or_init(|| std::env::var_os("VICTORY_HID_PADS").is_none_or(|v| v != "0")) {
+                return None;
+            }
+            self.hid.pad(slot)
+        }
+
         fn set_mouse_locked(&mut self, locked: bool, hwnd: Option<HWND>) {
             if self.mouse_locked == locked {
                 return;
@@ -1448,18 +1461,23 @@ mod host {
 
     impl Source for Host {
         fn pad(&mut self, slot: usize) -> Option<PadState> {
-            if self.empty_until[slot].is_some_and(|until| Instant::now() < until) {
-                return None;
-            }
-            let mut state = XINPUT_STATE::default();
-            // SAFETY: room for the state.
-            if unsafe { XInputGetState(slot as u32, &mut state) } != 0 {
-                self.empty_until[slot] = Some(Instant::now() + EMPTY_SLOT_RECHECK);
-                return None;
-            }
-            self.empty_until[slot] = None;
+            let pad = if self.empty_until[slot].is_some_and(|until| Instant::now() < until) {
+                self.hid_pad(slot)
+            } else {
+                let mut state = XINPUT_STATE::default();
+                // SAFETY: room for the state.
+                if unsafe { XInputGetState(slot as u32, &mut state) } == 0 {
+                    if self.empty_until[slot].take().is_some() {
+                        self.hid.release_slot(slot);
+                    }
+                    Some(convert(&state.Gamepad))
+                } else {
+                    self.empty_until[slot] = Some(Instant::now() + EMPTY_SLOT_RECHECK);
+                    self.hid_pad(slot)
+                }
+            };
             #[allow(unused_mut)]
-            let mut pad = convert(&state.Gamepad);
+            let mut pad = pad?;
             // The scripted keys (`VICTORY_KEYS`) also press the first
             // pad's buttons, by the stand-in pad's table: with a real pad
             // connected the stand-in is not there, and a title that listens
@@ -1503,6 +1521,10 @@ mod host {
         }
 
         fn rumble(&mut self, slot: usize, low: u16, high: u16) {
+            if self.empty_until[slot].is_some() {
+                self.hid.rumble(slot, (low >> 8) as u8, (high >> 8) as u8);
+                return;
+            }
             let speeds = XINPUT_VIBRATION {
                 wLeftMotorSpeed: low,
                 wRightMotorSpeed: high,
