@@ -112,7 +112,7 @@
       </section>
       <section id="renderer">
         <h2>Renderer trials</h2>
-        <p>The 9070 XT baseline leaves the constant-buffer rewrite, file-backed physical memory, and experimental submission joining disabled. Select one experiment to compare against that baseline.</p>
+        <p>The 9070 XT baseline keeps the constant-buffer rewrite and experimental submission joining disabled. It asks older executables to leave file-backed physical memory disabled too. Select one experiment to compare against that baseline.</p>
         <div class="code-title"><span>PowerShell · shader-size comparison</span><button class="copy" type="button" data-copy="trial">Copy</button></div>
         <pre id="trial"><code>.scriptsplay.ps1 -AmdDonorTrial -RenderTrial ShaderSize -Exe 'D:path	ogame_scarlett_master.exe'</code></pre>
         <div class="table-scroll"><table>
@@ -150,7 +150,7 @@ evictorycaptures</code>.</li>
       <section id="troubleshooting">
         <h2>Troubleshooting</h2>
         <details open><summary>Missing geometry, flicker or a black in-engine scene</summary><p>Reproduce with the AMD baseline first. Use <kbd>F10</kbd> or <kbd>F11</kbd> and note the scene. The run log distinguishes shader cache activity, late pipelines, missing descriptors and device removal, while the capture shows what actually reached the screen.</p></details>
-        <details><summary>Green or black startup video</summary><p>The 9070 XT profile disables file-backed physical memory. Preserve that setting when comparing renderer trials. Startup video and in-engine scenes use different rendering paths.</p></details>
+        <details><summary>Green or black startup video</summary><p>On the older build with experimental file-backed physical memory, turning that path off restored the startup video. The current development build does not carry that path. Startup video and in-engine scenes use different rendering paths.</p></details>
         <details><summary>Slow launch or first entry into gameplay</summary><p>Cold caches require shader translation and pipeline warming. The warm stage covers previously used pipelines. Gameplay may still encounter new pipelines, and the run log records those compiles.</p></details>
         <details><summary>Controller moves but icons are Xbox</summary><p>Connect the Sony pad before starting the game and check the run log for the prompt selection and icon-movie load. Prompts are chosen at launch on the supported title build.</p></details>
       </section>
