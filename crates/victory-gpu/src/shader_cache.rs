@@ -108,6 +108,8 @@ fn build() -> [u8; 32] {
             "VICTORY_HEAP_VIEW_ADDRESSES",
             "VICTORY_LDS_UNBOUNDED",
             "VICTORY_BVH_BUILDER",
+            // Whether a ray's node test misses every node and reads nothing.
+            "VICTORY_BVH_MISS",
             // The census adds node-kind counts to node tests (`intersect.rs` census_kind).
             "VICTORY_HW_RT_CENSUS",
             // The shadow-ray programs' node tests answered by the hardware query (`intersect.rs`
@@ -120,6 +122,7 @@ fn build() -> [u8; 32] {
             "VICTORY_LOOP_TRIPS",
             // Whether NaN and infinity are taken out of colour exports and typed image stores.
             "VICTORY_NAN_GUARD",
+            "VICTORY_NAN_GUARD_STORE_INF",
             "VICTORY_LDS_LOOP_ATOMICS",
             "VICTORY_LDS_BOUNDS",
             // The water's two switches pick the form too: a cache made with

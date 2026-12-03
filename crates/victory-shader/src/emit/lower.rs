@@ -4764,6 +4764,17 @@ impl<'a> Lower<'a> {
             let b = self.s.m.cmp(c, pred::EQ, abs, all);
             self.s.m.bin(c, Bin::Or, a, b)
         };
+        // After ProjectLeonida/mandy b8bd37111 (NotRexed; after voidopcode/vilocity 767369a,
+        // GPL-3.0): the floats a typed image store writes keep an infinity, as on the console, and
+        // only NaN becomes 0 there (`VICTORY_NAN_GUARD_STORE_INF=0`: held at 65504 as before). The
+        // water's volumetrics store an infinity for "no surface along this ray"; held at 65504 it
+        // was a surface 65 km off (a black disc toward the sun). Colours are held as before.
+        static STORE_INF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !strict && *STORE_INF.get_or_init(|| std::env::var_os("VICTORY_NAN_GUARD_STORE_INF").is_none_or(|v| v != "0")) {
+            let zero = self.s.m.i32(0);
+            let r = self.s.m.select(c, nan, zero, bits);
+            return self.as_float(r);
+        }
         let inf = self.s.m.cmp(c, pred::EQ, abs, inf_bits);
         let sign_bit = self.s.m.i32(0x8000_0000);
         let sign = self.s.m.bin(c, Bin::And, bits, sign_bit);

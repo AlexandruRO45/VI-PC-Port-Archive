@@ -889,6 +889,10 @@ pub(crate) fn forget(resource: usize) {
     if let Some(set) = set.as_mut() {
         set.remove(&resource);
     }
+    // (A texture made where it was starts with no write of its own.)
+    if let Some(map) = WRITTEN_BY.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        map.remove(&resource);
+    }
     // Its memory may be given to other textures now (run 177: most of the
     // "HERO LEAD" lines were views in memory a released texture had held).
     HOST_WRITTEN_AT.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, d| d.5 != resource);
@@ -905,6 +909,81 @@ pub(crate) fn title_written(texture: &ID3D12Resource) -> bool {
     // SAFETY: a live resource.
     unsafe { texture.GetDesc() }.Flags.0 & TARGET_DEPTH_UNORDERED == 0
 }
+
+/// Title textures a host copy or resolve wrote, by lists that were submitted
+/// ([`host_write_listed`]): by texture, the list that wrote it ([`list_key`];
+/// 0: more than one list did).
+static WRITTEN_BY: Mutex<Option<HashMap<usize, usize>>> = Mutex::new(None);
+
+/// A host list as [`WRITTEN_BY`] and [`PreludeUpload`] name it: by its command list. The host
+/// list itself moves when the title's list hands it over at submission; its command list does not.
+fn list_key(list: &HostList) -> usize {
+    windows::core::Interface::as_raw(&list.list) as usize
+}
+
+/// `list` records a host copy or resolve into the title texture `resource`, whose host copy is
+/// `texture`: noted when the list is submitted, in the order of its steps. ([`host_written`] is
+/// noted when the list records it, and a list another thread recorded a moment before may hold an
+/// upload of the texture and still be submitted after this one: [`upload_guard`].) Only a texture
+/// whose host copy is filled from title memory has such uploads ([`title_written`]): the others are
+/// not noted. After ProjectLeonida/mandy 804280d80 (NotRexed), `LEONIDA_UPLOAD_GUARD`.
+pub(crate) fn host_write_listed(list: &HostList, resource: This, texture: &ID3D12Resource) {
+    if !title_written(texture) {
+        return;
+    }
+    let (resource, by) = (resource as usize, list_key(list));
+    list.defer_host(move || {
+        // A texture the title released after the copy was recorded is not noted (`forget` took
+        // it out of `HOST_WRITTEN`, where the copy put it): one made at its address since would
+        // have every other list's upload left out. (Under that lock, which `forget` holds too.)
+        let written = HOST_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+        if written.as_ref().is_some_and(|set| set.contains(&resource)) {
+            note_written(resource, by);
+        }
+    });
+}
+
+/// The list `by` ([`list_key`]), which wrote `resource` on the host GPU, is being submitted.
+fn note_written(resource: usize, by: usize) {
+    let mut map = WRITTEN_BY.lock().unwrap_or_else(|e| e.into_inner());
+    let was = map.get_or_insert_with(HashMap::new).entry(resource).or_insert(by);
+    if *was != by {
+        *was = 0;
+    }
+}
+
+/// Whether a list other than `list` ([`list_key`]) wrote `resource` on the host GPU and was
+/// submitted ([`host_write_listed`]).
+fn written_by_another(resource: usize, list: usize) -> bool {
+    WRITTEN_BY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|map| map.get(&resource).copied())
+        .is_some_and(|by| by != list)
+}
+
+/// Whether a list's prelude leaves out its upload of a title texture from title memory when
+/// another list wrote the texture on the host GPU and was submitted before it
+/// ([`PreludeUpload::finish_refresh`], [`host_write_listed`]; `VICTORY_UPLOAD_GUARD=0`: made, as
+/// before).
+///
+/// After ProjectLeonida/mandy 804280d80 (NotRexed), from trustno1-coder/VIctory-NVIDIA e530c003
+/// (aventureroestelar-source), with the check where 3f6ba011 (Ahyildiz) makes its own (both
+/// GPL-3.0, as this). The title records its lists on several threads: a list recorded a moment
+/// before the one with the decoration bake's copy into a character's make-up or stubble texture
+/// holds an upload of that texture from title memory, which the copy never reached (the console's
+/// GPU writes it: noise, or another texture's bytes), and can be submitted after it. The upload
+/// lay over the bake, and stayed: "a face in noise or black for a whole scene, about one launch in
+/// three". Only an upload after a write by another, already submitted list is left out: the list
+/// that wrote the texture keeps its own upload, which its prelude makes ahead of its copy.
+fn upload_guard() -> bool {
+    crate::toggled!("VICTORY_UPLOAD_GUARD")
+}
+
+/// Uploads [`PreludeUpload::finish_refresh`] left out over a host write ([`upload_guard`]), since
+/// the start.
+static UPLOADS_OVER_WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Records, once per list, the copy of `resource`'s staging buffer into
 /// its host copy, and the detiling that refreshes the staging buffer at
@@ -1134,7 +1213,7 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
             staging.expected.store(there, Relaxed);
         }
         let on_demand = if staging.on_demand { crate::resource::host_tiled(resource) } else { None };
-        list.defer_prelude_upload(PreludeUpload { staging, copy, on_demand });
+        list.defer_prelude_upload(PreludeUpload { staging, copy, on_demand, resource: resource as usize, list: list_key(list) });
         return;
     }
     // The host texture has the staging buffer's contents: only the check
@@ -1247,6 +1326,10 @@ pub(crate) struct PreludeUpload {
     staging: Arc<Staging>,
     pub(crate) copy: Arc<crate::resource::HostTexture>,
     on_demand: Option<crate::resource::OnDemand>,
+    /// The title's texture ([`upload_guard`]).
+    resource: usize,
+    /// The list that reads it ([`list_key`]).
+    list: usize,
 }
 
 impl PreludeUpload {
@@ -1267,6 +1350,21 @@ impl PreludeUpload {
             crate::copystat::add(crate::copystat::C::TexSkipped, 1);
             return None;
         };
+        // Another list wrote the texture on the host GPU (the decoration bake's copy) and was
+        // submitted first, this one recorded before that copy, on another thread: its upload
+        // would lay title memory over the copy for good. Left out, and the staging buffer counts
+        // as copied: what the host copy holds is the host's from now on.
+        if upload_guard() && written_by_another(self.resource, self.list) {
+            // A host copy that took the place of one with fewer levels: the slots that show that
+            // one are made again to show this one, which holds the write.
+            if self.staging.first == self.staging.level0 && self.copy.grown.swap(false, Relaxed) {
+                crate::descriptor::host::levels_changed_after(self.staging.memory as u64);
+            }
+            self.left_out();
+            #[cfg(feature = "diagnostics")]
+            crate::copystat::add(crate::copystat::C::TexSkipped, 1);
+            return None;
+        }
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::TexUploads, 1);
         // A host copy that took the place of one with fewer levels: the slots
@@ -1291,6 +1389,26 @@ impl PreludeUpload {
             None => self.staging.note_held(),
         }
         Some(first_upload)
+    }
+
+    /// [`PreludeUpload::finish_refresh`] left the copy out over a host write: counted, and said
+    /// for the first eight and then at each power of two.
+    fn left_out(&self) {
+        let n = UPLOADS_OVER_WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if n <= 8 || n.is_power_of_two() {
+            // SAFETY: a live texture (the list holds its host copy).
+            let desc = unsafe { self.copy.texture.GetDesc() };
+            tracing::warn!(
+                n,
+                resource = format_args!("{:#x}", self.resource),
+                width = desc.Width,
+                height = desc.Height,
+                levels = desc.MipLevels,
+                format = desc.Format.0,
+                frame = crate::frame::current(),
+                "UPLOAD OVER HOST WRITE: a list's prelude would copy a texture from title memory over what another list, submitted before it, wrote there on the host GPU: left out (VICTORY_UPLOAD_GUARD)"
+            );
+        }
     }
 
     /// Records the copy of the staging buffer into the host texture on

@@ -67,6 +67,21 @@ $settings = @{
     VICTORY_HELPER_PRIORITY = '1'
     # Light without the program's ray tracing: an estimate of indirect light and of reflections
     VICTORY_AMBIENT = '0.8'; VICTORY_AMBIENT_AIR = '1.5'; VICTORY_AMBIENT_SPECULAR = '1'
+    # The stand-in's bounds (after ProjectLeonida/mandy's launcher): what the title's own result may keep is 2 times the
+    # estimate, not 4 (a room looked towards a window or the sky went very bright); reflections no brighter than half the
+    # room's light (the sky every missed ray holds made eyes glow white and wooden floors an oily white sheen); the light of
+    # glass, particles and the dust in a room's air no more than 4 times the light around (white specks all over rooms).
+    # The last two follow programs the title profile names (roles ambient.reflect, ambient.alpha) and do nothing without them.
+    VICTORY_AMBIENT_MOST = '2'; VICTORY_REFLECT_MOST = '0.5'; VICTORY_AMBIENT_ALPHA = '4'
+    # A NaN a shader writes is made 0 before the title's blur and upscaler spread it (black blobs on faces and in the air);
+    # an image store keeps its infinity (the water's 'no surface' value). mandy's LEONIDA_NAN_SCRUB.
+    VICTORY_NAN_GUARD = '1'
+    # The immediate samplers of the programs the title profile lists (role static_samplers_linear: the tonemap's) filter
+    # linearly, for the posterized picture (its colour grading tables read unfiltered came out in bands).
+    VICTORY_STATIC_SAMPLERS_LINEAR = 'profile'
+    # With ray tracing off, ray walks end at the root (every ray a miss), and the resolve and ray-activation programs run
+    # on those misses: left out, foliage in shade and blinds showed magenta blocks (mandy, klbf-lab 64ff6a0). The two belong together.
+    VICTORY_BVH_MISS = '1'; VICTORY_RT_RESOLVE = '1'
     # Pixel programs keep the console's early depth test
     VICTORY_EARLY_DEPTH = '1'
     # Pipelines the program makes are written down, so `victory warm` can make them ahead
