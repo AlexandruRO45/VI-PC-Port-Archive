@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T12:35:51Z",
+  "generated_at": "2026-12-03T12:43:18Z",
   "counts": {
     "total_open_scanned": 901,
     "gate_passing_candidates": 434,
@@ -426,7 +426,7 @@
       "author": "lucsoft",
       "base": "main",
       "head_sha": "7b19e27d8a986c69c84200198d2c80318652c749",
-      "updated_at": "2026-12-03T12:34:31Z",
+      "updated_at": "2026-12-03T12:40:52Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1621,6 +1621,40 @@
         "Ports GPL-3.0-or-later code from a fork; confirm license compatibility and attribution before merge.",
         "Stacked PR with three conflict resolutions against main; the diff is truncated, so the full change cannot be fully reviewed here.",
         "Commit 44b3dcd0 description is cut off mid-sentence, leaving the zero-read behavior for undeclared halves underspecified."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3571,
+      "title": "D3D12.X: XCL_DUMP_WAIT_MS sets how long a dumped frame's present waits for the dump's copies",
+      "url": "https://github.com/xcl-dev/xcl/pull/3571",
+      "author": "imnicho",
+      "base": "main",
+      "head_sha": "b26c76e0275257cbd55018428ab142d9c3c78b41",
+      "updated_at": "2026-12-03T12:32:58Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:shaders"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm the default dump wait stays 2000 ms and that XCL_DUMP_WAIT_MS=<ms> lengthens it, so a dumped frame that takes over 2 s still writes its frame or target dump. Check that invalid values fall back to 2000.",
+      "red_flags": [
+        "A large XCL_DUMP_WAIT_MS blocks the present thread for up to that long on each dumped frame, which can stall pacing",
+        "The wait value is cached in a OnceLock, so changing the variable mid-run has no effect"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3718,38 +3752,6 @@
         "The test function ends mid-comment (\"a float one with no t\") and is truncated, so it may not compile as submitted.",
         "The float_census doc comment has an overlong line and mixed wrapping, and the 4096-texel sampling threshold is not exercised by any test.",
         "The census runs on the mapped readback buffer in log_census, adding per-dump CPU work on large targets, though only when the dump is enabled"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3571,
-      "title": "D3D12.X: XCL_DUMP_WAIT_MS sets how long a dumped frame's present waits for the dump's copies",
-      "url": "https://github.com/xcl-dev/xcl/pull/3571",
-      "author": "imnicho",
-      "base": "main",
-      "head_sha": "b26c76e0275257cbd55018428ab142d9c3c78b41",
-      "updated_at": "2026-12-03T12:32:58Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm the default dump wait stays 2000 ms and that XCL_DUMP_WAIT_MS=<ms> lengthens it, so a dumped frame that takes over 2 s still writes its frame or target dump. Check that invalid values fall back to 2000.",
-      "red_flags": [
-        "A large XCL_DUMP_WAIT_MS blocks the present thread for up to that long on each dumped frame, which can stall pacing",
-        "The wait value is cached in a OnceLock, so changing the variable mid-run has no effect"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
