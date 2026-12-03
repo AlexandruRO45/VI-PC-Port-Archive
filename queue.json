@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T15:35:55Z",
+  "generated_at": "2026-12-03T15:37:38Z",
   "counts": {
     "total_open_scanned": 901,
-    "gate_passing_candidates": 451,
-    "needing_tests": 177,
+    "gate_passing_candidates": 452,
+    "needing_tests": 180,
     "ready_to_merge": 15,
-    "llm_cached": 177,
+    "llm_cached": 180,
     "llm_calls_this_run": 3
   },
   "items": [
@@ -1226,7 +1226,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "1c83c301c89edadcf1c55d3e89d555202c6d40d1",
-      "updated_at": "2026-12-03T15:34:12Z",
+      "updated_at": "2026-12-03T15:34:26Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1691,6 +1691,78 @@
         "runner.rs adds a sampler descriptor heap to the GPU test dispatch path; the summary does not explain why it is needed.",
         "set_test_arena installs a process-global UMA via OnceLock, so the test depends on subprocess isolation and env removal.",
         "The test swaps the device vtable through adopt/vt, which is fragile and may interact badly with the Debug Layer."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3662,
+      "title": "D3D12.X: hook XboxBvhBuilder builds and ask for every range whole in GPU views",
+      "url": "https://github.com/xcl-dev/xcl/pull/3662",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "4082300ba84ea77630ac1050264b4d07fc4bb5a3",
+      "updated_at": "2026-12-03T15:28:42Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run a 16-window layout (XCL_HEAP_WINDOWS=1 XCL_UMA_WINDOWS=16) and confirm BVH builds and rehydrates produce correct geometry; verify the default 4-window layout is unchanged with no hooks wrapped.",
+      "red_flags": [
+        "Diff is truncated; the full hook bodies, range calculation, and unit tests could not be reviewed",
+        "Hooks wrap extern system-unwind exports on import and GetProcAddress, a high-risk ABI surface needing careful verification",
+        "Scope is large (~1300 lines) and touches shared view_want behavior, with the PR description referencing an unrelated bisected regression"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3653,
+      "title": "Memory: cover overflow MEM_GRAPHICS reservations in trailing view windows",
+      "url": "https://github.com/xcl-dev/xcl/pull/3653",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "ebef2ce9df61b39a70f479b486870e60c45bdd2b",
+      "updated_at": "2026-12-03T15:28:39Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:hle",
+        "area:memory",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_UMA_WINDOWS=16, confirm trailing windows become write-watched view windows and that overflow MEM_GRAPHICS buffers read back correctly in shaders. Check XCL_SPARSE_WINDOWS=3 restores the prior layout.",
+      "red_flags": [
+        "Diff is truncated mid-expression in uma.rs (views.0.ins...), so the full reservation logic cannot be verified.",
+        "Default sparse window count changes from 3 to 4 in the 16-window layout, reducing max coherent windows for all titles using that layout.",
+        "New test skips when the coherent window is not window 3, which could hide a failure in the sparse/coherent layout check."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5078,6 +5150,38 @@
       "red_flags": [
         "Hoisting the f32_round_unsupported check into Lw::inst applies it to every encoding, not only VOP paths. Non-VALU encodings that previously ",
         "The test's VOP3 operands reference V and V+1, and the controls use mixed slice and array types. These definitions are not visible in the dif"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2748,
+      "title": "D3D12.X: a device hang names Windows' GPU timeout when it was one",
+      "url": "https://github.com/xcl-dev/xcl/pull/2748",
+      "author": "Raul-Paiva",
+      "base": "main",
+      "head_sha": "53c67afa1ccbc154dd9f4a387c817b5bd8c9f750",
+      "updated_at": "2026-12-03T15:35:32Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Confirm the startup log names the TdrDelay/TdrLevel values, then force a device removal and check that the log reports whether a Display 4101 event was found in the System log.",
+      "red_flags": [
+        "Diff is truncated: hle/d3d12x/mod.rs and real.rs are listed as changed but not shown, and log_removal_note is called from eh.rs without its ",
+        "removal_note can sleep up to the wait duration inside the unhandled exception filter, which may delay process teardown.",
+        "The last test (system_log_and_settings_can_be_read) ends mid-comment and has no assertion, so the test file is incomplete."
       ],
       "triaged_by": "claude-haiku-5-5"
     },

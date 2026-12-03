@@ -876,6 +876,20 @@
       "test_tier": 0,
       "testing_hint": "Run scripts/test_gdk_table_comments.py and confirm commented and block-commented API rows are excluded while active rows and the quoted-slash row remain in the generated table."
     },
+    "2748:53c67afa1ccbc154dd9f4a387c817b5bd8c9f750": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated: hle/d3d12x/mod.rs and real.rs are listed as changed but not shown, and log_removal_note is called from eh.rs without its ",
+        "removal_note can sleep up to the wait duration inside the unhandled exception filter, which may delay process teardown.",
+        "The last test (system_log_and_settings_can_be_read) ends mid-comment and has no assertion, so the test file is incomplete."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Confirm the startup log names the TdrDelay/TdrLevel values, then force a device removal and check that the log reports whether a Display 4101 event was found in the System log."
+    },
     "2791:442775d9b55a25341799a622b3bfb36ca9fe8b6c": {
       "gpu_targets": [
         "nvidia",
@@ -1806,6 +1820,20 @@
       "test_tier": 3,
       "testing_hint": "With XCL_GPU_DETILE=1, verify GPU-detiled output is byte-identical to CPU detiling for 1, 2, 4, 8, and 16-byte elements on pieces above the min-bytes threshold. Confirm the default-off path is unchanged."
     },
+    "3653:ebef2ce9df61b39a70f479b486870e60c45bdd2b": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-expression in uma.rs (views.0.ins...), so the full reservation logic cannot be verified.",
+        "Default sparse window count changes from 3 to 4 in the 16-window layout, reducing max coherent windows for all titles using that layout.",
+        "New test skips when the coherent window is not window 3, which could hide a failure in the sparse/coherent layout check."
+      ],
+      "test_tier": 2,
+      "testing_hint": "With XCL_UMA_WINDOWS=16, confirm trailing windows become write-watched view windows and that overflow MEM_GRAPHICS buffers read back correctly in shaders. Check XCL_SPARSE_WINDOWS=3 restores the prior layout."
+    },
     "3656:e2a4128c6166d61a3f256cc0952bb5af51ecac90": {
       "gpu_targets": [
         "nvidia",
@@ -1833,6 +1861,20 @@
       ],
       "test_tier": 1,
       "testing_hint": "Run the xcl DXIL unit and WARP tests for ray_query; confirm the validator accepts RayQuery at SM 6.5+ and accel-struct SRVs at 6.6+, and that default runtime output is unchanged."
+    },
+    "3662:4082300ba84ea77630ac1050264b4d07fc4bb5a3": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated; the full hook bodies, range calculation, and unit tests could not be reviewed",
+        "Hooks wrap extern system-unwind exports on import and GetProcAddress, a high-risk ABI surface needing careful verification",
+        "Scope is large (~1300 lines) and touches shared view_want behavior, with the PR description referencing an unrelated bisected regression"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Run a 16-window layout (XCL_HEAP_WINDOWS=1 XCL_UMA_WINDOWS=16) and confirm BVH builds and rehydrates produce correct geometry; verify the default 4-window layout is unchanged with no hooks wrapped."
     },
     "3680:84fba57feeff5d39f1fec6c1aa06647851d624a3": {
       "gpu_targets": [
