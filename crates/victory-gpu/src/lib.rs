@@ -17,6 +17,8 @@
 
 #[cfg(windows)]
 mod ambient;
+#[cfg(windows)]
+mod bench;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod book;
 #[cfg(all(windows, feature = "diagnostics"))]
@@ -60,7 +62,11 @@ mod material_demand;
 mod memory;
 pub mod object;
 #[cfg(windows)]
+mod pillarbox;
+#[cfg(windows)]
 pub mod pipeline;
+#[cfg(windows)]
+mod card_pool;
 #[cfg(windows)]
 mod pool;
 #[cfg(all(windows, feature = "diagnostics"))]

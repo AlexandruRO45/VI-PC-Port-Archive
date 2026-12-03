@@ -320,8 +320,12 @@
                   *) usage; exit 1 ;;
                 esac
                 local src=$root/deps/$name
+                # Saved if the checkout's diff matches .git/um-patch in either
+                # index form, as setup.sh's source_of accepts.
                 # shellcheck disable=SC1091 # env.sh defines `patched`
-                if [ -f "$src/.git/um-patch" ] && [ "$(cd "$root" && source ./env.sh && patched "$src" | sha256sum)" != "$(sha256sum < "$src/.git/um-patch")" ]; then
+                if [ -f "$src/.git/um-patch" ] &&
+                  ! (cd "$root" && source ./env.sh && saved=$(sha256sum < "$src/.git/um-patch") &&
+                    { [ "$(patched "$src" | sha256sum)" = "$saved" ] || [ "$(patched "$src" --abbrev=7 | sha256sum)" = "$saved" ]; }); then
                   echo "deps/$name has changes patches/$name.patch does not: save them first with: nix run .#victory -- patch $name" >&2
                   exit 1
                 fi
