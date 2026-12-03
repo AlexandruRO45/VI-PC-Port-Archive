@@ -128,7 +128,7 @@
 #               cores), on threads of at most 8 processes (VICTORY_WARM_PROCESSES); with -Shaders:
 #               N translating threads (default: every core). Run "victory shaders" first after a
 #               translator change, so the processes do not each translate the shaders they need.
-# -AmdDonorTrial  60 FPS RX 9070 XT profile for the experimental donor ports.
+# -AmdDonorTrial  60 FPS RX 9070 XT profile. Checks the cache, prepares it if needed, logs and plays.
 # -More         other settings: -More @{VICTORY_PANEL='1'}
 # -Console      series-x (the default) or series-s: the console model the title sees. It picks its
 #               resolution and memory budgets by it.
@@ -174,6 +174,11 @@ param(
     [hashtable]$More = @{}
 )
 if ($WarmAll) { $Warm = $true }
+$amdPlay = $AmdDonorTrial -and -not $Warm -and -not $Shaders
+if ($amdPlay) {
+    $Log = $true
+    $StreamLog = $true
+}
 # -Fast, -Stream and -SoftPages are the defaults (2026-11-28: every run is played with them);
 # -NoFast, -NoStream, -NoSoftPages leave one out, -Safe leaves out all three unless named.
 if (-not $Safe) {
@@ -341,19 +346,24 @@ if ($StreamLog) {
     Write-Host "Streaming log: $($settings.VICTORY_DSTORAGE_LOG)"
 }
 if ($AmdDonorTrial) {
-    $settings.VICTORY_FRAME_INTERVAL_MS = '16.667'
-    $settings.VICTORY_PORT_CONSTANTS = '0'
-    $settings.VICTORY_PORT_CBV = '0'
-    $settings.VICTORY_JOIN_SEND = '0'
-    $settings.VICTORY_TITLE_CBV_ALIGN = '0'
+    $settings['VICTORY_FRAME_INTERVAL_MS'] = '16.667'
+    $settings['VICTORY_PORT_CONSTANTS'] = '0'
+    $settings['VICTORY_PORT_CBV'] = '0'
+    $settings['VICTORY_JOIN_SEND'] = '0'
+    $settings['VICTORY_TITLE_CBV_ALIGN'] = '0'
     $settings.Remove('VICTORY_TITLE_RING_PAGES')
-    $settings.VICTORY_FILE_PHYSICAL = '0'
-    $settings.VICTORY_SIZE_HANDLE_NONUNIFORM = '1'
-    $settings.VICTORY_TEXTURE_DUE_INDEX = '1'
-    $settings.VICTORY_SKIP_COVERED_STAGING = '1'
-    $settings.VICTORY_ASK_AHEAD_SCOPED = '1'
-    $settings.VICTORY_SWEEP_MB = '256'
-    $settings.VICTORY_HEAP_SPAN_INDEX = '1'
+    $settings['VICTORY_FILE_PHYSICAL'] = '0'
+    $settings['VICTORY_SIZE_HANDLE_NONUNIFORM'] = '1'
+    $settings['VICTORY_TEXTURE_DUE_INDEX'] = '1'
+    $settings['VICTORY_SKIP_COVERED_STAGING'] = '1'
+    $settings['VICTORY_ASK_AHEAD_SCOPED'] = '1'
+    $settings['VICTORY_SWEEP_MB'] = '256'
+    $settings['VICTORY_HEAP_SPAN_INDEX'] = '1'
+    $settings['VICTORY_TEXTURE_FRAME_MS'] = '8'
+    $settings['VICTORY_CARD_BATCH_TIMING'] = '1'
+    $settings['VICTORY_DUALSENSE'] = '1'
+    $settings['VICTORY_PANEL'] = '1'
+    $settings['VICTORY_STATS_LOG'] = '1'
 }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 
@@ -401,6 +411,37 @@ try {
         & $victory warm --used @jobsArg
     } else {
         $Exe = (Resolve-Path $Exe).Path
+        if ($amdPlay) {
+            # Use the same game and renderer settings for preparation and play.
+            if (-not $More.ContainsKey('VICTORY_GAME_DIR')) {
+                $settings['VICTORY_GAME_DIR'] = Split-Path -LiteralPath $Exe
+                $previousGameDir = $env:VICTORY_GAME_DIR
+                $restoreGameDir = $true
+                $env:VICTORY_GAME_DIR = $settings['VICTORY_GAME_DIR']
+            }
+            # Keep diagnostics from the game in their own files.
+            foreach ($key in @('VICTORY_LOG_FILE', 'VICTORY_DSTORAGE_LOG')) {
+                Remove-Item "Env:$key" -ErrorAction SilentlyContinue
+            }
+            $cache = & $victory warm --check | Where-Object { $_ -match '^CACHE_STATUS ' } | Select-Object -Last 1
+            if ($LASTEXITCODE -ne 0 -or $cache -notmatch '\bshaders_fresh=([01])\b') {
+                throw 'Could not check the AMD shader and pipeline cache.'
+            }
+            $needsShaders = $Matches[1] -eq '0'
+            if ($needsShaders) {
+                Write-Host 'Translating AMD shaders...'
+                & $victory shaders @jobsArg
+                if ($LASTEXITCODE -ne 0) { throw "Shader translation failed (exit $LASTEXITCODE)." }
+            }
+            if ($needsShaders -or $cache -match '\bused_missing=[1-9][0-9]*\b') {
+                Write-Host 'Warming previously used AMD pipelines...'
+                & $victory warm --used @jobsArg
+                if ($LASTEXITCODE -ne 0) { throw "Pipeline warming failed (exit $LASTEXITCODE)." }
+            }
+            foreach ($key in @('VICTORY_LOG_FILE', 'VICTORY_DSTORAGE_LOG')) {
+                if ($settings[$key]) { Set-Item "Env:$key" $settings[$key] }
+            }
+        }
         $consoleArg = @(if ($Console) { '--console', $Console })
         & $victory run $Exe --execute @consoleArg
         # How the process ended, in the log too: an abort or failed allocation (0xC0000409), a stack
@@ -432,4 +473,5 @@ try {
     # The settings go with the run: left in the window, a later victory.exe started by hand
     # (a warm) took VICTORY_LOG_FILE along and wrote over the run's log.
     foreach ($k in $settings.Keys) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
+    if ($restoreGameDir) { $env:VICTORY_GAME_DIR = $previousGameDir }
 }

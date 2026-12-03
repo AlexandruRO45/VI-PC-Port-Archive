@@ -162,14 +162,12 @@ about 30 GB of memory, so make sure no earlier copy of `victory.exe` is still ru
 
 ### AMD donor trial
 
-Use the same profile at each stage so the driver warms the selected shader
-variant. The profile uses a 60 FPS cap and disables the constant-buffer rewrite
-and file-backed physical memory for the RX 9070 XT.
+Run the RX 9070 XT profile with one command. It translates stale shaders,
+warms missing previously used pipelines, then starts the game with the 60 FPS cap,
+performance HUD, and logs enabled. A warm cache goes straight to play.
 
 ```powershell
-.\scripts\play.ps1 -AmdDonorTrial -Shaders
-.\scripts\play.ps1 -AmdDonorTrial -Warm
-.\scripts\play.ps1 -AmdDonorTrial -Exe "C:\Games\GTA6\game_scarlett_master.exe" -Log
+.\scripts\play.ps1 -AmdDonorTrial -Exe "C:\Games\GTA6\game_scarlett_master.exe"
 ```
 
 | Setting | What the trial enables | Source |
@@ -181,17 +179,15 @@ and file-backed physical memory for the RX 9070 XT.
 | `VICTORY_HEAP_SPAN_INDEX=1` | Cache the union of buffer-view ranges per host copy | [VIctory-xmem #304](https://github.com/lobomfz/VIctory-xmem/pull/304) |
 | `VICTORY_SWEEP_MB=256` | Bound the pressure eviction pass by bytes and periodically check its elapsed time | [Mandy #3296](https://github.com/ProjectLeonida/mandy/pull/3296) |
 
-Use `-More` to override individual switches. To measure a shared time limit on
-foreground texture passes, add `-More @{VICTORY_TEXTURE_FRAME_MS='8'}`
-([Mandy #3291](https://github.com/ProjectLeonida/mandy/pull/3291)). Add
-`-More @{VICTORY_CARD_BATCH_TIMING='1'}` on a diagnostic run to log separate
-GPU timings for card sync, hashing and compares ([Mandy #3323](https://github.com/ProjectLeonida/mandy/pull/3323)).
-Timing adds query and readback work. Compare FPS with it set identically on
-both runs. To test controller output, use
-`-More @{VICTORY_DUALSENSE='1'}` with a DualSense over USB
-([VIctory-xmem #273](https://github.com/lobomfz/VIctory-xmem/pull/273)).
-This enables light-bar effects, trigger effects and mixer haptics where the
-title's hook sites match. Logs go to `%LOCALAPPDATA%\revictory\logs`.
+The trial also enables the shared 8 ms foreground texture budget
+([Mandy #3291](https://github.com/ProjectLeonida/mandy/pull/3291)), GPU timing
+for card sync, hashes, and compares
+([Mandy #3323](https://github.com/ProjectLeonida/mandy/pull/3323)), and
+DualSense output ([VIctory-xmem #273](https://github.com/lobomfz/VIctory-xmem/pull/273)).
+GPU timing adds query and readback work. Compare FPS with it set identically on
+both runs. Use `-More` to override these settings, and F3 to hide the HUD.
+A wired DualSense provides light-bar effects, adaptive triggers, and mixer
+haptics where the title's hook sites match. Logs go to `%LOCALAPPDATA%\revictory\logs`.
 
 ## The launcher
 
