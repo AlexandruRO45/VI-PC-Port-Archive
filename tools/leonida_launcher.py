@@ -81,6 +81,7 @@ DEFAULTS: dict = {
     "dred": False,           # crash tracing: LEONIDA_D3D12_DRED=1 (names what the card was doing when it stopped)
     "advanced": "",          # LEONIDA_* variables for -More, "NAME=value" separated by ; or new lines
     "kbm_binds": "",         # the Controls page's binds: LEONIDA_KBM_BINDS, "scope:key=action;..." (kbm.rs syntax)
+    "fetch_needed": True,    # PLAY fetches the upscaler and frame generation files the card needs first (needed_files)
 }
 # The frame limits Settings offers (LEONIDA_FG_LIMIT_FPS); "" leaves the runtime's own, which follows the PC.
 FG_LIMITS = ("", "30", "40", "60", "0")
@@ -201,7 +202,7 @@ def switch_args(settings: dict) -> list[str]:
 def for_card(settings: dict, card: dict) -> dict:
     """The settings PLAY passes on `card` (card_facts): without an NVIDIA card (one was read and none is NVIDIA), DLSS,
     its mode, DLSS frame generation's multiplier and Smooth Motion are off, as settings_rules greys them (-NoDlss: an
-    AMD or Intel card does not get DLSS asked of it); FSR frame generation stays. The saved settings keep their values,
+    AMD or Intel card does not get DLSS asked of it); FSR 3 frame generation stays. The saved settings keep their values,
     so choosing an NVIDIA card again brings them back."""
     if card.get("nvidia", True):
         return settings
@@ -685,12 +686,15 @@ def play_command(settings: dict, repo: str = REPO, windows: bool = WINDOWS, chos
 
 
 def tool_command(name: str, repo: str = REPO, windows: bool = WINDOWS) -> list[str]:
-    """The command of a Tools button: `get_dlss` or `build`. Both are Windows scripts."""
+    """The command of a Tools button: `get_dlss`, `get_fidelityfx` or `build`. All are Windows scripts."""
     if not windows:
         raise ValueError("This tool is a Windows script; on Linux see docs/linux.md.")
     runtime = os.path.join(repo, "d3d12")
     if name == "get_dlss":
         return ["cmd", "/c", os.path.join(runtime, "Get-NVIDIA-DLSS.cmd")]
+    if name == "get_fidelityfx":   # the script itself: Get-AMD-FidelityFX.cmd only adds a pause for a double-click
+        return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                os.path.join(runtime, "scripts", "get-amd-fidelityfx.ps1")]
     if name == "build":
         return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                 os.path.join(runtime, "scripts", "build-nvidia.ps1")]
@@ -1288,12 +1292,65 @@ def card_facts(entries: list, adapter: str = "") -> dict:
     vram = max([card_memory(e.get(CARD_MEMORY)) for e in entries if isinstance(e, dict)] + [0])
     cards = card_entries(entries)
     if not cards:
-        return {"known": False, "nvidia": True, "vendor": "", "vram": vram}
+        return {"known": False, "nvidia": True, "vendor": "", "vram": vram, "names": []}
     wanted = adapter.strip().lower()
     judged = [c for c in cards if wanted and wanted in c["name"].lower()] or cards
     vendors = [card_vendor(c["name"]) for c in judged]
     vendor = "nvidia" if "nvidia" in vendors else next((v for v in vendors if v), "")
-    return {"known": True, "nvidia": "nvidia" in vendors, "vendor": vendor, "vram": vram}
+    return {"known": True, "nvidia": "nvidia" in vendors, "vendor": vendor, "vram": vram,
+            "names": [c["name"] for c in judged]}
+
+
+# play-nvidia.ps1's test for DLSS frame generation's cards (its automatic 2x): `$card -match 'RTX\s*(40|50)\d\d'`.
+DLSS_FG_CARD = re.compile(r"RTX\s*(40|50)\d\d", re.I)
+FIDELITYFX_DLLS = ("amd_fidelityfx_loader_dx12.dll", "amd_fidelityfx_framegeneration_dx12.dll")
+
+
+def fidelityfx_dir(repo: str = REPO) -> str:
+    """Where play-nvidia.ps1 looks for AMD's FSR 3 DLLs by default (-FidelityFxDir): d3d12\\amd-sdk\\FidelityFX\\bin."""
+    return os.path.join(repo, "d3d12", "amd-sdk", "FidelityFX", "bin")
+
+
+def fidelityfx_present(repo: str = REPO) -> bool:
+    """AMD's two FSR 3 frame generation DLLs are where play-nvidia.ps1 looks (scripts/get-amd-fidelityfx.ps1 puts
+    them there); without them the script leaves FSR 3 off."""
+    return all(os.path.isfile(os.path.join(fidelityfx_dir(repo), name)) for name in FIDELITYFX_DLLS)
+
+
+def dlss_present(repo: str = REPO) -> bool:
+    """NVIDIA's files that scripts/get-nvidia-sdks.ps1 fetches and play-nvidia.ps1 looks for: DLSS's library and DLL,
+    and Streamline's interposer (DLSS frame generation)."""
+    sdk = os.path.join(repo, "d3d12", "nvidia-sdk")
+    return all(os.path.isfile(os.path.join(sdk, *rel)) for rel in (
+        ("DLSS", "lib", "Windows_x86_64", "x64", "nvsdk_ngx_d.lib"),
+        ("DLSS", "lib", "Windows_x86_64", "rel", "nvngx_dlss.dll"),
+        ("Streamline", "bin", "x64", "sl.interposer.dll")))
+
+
+def fsr3_note(fg_mode: str, present: bool, fetch: bool) -> str | None:
+    """The note under Frame generation when FSR 3 is chosen and AMD's DLLs are not here (play-nvidia.ps1 would leave
+    it off): PLAY fetches them first, or Tools does."""
+    if fg_mode != "fsr" or present:
+        return None
+    if fetch:
+        return t("AMD's FSR 3 files are not here yet: PLAY downloads them first (about 29 MB).")
+    return t("AMD's FSR 3 files are not here, so FSR 3 stays off: Tools > Fetch AMD FidelityFX files.")
+
+
+def needed_files(card: dict, repo: str = REPO, windows: bool = WINDOWS) -> list[str]:
+    """The fetches (tool_command names) the card the game runs on needs and that are not done yet: NVIDIA's DLSS and
+    Streamline files on an NVIDIA RTX card (get_dlss); AMD's FSR 3 frame generation DLLs on a card DLSS frame
+    generation does not run on, i.e. not an RTX 40 or 50 by play-nvidia.ps1's test (get_fidelityfx). Nothing off
+    Windows (the fetchers are Windows scripts) or when no card was read. Once the files are there, nothing."""
+    if not windows or not card.get("known"):
+        return []
+    names = card.get("names") or []
+    needed = []
+    if card.get("nvidia") and any("rtx" in name.lower() for name in names) and not dlss_present(repo):
+        needed.append("get_dlss")
+    if not any(DLSS_FG_CARD.search(name) for name in names) and not fidelityfx_present(repo):
+        needed.append("get_fidelityfx")
+    return needed
 
 
 # The settings play-nvidia.ps1 decides frame generation with ray tracing from (after the menu merge and -More).
@@ -1849,7 +1906,8 @@ Licence: GPL-3.0-or-later (the LICENSE file in the repository). The launcher is 
 
 # The states the bar under PLAY shows (state_for_line and the buttons), translated when shown.
 STATE_TEXTS = ("Ready", "Starting", "Running", "Preparing shaders", "Building the runtime", "Updating",
-               "Fetching the DLSS files", "Rebuilding the runtime", "Could not start")
+               "Fetching the DLSS files", "Fetching the FidelityFX files", "Fetching the files your card needs",
+               "Rebuilding the runtime", "Could not start")
 
 
 def run_gui() -> int:
@@ -3341,7 +3399,16 @@ def run_gui() -> int:
             except ValueError as exc:
                 messagebox.showwarning(t("Play"), str(exc))
                 return
-            self.run(command, "game", t("the game"), "Starting")
+            fetches = needed_files(card) if self.settings.get("fetch_needed", True) else []
+            if fetches:
+                # The files the card needs first, one after another in the Output panel, then the game, whatever the
+                # fetches did: without the files the script starts without DLSS or FSR 3 (fetch_chain).
+                self.fetch_chain(fetches, lambda: self.start_game(command, card, diagnostic, clear=False))
+                return
+            self.start_game(command, card, diagnostic)
+
+        def start_game(self, command, card, diagnostic, clear=True):
+            self.run(command, "game", t("the game"), "Starting", clear=clear)
             # The options this start passed, for the next one to tell a changed option from one passed again; only
             # once it started, so a start that failed leaves a change to count as one the next time.
             if self.process is not None:
@@ -3355,13 +3422,47 @@ def run_gui() -> int:
                 # Nothing counts as changed now: the F1 menu's values stand again for the next PLAY (launch_values).
                 self.apply_rules()
 
-        def run(self, command, kind, what, state):
+        def fetch_chain(self, names, then):
+            """PLAY's fetches of the files the card needs (needed_files), one after another in the Output panel, then
+            `then` (the game), once, whether they worked or not; Stop during a fetch ends the chain, game included."""
+            self.chain = {"names": list(names), "then": then, "failed": [], "first": True}
+            self.next_fetch()
+
+        def next_fetch(self):
+            chain = getattr(self, "chain", None)
+            if chain is None:
+                return
+            if chain["names"]:
+                name = chain["names"].pop(0)
+                try:
+                    command = tool_command(name)
+                except ValueError:
+                    chain["failed"].append(name)
+                    self.next_fetch()
+                    return
+                what = {"get_dlss": t("NVIDIA's DLSS files"), "get_fidelityfx": t("AMD's FidelityFX files")}.get(name, name)
+                self.run(command, "fetch", what, "Fetching the files your card needs", clear=chain["first"])
+                chain["first"] = False
+                if self.process is None:   # it could not start
+                    chain["failed"].append(name)
+                    self.next_fetch()
+                else:
+                    self.fetching = name
+                return
+            self.chain = None
+            if chain["failed"]:
+                self.append("\n" + t("Not every file could be downloaded: the game starts without them (Tools can "
+                                      "fetch them later).") + "\n")
+            chain["then"]()
+
+        def run(self, command, kind, what, state, clear=True):
             if self.process is not None:
                 messagebox.showinfo("Mandy", t("Something is already running. Stop it first."))
                 return
-            self.log.configure(state="normal")
-            self.log.delete("1.0", "end")
-            self.log.configure(state="disabled")
+            if clear:
+                self.log.configure(state="normal")
+                self.log.delete("1.0", "end")
+                self.log.configure(state="disabled")
             self.append("> " + " ".join(f'"{c}"' if " " in c else c for c in command) + "\n")
             try:
                 self.process = spawn(command, REPO)
@@ -3432,12 +3533,19 @@ def run_gui() -> int:
             if self.diagnostic:
                 self.append(t("Diagnostic run over: the logs folder is {folder}", folder=logs_dir()) + "\n")
                 self.open(logs_dir())
+            kind = self.kind
             self.process = None
             self.diagnostic = False
             self.button_hover = False
             self.draw_button()
             self.refresh_hint()
             self.render_menu_settings()
+            chain = getattr(self, "chain", None)
+            if kind == "fetch" and chain is not None:
+                if code != 0:
+                    chain["failed"].append(getattr(self, "fetching", ""))
+                self.apply_rules()   # the FSR 3 note follows what is there now
+                self.root.after(0, self.next_fetch)
 
         # ---- what to send when asking for help
         def copy_info(self):
@@ -3523,6 +3631,7 @@ def run_gui() -> int:
             if self.process is None:
                 return
             if messagebox.askyesno(t("Stop"), t("Stop {what}? Everything it started is ended.", what=self.what)):
+                self.chain = None   # a fetch PLAY started: the game does not start after it either
                 stop_tree(self.process)
                 self.append("\n" + t("Stopping ...") + "\n")
 
@@ -3716,6 +3825,11 @@ def run_gui() -> int:
                         t("NVIDIA's upscaler (its files come from Tools). Off: the picture is stretched instead."))
             # Without an NVIDIA card (the one chosen in Graphics card, or none on this PC): DLSS and its mode greyed.
             self.nvidia_note = self.rule_note(picture)
+            self.toggle(picture, "fetch_needed", t("Download the files my card needs"),
+                        t("DLSS or FSR 3, before PLAY, once"),
+                        t("Before the game starts, PLAY fetches what the card needs and is missing: NVIDIA's DLSS "
+                          "files on an RTX card, AMD's FSR 3 frame generation files on other cards (Tools has both "
+                          "buttons too). Off: nothing is downloaded by itself."))
             # The DLSS mode (-Dlss): on the Series X profile DLSS makes the picture only with one; Auto passes none.
             self.select(picture, "dlss_mode", s["dlss_mode"], t("DLSS mode"),
                         [("", t("Auto")), ("quality", t("Quality")), ("balanced", t("Balanced")),
@@ -3743,9 +3857,10 @@ def run_gui() -> int:
 
             frames = self.card(inner, 1, 1, t("Frame generation"), t("More frames shown per frame rendered"))
             mode = "off" if s["no_frame_gen"] else ("fsr" if s["fsr_frame_gen"] else "dlss")
-            self.segmented(frames, "fg_mode", mode, t("Mode"), [("dlss", "DLSS"), ("fsr", "FSR"), ("off", t("Off"))],
+            self.segmented(frames, "fg_mode", mode, t("Mode"), [("dlss", "DLSS"), ("fsr", "FSR 3"), ("off", t("Off"))],
                            tip=t("DLSS: NVIDIA's frame generation, on by itself on RTX 40 and 50 with NVIDIA's files. "
-                                 "FSR: AMD's, for other cards. Off: only the frames the game renders."))
+                                 "FSR 3: AMD's, for other cards, with AMD's files. Off: only the frames the game "
+                                 "renders."))
             # -FrameGen n (play-nvidia.ps1 takes 2 to 6). The runtime asks the card for its most and makes no more
             # (fg.rs): an RTX 40 makes 2x whatever is asked, 3x and up are RTX 50's.
             self.select(frames, "frame_gen", str(s["frame_gen"]), t("Multiplier"), frame_gen_options(),
@@ -3767,6 +3882,8 @@ def run_gui() -> int:
             # generation (settings_rules): off on the Series X profile under 20 GB of video memory (unless
             # LEONIDA_FG_WITH_RT=1) or with LEONIDA_FG_WITH_RT=0, otherwise only when a multiplier is asked for.
             self.fg_note = self.rule_note(frames)
+            # FSR 3 chosen and AMD's DLLs not here: what PLAY does about it (fsr3_note).
+            self.fsr_note = self.rule_note(frames)
             self.card_end(frames)
 
             rays = self.card(inner, 2, 0, t("Ray tracing"), t("Off by default"))
@@ -3933,7 +4050,7 @@ def run_gui() -> int:
               and everywhere with LEONIDA_FG_WITH_RT=0 (play-nvidia.ps1 leaves it off there); otherwise live, with a
               note when no multiplier is asked for (the script's automatic 2x never comes with ray tracing);
             - no NVIDIA card (the chosen one, or none read on this PC): DLSS, its mode, DLSS frame generation (the
-              mode's button and the multiplier) and Smooth Motion; FSR stays;
+              mode's button and the multiplier) and Smooth Motion; FSR 3 stays;
             - DLSS off: the DLSS mode; DLSS with a mode: the resolution (switch_args leaves it out);
             - frame generation off: its limit; frame generation off or FSR: the multiplier (switch_args passes
               -FrameGen with DLSS's only);
@@ -3957,6 +4074,15 @@ def run_gui() -> int:
                         control.option_enabled("dlss", flag)
                 elif key != "present_scale" or "aspect" in v:
                     self.set_enabled(key, flag)
+            note = getattr(self, "fsr_note", None)
+            if note is not None:
+                text = fsr3_note(v["fg_mode"].get(), fidelityfx_present(),
+                                 bool(v["fetch_needed"].get()) if "fetch_needed" in v else True)
+                note.configure(text=text or "")
+                if text:
+                    note.grid()
+                else:
+                    note.grid_remove()
             # Without an NVIDIA card PLAY passes DLSS and Smooth Motion off (for_card): their switches show it.
             for key in ("dlss", "smooth_motion"):
                 control = self.controls.get(key)
@@ -4683,6 +4809,8 @@ def run_gui() -> int:
             items = ((t("Update Mandy"), t("git pull, then a rebuild if the runtime changed"), self.update),
                      (t("Fetch NVIDIA DLSS files"), t("Downloads about 70 MB from NVIDIA's GitHub, once"),
                       self.fetch_dlss),
+                     (t("Fetch AMD FidelityFX files"), t("Downloads about 29 MB from AMD's GitHub, once (FSR 3)"),
+                      self.fetch_fidelityfx),
                      (t("Rebuild the runtime"), t("d3d12\\scripts\\build-nvidia.ps1 (a few minutes)"), self.rebuild),
                      (t("Run in diagnostic mode"), t("PLAY with a log file and crash tracing, then the logs folder"),
                       self.play_diagnostic),
@@ -4705,6 +4833,14 @@ def run_gui() -> int:
                     "licences).\n\nContinue?")):
                 return
             self.run_tool("get_dlss", t("the DLSS download"), "Fetching the DLSS files")
+
+        def fetch_fidelityfx(self):
+            if not messagebox.askokcancel(t("Fetch AMD FidelityFX files"), t(
+                    "This downloads about 29 MB from AMD's GitHub (the two signed FidelityFX DLLs FSR 3 frame "
+                    "generation needs, under AMD's licence); each is checked against its pinned size, hash and AMD's "
+                    "signature.\n\nContinue?")):
+                return
+            self.run_tool("get_fidelityfx", t("the FidelityFX download"), "Fetching the FidelityFX files")
 
         def rebuild(self):
             self.run_tool("build", t("the runtime build"), "Rebuilding the runtime")

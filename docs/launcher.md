@@ -75,9 +75,9 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
     this PC. It follows the profile control before Save, blocks nothing and changes no switch; when the F1 menu saved
     another console, the profile's "F1 menu: Series X" line (below) says so. The page-file steps
     and the measurements are in [d3d12/docs/windows-memory.md](../d3d12/docs/windows-memory.md).
-  - *Frame generation*: the mode, DLSS, FSR (`-FsrFrameGen`) or Off (`-NoFrameGen`); the multiplier of DLSS's,
+  - *Frame generation*: the mode, DLSS, FSR 3 (`-FsrFrameGen`, AMD's FSR 3 frame generation) or Off (`-NoFrameGen`); the multiplier of DLSS's,
     Auto (nothing passed: the script's own choice, 2x on RTX 40 and 50 with NVIDIA's files) or 2x to 6x
-    (`-FrameGen n`, the range `play-nvidia.ps1` takes), passed with the DLSS mode only (Off wins over FSR, FSR over
+    (`-FrameGen n`, the range `play-nvidia.ps1` takes), passed with the DLSS mode only (Off wins over FSR 3, FSR 3 over
     the multiplier). 3x and up are marked RTX 50: the scripts pass any of them whatever the card, and the runtime
     makes no more than the card does (`fg.rs` asks Streamline for its most), so an RTX 40 makes 2x and logs that it
     was asked for more; a card without DLSS frame generation starts none. On Series X a multiplier also brings DLSS
@@ -138,16 +138,16 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
   A control another choice makes pointless is greyed (its value is kept, and comes back when that choice is undone):
   frame generation's mode, multiplier and limit with hardware ray tracing on the Series X profile under 20 GB of
   video memory unless `LEONIDA_FG_WITH_RT=1`, and with `LEONIDA_FG_WITH_RT=0` (see *Frame generation* above; a note
-  gives the reason), the frame generation multiplier with FSR or Off, the DLSS mode with DLSS off, the resolution
+  gives the reason), the frame generation multiplier with FSR 3 or Off, the DLSS mode with DLSS off, the resolution
   with a DLSS mode, the frame limit with frame generation off, how the picture fills the window while the shape is
   Default, and shader preparation, kept on, while every pipeline is precompiled. Without an NVIDIA card (none whose
   `DriverDesc` has "NVIDIA" among this PC's, or the card chosen in *Graphics card* is not one) DLSS, the DLSS mode,
   the DLSS button of frame generation's mode, the multiplier and Smooth Motion are greyed, with the muted note "DLSS
-  and Smooth Motion need an NVIDIA RTX card"; FSR stays. PLAY then passes them off (`for_card`: `-NoDlss`, no DLSS
+  and Smooth Motion need an NVIDIA RTX card"; FSR 3 stays. PLAY then passes them off (`for_card`: `-NoDlss`, no DLSS
   mode, no `-FrameGen` multiplier, no `-SmoothMotion`; the options line on Play says so), the two switches are drawn
   off, and the Resolution stays live (one above the Series S's 1080 lines that a DLSS mode had left out stays out);
   `-Chosen` names NoDlss, NoFrameGen and SmoothMotion there (`card_chosen`), so the F1 menu's saved DLSS, DLSS frame
-  generation and Smooth Motion do not come back through its file, while its FSR frame generation stays; the saved
+  generation and Smooth Motion do not come back through its file, while its FSR 3 frame generation stays; the saved
   choices are kept and come back when an NVIDIA card is chosen. Off
   Windows, or when no card is read, nothing is greyed for the card.
   On Linux only the game folder and Series X are used.
@@ -218,8 +218,21 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
   GitHub), rebuild the runtime (`d3d12\scripts\build-nvidia.ps1`), clear the shader cache (the data folder's `cache-2`,
   `LEONIDA_CACHE_DIR` of `scripts\play-d3d12.ps1`: translated shaders, pipelines and the title's prepared images; after a
   confirmation that gives its size, refused while the game runs; the saves in `data\` are not touched and the next start
-  makes it again), open the logs folder (`%LOCALAPPDATA%\Leonida\logs`) and the screenshots folder. The two scripts are
-  Windows only.
+  makes it again), fetch AMD's FidelityFX files (`d3d12\scripts\get-amd-fidelityfx.ps1`, also
+  `d3d12\Get-AMD-FidelityFX.cmd`, after a confirmation: about 29 MB, the two signed DLLs FSR 3 frame generation needs,
+  `amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_framegeneration_dx12.dll`, from FidelityFX SDK v2.4.0's
+  `Kits/FidelityFX/signedbin` on AMD's GitHub into `d3d12md-sdk\FidelityFXin`, the folder `play-nvidia.ps1` reads; each
+  kept only with its pinned size and git blob hash and a valid signature of Advanced Micro Devices, otherwise nothing is
+  kept), open the logs folder (`%LOCALAPPDATA%\Leonida\logs`) and the screenshots folder. The scripts are Windows only.
+- **The files the card needs, by itself** (Settings > Picture > *Download the files my card needs*, on by default): at
+  PLAY, before the game, `needed_files` names the fetches the card the game runs on lacks (`card_facts`, the chosen
+  *Graphics card* or every card): NVIDIA's DLSS and Streamline files on an NVIDIA RTX card, and AMD's FidelityFX DLLs on
+  a card DLSS frame generation does not run on (not an RTX 40 or 50 by `play-nvidia.ps1`'s own test of the card's name).
+  They run one after another in the Output panel ("Fetching the files your card needs"), then the game starts, also
+  when one failed (the script starts without DLSS or FSR 3 then, and says so). Once the files are there nothing runs
+  again; with the setting off, or no card read, or off Windows, nothing at all. Stop during a fetch ends the game's
+  start too. Under Frame generation, FSR 3 chosen without AMD's files gives a note: PLAY downloads them first, or, with
+  the setting off, where Tools fetches them.
 - **About**: what the port is, that it runs your own copy, the credits (see `d3d12/README.md`) and the licence.
 
 ## The launcher and the F1 menu: which one wins
