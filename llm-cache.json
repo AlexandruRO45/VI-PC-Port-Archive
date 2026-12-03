@@ -1609,20 +1609,6 @@
       "test_tier": 3,
       "testing_hint": "With XCL_SRGB_TYPELESS=1, check that sRGB UAV-written hair keeps its volume and that SRVs/RTVs still sample and render with sRGB conversion. Confirm BGRX sRGB textures lose the UAV flag as before, and that the unset defa"
     },
-    "3633:5894838c8b5897d7243048eab1987159eea246c6": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated mid-sentence in the final hunk (end of the shader-compile comment), so the remaining changes cannot be reviewed.",
-        "end_title now blocks up to 5 s on flush before the 15 s watchdog budget; a contested or large flush may still stall shutdown.",
-        "Legacy translator and pipeline layout IDs are removed; confirm old libraries from prior builds migrate or are rejected cleanly."
-      ],
-      "test_tier": 3,
-      "testing_hint": "Verify that a prepared library survives a translator, setting, or corpus change and only missing pipelines are built, and that runtime.plib is flushed on window close and end_title without hanging."
-    },
     "3635:6c6c73b0d847c91dfb66fbf3a23c902012a86931": {
       "gpu_targets": [
         "nvidia",
