@@ -279,6 +279,74 @@ Show-Case 'S-auto-none' 8GB @{ Lowest = '1080' }
                 "S-auto-none": "fg=2 with_rt=",     # without ray tracing the automatic 2x stays
             }, result.stdout + result.stderr)
 
+    @unittest.skipUnless(POWERSHELL, "requires PowerShell")
+    def test_card_chosen_switches_drop_the_menus_nvidia_values(self) -> None:
+        """Without an NVIDIA card the launcher names NoDlss, NoFrameGen and SmoothMotion as chosen (card_chosen, which
+        play-d3d12.ps1 hands over as -Typed, SmoothMotion as NoSmoothMotion): the F1 menu's saved DLSS, DLSS frame
+        generation and Smooth Motion are dropped, its FSR frame generation stays. Without them the menu's win."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            launcher = scripts / NVIDIA_LAUNCHER.name
+            shutil.copyfile(NVIDIA_LAUNCHER, launcher)
+            executable = root / "synthetic title.exe"
+            executable.touch()
+            streamline = root / "streamline"
+            streamline.mkdir()
+            (streamline / "sl.interposer.dll").touch()
+            fidelityfx = root / "amd-sdk" / "FidelityFX" / "bin"
+            fidelityfx.mkdir(parents=True)
+            for dll in ("amd_fidelityfx_loader_dx12.dll", "amd_fidelityfx_framegeneration_dx12.dll"):
+                (fidelityfx / dll).touch()
+            command = r"""
+$ErrorActionPreference = 'Stop'
+function Get-CimInstance {
+    param([string]$ClassName)
+    if ($ClassName -eq 'Win32_VideoController') { return [pscustomobject]@{ Name = 'AMD Radeon RX 9070' } }
+    if ($ClassName -ne 'Win32_OperatingSystem') { throw "Unexpected CIM query: $ClassName" }
+    [pscustomobject]@{ BuildNumber = '26100' }
+}
+function Show-Case([string]$name, [string]$menu, [string[]]$typed) {
+    Set-Content -LiteralPath (Join-Path $env:TEST_ROOT 'leonida-settings.txt') -Value $menu -Encoding ascii
+    $lines = & $env:TEST_NVIDIA_LAUNCHER -Exe $env:TEST_NVIDIA_EXE -DryRun -NoDlss -NoSmoothMotion -NoPrecompile `
+        -WindowsBarMB 0 -StreamlineDir $env:TEST_STREAMLINE -Typed $typed
+    foreach ($key in 'LEONIDA_UPSCALE', 'LEONIDA_FRAME_GEN', 'LEONIDA_MENU_SMOOTH_MOTION', 'LEONIDA_FSR_FRAMEGEN') {
+        $v = ($lines | Where-Object { $_ -like "$key=*" }) -replace "^$key=", ''
+        "CASE $name $key=$v"
+    }
+}
+$nvidiaMenu = "LEONIDA_UPSCALE=dlss`r`nLEONIDA_FRAME_GEN=2`r`nLEONIDA_MENU_SMOOTH_MOTION=1"
+Show-Case 'menu-wins' $nvidiaMenu @('NoDlss')
+Show-Case 'card' $nvidiaMenu @('NoDlss', 'NoFrameGen', 'NoSmoothMotion')
+Show-Case 'card-fsr' "LEONIDA_FSR_FRAMEGEN=1`r`nLEONIDA_MENU_SMOOTH_MOTION=1" @('NoDlss', 'NoFrameGen', 'NoSmoothMotion')
+"""
+            env = {name: value for name, value in os.environ.items() if not name.upper().startswith("LEONIDA_")}
+            env.update(TEST_NVIDIA_LAUNCHER=str(launcher), TEST_NVIDIA_EXE=str(executable), TEST_ROOT=str(root),
+                       TEST_STREAMLINE=str(streamline))
+            result = subprocess.run(
+                [POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command],
+                env=env, capture_output=True, encoding="utf-8", errors="replace", timeout=120,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            got = {line.split(" ", 2)[1] + " " + line.split(" ", 2)[2] for line in result.stdout.splitlines()
+                   if line.startswith("CASE ")}
+            # The menu's saved frame generation wins when nothing names its switch (Smooth Motion the script keeps
+            # off without an NVIDIA card by itself) ...
+            self.assertIn("menu-wins LEONIDA_FRAME_GEN=2", got, result.stdout)
+            # ... and the card's switches named as chosen drop them; the menu's FSR frame generation stays.
+            for line in ("card LEONIDA_UPSCALE=stretch", "card LEONIDA_FRAME_GEN=", "card LEONIDA_MENU_SMOOTH_MOTION=0",
+                         "card-fsr LEONIDA_FSR_FRAMEGEN=1", "card-fsr LEONIDA_MENU_SMOOTH_MOTION=0"):
+                self.assertIn(line, got, result.stdout + result.stderr)
+            # The launcher's names are the script's: each maps (play-d3d12.ps1) to a $switchSettings entry.
+            import sys
+            sys.path.insert(0, str(ROOT / "tools"))
+            import leonida_launcher
+            script = NVIDIA_LAUNCHER.read_text(encoding="utf-8")
+            for name in leonida_launcher.CARD_CHOSEN:
+                typed = {"SmoothMotion": "NoSmoothMotion"}.get(name, name)
+                self.assertRegex(script, rf"(?m)^\s+{typed} = 'LEONIDA_", name)
+
     def test_static_quoting_and_no_pause_guards(self) -> None:
         build_txt = BUILD_BAT.read_text(encoding="utf-8")
         mods_txt = MODS_BAT.read_text(encoding="utf-8")

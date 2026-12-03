@@ -210,6 +210,33 @@ class ForCardTests(unittest.TestCase):
         enabled, _ = launcher.settings_rules(values, self.NVIDIA, launch(console="series-s", rt="off"))
         self.assertFalse(enabled["resolution"])    # with DLSS's mode the script wants it left out
 
+    def test_card_chosen_names_the_menus_nvidia_switches(self) -> None:
+        self.assertEqual(launcher.card_chosen(["Resolution"], self.AMD),
+                         ["Resolution", "NoDlss", "NoFrameGen", "SmoothMotion"])
+        self.assertEqual(launcher.card_chosen(["NoDlss"], self.AMD), ["NoDlss", "NoFrameGen", "SmoothMotion"])
+        for card in (self.NVIDIA, self.UNKNOWN):
+            self.assertEqual(launcher.card_chosen(["Resolution"], card), ["Resolution"])
+        # Through play_command: -Chosen carries them.
+        command = launcher.play_command(self.settings(game_dir="D:\\Games"), repo="R", windows=True,
+                                        chosen=launcher.card_chosen([], self.AMD))
+        self.assertIn("NoDlss,NoFrameGen,SmoothMotion", command)
+
+    def test_a_resolution_above_series_s_output_stays_out_without_dlss(self) -> None:
+        # Series S with DLSS Quality and a saved 1440 (left out by the mode): on AMD it would come back and stop the
+        # script (Series S outputs 1080 lines), so it stays out; 1080 or less comes back.
+        args = launcher.switch_args(launcher.for_card(self.settings(series_s=True, resolution="1440"), self.AMD))
+        self.assertNotIn("-Resolution", args)
+        args = launcher.switch_args(launcher.for_card(self.settings(series_s=True, resolution="720"), self.AMD))
+        self.assertEqual(args[args.index("-Resolution") + 1], "720")
+        # Series X outputs up to 2160: kept.
+        args = launcher.switch_args(launcher.for_card(self.settings(series_s=False, series_x=True,
+                                                                    resolution="1440"), self.AMD))
+        self.assertIn("-Resolution", args)
+        # Without a DLSS mode it was passed already: for_card leaves it as it was.
+        args = launcher.switch_args(launcher.for_card(self.settings(series_s=True, dlss_mode="",
+                                                                    resolution="1440"), self.AMD))
+        self.assertIn("-Resolution", args)
+
     def test_nvidia_and_unknown_cards_unchanged(self) -> None:
         for card in (self.NVIDIA, self.UNKNOWN):
             saved = self.settings()

@@ -204,10 +204,31 @@ def for_card(settings: dict, card: dict) -> dict:
     so choosing an NVIDIA card again brings them back."""
     if card.get("nvidia", True):
         return settings
+    hidden = settings.get("dlss") and settings.get("dlss_mode")   # a DLSS mode left the resolution out (switch_args)
     settings = dict(settings, dlss=False, dlss_mode="", smooth_motion=False)
     if not settings.get("no_frame_gen") and not settings.get("fsr_frame_gen"):
         settings["frame_gen"] = 0
+    # That resolution comes back without DLSS: one above what the Series S outputs (1080 lines) would stop the
+    # script, so it stays out (review of #3272).
+    if hidden and settings.get("series_s") and settings.get("resolution", "").isdigit()             and int(settings["resolution"]) > SERIES_S_OUTPUT_LINES:
+        settings["resolution"] = ""
     return settings
+
+
+SERIES_S_OUTPUT_LINES = 1080   # play-nvidia.ps1: $outHeight on the Series S profile
+# The switches whose settings the F1 menu's file also holds and that an AMD or Intel card cannot run (for_card):
+# named as chosen at every PLAY there, so the script drops the menu's saved DLSS, DLSS frame generation and Smooth
+# Motion as it drops a value a typed switch replaces ($switchSettings: NoDlss, NoFrameGen, SmoothMotion). FSR frame
+# generation, the menu's own, stays.
+CARD_CHOSEN = ("NoDlss", "NoFrameGen", "SmoothMotion")
+
+
+def card_chosen(chosen: list[str], card: dict) -> list[str]:
+    """`chosen` (chosen_switches) for -Chosen on `card`: without an NVIDIA card, CARD_CHOSEN added, so the F1 menu's
+    saved DLSS, DLSS frame generation and Smooth Motion do not come back through the menu file (review of #3272)."""
+    if card.get("nvidia", True):
+        return chosen
+    return list(chosen) + [name for name in CARD_CHOSEN if name not in chosen]
 
 
 def switch_values(args: list[str]) -> dict:
@@ -3170,8 +3191,8 @@ def run_gui() -> int:
                 extra = {"LEONIDA_D3D12_DRED": "1"}
             args = switch_args(settings)
             try:
-                command = play_command(settings, chosen=chosen_switches(args, self.settings["last_switches"]),
-                                       extra=extra)
+                command = play_command(settings, extra=extra,
+                                       chosen=card_chosen(chosen_switches(args, self.settings["last_switches"]), card))
             except ValueError as exc:
                 messagebox.showwarning(t("Play"), str(exc))
                 return

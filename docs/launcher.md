@@ -145,7 +145,10 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
   the DLSS button of frame generation's mode, the multiplier and Smooth Motion are greyed, with the muted note "DLSS
   and Smooth Motion need an NVIDIA RTX card"; FSR stays. PLAY then passes them off (`for_card`: `-NoDlss`, no DLSS
   mode, no `-FrameGen` multiplier, no `-SmoothMotion`; the options line on Play says so), the two switches are drawn
-  off, and the Resolution stays live; the saved choices are kept and come back when an NVIDIA card is chosen. Off
+  off, and the Resolution stays live (one above the Series S's 1080 lines that a DLSS mode had left out stays out);
+  `-Chosen` names NoDlss, NoFrameGen and SmoothMotion there (`card_chosen`), so the F1 menu's saved DLSS, DLSS frame
+  generation and Smooth Motion do not come back through its file, while its FSR frame generation stays; the saved
+  choices are kept and come back when an NVIDIA card is chosen. Off
   Windows, or when no card is read, nothing is greyed for the card.
   On Linux only the game folder and Series X are used.
   Under frame generation, DLSS, ray tracing, the profile and Smooth Motion a muted line "F1 menu: <value>" says that
