@@ -173,6 +173,50 @@ class CommandTests(unittest.TestCase):
                          "Building the runtime")
 
 
+class ForCardTests(unittest.TestCase):
+    """Without an NVIDIA card PLAY passes DLSS, its mode, DLSS frame generation's multiplier and Smooth Motion off."""
+
+    AMD = {"known": True, "nvidia": False, "vendor": "amd", "vram": 16 << 30}
+    NVIDIA = {"known": True, "nvidia": True, "vendor": "nvidia", "vram": 12 << 30}
+    UNKNOWN = {"known": False, "nvidia": True, "vendor": "", "vram": 0}
+
+    def settings(self, **over):
+        return launcher.normalise(dict({"dlss": True, "dlss_mode": "quality", "frame_gen": 2, "smooth_motion": True,
+                                        "resolution": "1440"}, **over))
+
+    def test_amd_card_gets_no_dlss(self) -> None:
+        saved = self.settings()
+        args = launcher.switch_args(launcher.for_card(saved, self.AMD))
+        self.assertIn("-NoDlss", args)
+        for gone in ("-Dlss", "-FrameGen", "-SmoothMotion"):
+            self.assertNotIn(gone, args)
+        self.assertIn("-Resolution", args)          # no DLSS mode: the resolution is passed again
+        self.assertEqual(saved, self.settings())   # the saved settings keep their values
+
+    def test_fsr_frame_generation_stays_on_amd(self) -> None:
+        args = launcher.switch_args(launcher.for_card(self.settings(fsr_frame_gen=True), self.AMD))
+        self.assertIn("-FsrFrameGen", args)
+        self.assertIn("-NoDlss", args)
+
+    def test_frame_generation_off_stays_off_on_amd(self) -> None:
+        args = launcher.switch_args(launcher.for_card(self.settings(no_frame_gen=True), self.AMD))
+        self.assertIn("-NoFrameGen", args)
+
+    def test_resolution_live_on_amd_with_a_saved_dlss_mode(self) -> None:
+        values = {"rt": "off", "dlss": True, "dlss_mode": "quality", "fg_mode": "dlss", "frame_gen": "0",
+                  "aspect": "", "precompile_all": False, "advanced": ""}
+        enabled, _ = launcher.settings_rules(values, self.AMD, launch(console="series-s", rt="off"))
+        self.assertTrue(enabled["resolution"])     # PLAY passes -Resolution there (no DLSS mode on AMD)
+        enabled, _ = launcher.settings_rules(values, self.NVIDIA, launch(console="series-s", rt="off"))
+        self.assertFalse(enabled["resolution"])    # with DLSS's mode the script wants it left out
+
+    def test_nvidia_and_unknown_cards_unchanged(self) -> None:
+        for card in (self.NVIDIA, self.UNKNOWN):
+            saved = self.settings()
+            self.assertEqual(launcher.switch_args(launcher.for_card(saved, card)), launcher.switch_args(saved))
+            self.assertIn("-Dlss", launcher.switch_args(launcher.for_card(saved, card)))
+
+
 class ModsAndPicturesTests(unittest.TestCase):
     def test_list_and_toggle_mods(self):
         with tempfile.TemporaryDirectory() as tmp:

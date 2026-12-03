@@ -197,6 +197,19 @@ def switch_args(settings: dict) -> list[str]:
     return args
 
 
+def for_card(settings: dict, card: dict) -> dict:
+    """The settings PLAY passes on `card` (card_facts): without an NVIDIA card (one was read and none is NVIDIA), DLSS,
+    its mode, DLSS frame generation's multiplier and Smooth Motion are off, as settings_rules greys them (-NoDlss: an
+    AMD or Intel card does not get DLSS asked of it); FSR frame generation stays. The saved settings keep their values,
+    so choosing an NVIDIA card again brings them back."""
+    if card.get("nvidia", True):
+        return settings
+    settings = dict(settings, dlss=False, dlss_mode="", smooth_motion=False)
+    if not settings.get("no_frame_gen") and not settings.get("fsr_frame_gen"):
+        settings["frame_gen"] = 0
+    return settings
+
+
 def switch_values(args: list[str]) -> dict:
     """The switches of `args` (switch_args) by name, each with its value or True."""
     values: dict = {}
@@ -1235,7 +1248,7 @@ def settings_rules(values: dict, card: dict, launch: dict) -> tuple[dict, dict]:
     enabled = {
         "dlss": nvidia,
         "dlss_mode": nvidia and dlss_on,
-        "resolution": not (dlss_on and values.get("dlss_mode", "")),
+        "resolution": not (nvidia and dlss_on and values.get("dlss_mode", "")),
         "smooth_motion": nvidia,
         "fg_mode": not blocked,
         "fg_dlss": nvidia,
@@ -1670,6 +1683,7 @@ def run_gui() -> int:
             self.var = var
             self.focused = False
             self.active = True
+            self.shown_off = False   # greyed because the card cannot run it: drawn off (PLAY passes it off: for_card)
             self.bind("<Button-1>", lambda _e: self.flip())
             self.bind("<space>", lambda _e: self.flip())
             self.bind("<FocusIn>", lambda _e: self.set_focus(True))
@@ -1695,9 +1709,16 @@ def run_gui() -> int:
                 self.configure(cursor="hand2" if flag else "arrow", takefocus=1 if flag else 0)
                 self.draw()
 
+        def show_off(self, flag):
+            """Drawn off while greyed (the card cannot run it and PLAY passes it off); the value stays as it is."""
+            flag = bool(flag)
+            if flag != self.shown_off:
+                self.shown_off = flag
+                self.draw()
+
         def draw(self):
             self.delete("all")
-            on = bool(self.var.get())
+            on = bool(self.var.get()) and not (self.shown_off and not self.active)
             w, h = self.w, self.h
             r = h // 2
             if not self.active:
@@ -3013,7 +3034,8 @@ def run_gui() -> int:
 
         def refresh_options(self):
             try:
-                args = switch_args(self.settings) + [f"{k}={v}" for k, v in extra_variables(self.settings).items()]
+                args = (switch_args(for_card(self.settings, self.card_now()))
+                        + [f"{k}={v}" for k, v in extra_variables(self.settings).items()])
                 self.options_var.set(t("Options: {switches}", switches=" ".join(args) or t("the defaults")))
             except (AttributeError, tk.TclError):
                 pass
@@ -3110,7 +3132,8 @@ def run_gui() -> int:
             self.collect_settings()
             if not game_exe_present(self.settings["game_dir"]) and not self.choose_game_folder():
                 return
-            settings, extra = dict(self.settings), None
+            card = self.card_now()
+            settings, extra = for_card(dict(self.settings), card), None
             if diagnostic:
                 settings["log"] = True
                 extra = {"LEONIDA_D3D12_DRED": "1"}
@@ -3127,7 +3150,7 @@ def run_gui() -> int:
             if self.process is not None:
                 self.diagnostic = diagnostic
                 # The options of a normal PLAY: a diagnostic start's -Log must not count as chosen at the next one.
-                self.settings["last_switches"] = json.dumps(switch_args(self.settings))
+                self.settings["last_switches"] = json.dumps(switch_args(for_card(self.settings, card)))
                 try:
                     save_settings(self.settings)
                 except OSError:
@@ -3728,7 +3751,8 @@ def run_gui() -> int:
                       "aspect": self.choices.get("aspect", {}).get(v["aspect"].get(), "") if "aspect" in v else "",
                       "precompile_all": bool(v["precompile_all"].get())}
             menu = self.menu_shown if getattr(self, "menu_shown", None) is not None else read_menu_settings(REPO)
-            enabled, notes = settings_rules(values, self.card_now(), launch_values(self.settings_now(), menu))
+            card = self.card_now()
+            enabled, notes = settings_rules(values, card, launch_values(self.settings_now(), menu))
             for key, flag in enabled.items():
                 if key == "fg_dlss":
                     control = self.controls.get("fg_mode")
@@ -3736,6 +3760,12 @@ def run_gui() -> int:
                         control.option_enabled("dlss", flag)
                 elif key != "present_scale" or "aspect" in v:
                     self.set_enabled(key, flag)
+            # Without an NVIDIA card PLAY passes DLSS and Smooth Motion off (for_card): their switches show it.
+            for key in ("dlss", "smooth_motion"):
+                control = self.controls.get(key)
+                if control is not None and hasattr(control, "show_off"):
+                    control.show_off(not card.get("nvidia", True))
+            self.refresh_options()
             fg = notes["fg"]
             shown = [(getattr(self, "fg_note", None), fg[0] if fg else None, WARN if fg and fg[1] else MUTED),
                      (getattr(self, "nvidia_note", None), notes["nvidia"], MUTED),
