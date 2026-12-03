@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T03:29:16Z",
+  "generated_at": "2026-12-03T03:44:36Z",
   "counts": {
     "total_open_scanned": 895,
     "gate_passing_candidates": 437,
-    "needing_tests": 167,
+    "needing_tests": 166,
     "ready_to_merge": 16,
-    "llm_cached": 167,
+    "llm_cached": 166,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -2788,37 +2788,6 @@
         "Non-sparse destinations now always take the kernel write path instead of a direct copy, which may change performance and error behavior.",
         "The writable() precheck leaves a time-of-check window that is only closed by write_title returning an error; confirm that failure path is re",
         "The parallel_tests.rs diff is truncated, so coverage of revocation between validation and the kernel copy cannot be confirmed from the visib"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3654,
-      "title": "Recompiler: outline repeated direct-DXIL helpers into internal functions",
-      "url": "https://github.com/xcl-dev/xcl/pull/3654",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "29440ec740c65458b9421a107d78aac9a1a8cdbd",
-      "updated_at": "2026-12-02T23:08:04Z",
-      "goal": false,
-      "gpu_targets": [
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify shader output matches the non-outlined path (XCL_DXIL_OUTLINE=0) for compute and pixel workloads, including heap buffer loads, format decode, and dispatch-piece splitting. Confirm DXC validation passes.",
-      "red_flags": [
-        "Outlining changes DXIL structure for shared heap loads and fmad; subtle numerical or ordering differences are possible across shader types",
-        "Lowering routes many paths through new helpers (heap windows, raw word4, fmt decode); broad regression surface across mesh, pixel, and compu",
-        "Diff is truncated; full coverage of compute dispatch-piece limit interaction and cache identity tag cannot be fully confirmed"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
