@@ -596,16 +596,31 @@ def card_class(*cards):
 
 
 def rule_values(**changes):
-    values = {"rt": "hw", "dlss": True, "dlss_mode": "", "fg_mode": "dlss", "frame_gen": "0", "aspect": "",
-              "precompile_all": False, "advanced": ""}
+    values = {"rt": "hw", "dlss": True, "dlss_mode": "", "fg_mode": "dlss", "aspect": "", "precompile_all": False}
     values.update(changes)
     return values
 
 
+def launch(console="series-x", rt="hw", frame_gen=0, advanced="", menu=None, last=None, fg_mode="dlss", **extra):
+    """launch_values (Windows) of the launcher's settings for those choices and the F1 menu's file `menu`. The switches
+    are those of the last PLAY (nothing changed since) unless `last` gives the settings the last PLAY had."""
+    s = settings(series_s=console == "series-s", hardware_rt=rt == "hw", frame_gen=frame_gen, advanced=advanced,
+                 no_frame_gen=fg_mode == "off", fsr_frame_gen=fg_mode == "fsr", **extra)
+    s["last_switches"] = json.dumps(launcher.switch_args(s if last is None else last))
+    return launcher.launch_values(s, menu or {}, windows=True)
+
+
+def rules(card, console="series-x", rt="hw", frame_gen=0, advanced="", menu=None, last=None, **values):
+    """settings_rules for the controls `values` (rt and fg_mode included) over launch() of the same choices."""
+    values = rule_values(rt=rt, **values)
+    return launcher.settings_rules(values, card, launch(console, rt, frame_gen, advanced, menu, last,
+                                                        values["fg_mode"]))
+
+
 class SettingsRulesTests(unittest.TestCase):
-    """settings_rules: frame generation with hardware ray tracing as play-nvidia.ps1 of #3230 decides it (Series X
-    under 20 GB of video memory off unless LEONIDA_FG_WITH_RT=1, =0 off everywhere, never the automatic 2x), and the
-    NVIDIA-only controls greyed without an NVIDIA card. The registry is stubbed: no hardware is read."""
+    """settings_rules: frame generation with ray tracing as play-nvidia.ps1 of #3230 decides it (Series X under 20 GB
+    of video memory off unless LEONIDA_FG_WITH_RT=1, =0 off everywhere, never the automatic 2x), and the NVIDIA-only
+    controls greyed without an NVIDIA card. The registry is stubbed: no hardware is read."""
 
     CHOOSE = "With ray tracing, frame generation runs only when asked: choose 2x"
     MEMORY = "Series X with ray tracing needs 20 GB of video memory for frame generation"
@@ -620,10 +635,9 @@ class SettingsRulesTests(unittest.TestCase):
             for memory in (8, 16, 24):
                 card = launcher.card_facts(card_class(("NVIDIA GeForce RTX 4070", memory)))
                 for unlock in (None, "1", "0"):
-                    for multiplier in ("2", "0"):
+                    for multiplier in (2, 0):
                         advanced = "" if unlock is None else f"LEONIDA_FG_WITH_RT={unlock}"
-                        enabled, notes = launcher.settings_rules(
-                            rule_values(advanced=advanced, frame_gen=multiplier), card, console)
+                        enabled, notes = rules(card, console, advanced=advanced, frame_gen=multiplier)
                         held = unlock == "0" or (console == "series-x" and memory < 20 and unlock != "1")
                         name = (console, memory, unlock, multiplier)
                         rows.append(name)
@@ -637,10 +651,10 @@ class SettingsRulesTests(unittest.TestCase):
                             self.assertEqual(notes["fg"], (self.MEMORY, True), name)
                         else:
                             unlocked = console == "series-x" and memory < 20 and unlock == "1"
-                            want = ([self.UNLOCKED] if unlocked else []) + ([self.CHOOSE] if multiplier == "0" else [])
+                            want = ([self.UNLOCKED] if unlocked else []) + ([self.CHOOSE] if multiplier == 0 else [])
                             self.assertEqual(lines, want, name)
                             self.assertFalse(notes["fg"] and notes["fg"][1], name)   # muted, not a warning
-                        # Nothing NVIDIA-only greyed on an NVIDIA card, and no card note.
+                        # Nothing NVIDIA-only greyed on an NVIDIA card, and no card or ray tracing note.
                         self.assertTrue(enabled["dlss"] and enabled["fg_dlss"] and enabled["smooth_motion"], name)
                         self.assertIsNone(notes["nvidia"], name)
                         self.assertIsNone(notes["rt"], name)
@@ -649,7 +663,7 @@ class SettingsRulesTests(unittest.TestCase):
     def test_without_ray_tracing_nothing_changes(self):
         card = launcher.card_facts(card_class(("NVIDIA GeForce RTX 4060", 8)))
         for advanced in ("", "LEONIDA_FG_WITH_RT=0", "LEONIDA_FG_WITH_RT=1"):
-            enabled, notes = launcher.settings_rules(rule_values(rt="off", advanced=advanced), card, "series-x")
+            enabled, notes = rules(card, rt="off", advanced=advanced)
             self.assertTrue(enabled["fg_mode"] and enabled["frame_gen"] and enabled["fg_limit"], advanced)
             self.assertIsNone(notes["fg"], advanced)
 
@@ -667,31 +681,38 @@ class SettingsRulesTests(unittest.TestCase):
     def test_fsr_or_off_gives_no_choose_note(self):
         card = launcher.card_facts(card_class(("NVIDIA GeForce RTX 4070", 8)))
         for mode in ("fsr", "off"):
-            enabled, notes = launcher.settings_rules(rule_values(fg_mode=mode), card, "series-s")
+            enabled, notes = rules(card, "series-s", fg_mode=mode)
             self.assertTrue(enabled["fg_mode"], mode)
             self.assertFalse(enabled["frame_gen"], mode)
             self.assertIsNone(notes["fg"], mode)
-        self.assertFalse(launcher.settings_rules(rule_values(fg_mode="off"), card, "series-s")[0]["fg_limit"])
+        self.assertFalse(rules(card, "series-s", fg_mode="off")[0]["fg_limit"])
 
-    def test_the_memory_of_the_chosen_card(self):
+    def test_the_20_gb_rule_reads_the_largest_card_as_the_script(self):
+        # play-nvidia.ps1's $vram is the largest qwMemorySize of the display class, whatever -Adapter names: an 8 GB
+        # card chosen beside a 24 GB one keeps frame generation with ray tracing on Series X, as the launch does.
         entries = card_class(("NVIDIA GeForce RTX 4090", 24), ("NVIDIA GeForce RTX 4060", 8))
-        self.assertEqual(launcher.card_facts(entries)["memory"], 24 * GB)                 # Default: the largest
-        self.assertEqual(launcher.card_facts(entries, "RTX 4060")["memory"], 8 * GB)      # the chosen card's
-        self.assertEqual(launcher.card_facts(entries, "#1")["memory"], 24 * GB)           # no card has it
-        x = launcher.settings_rules(rule_values(), launcher.card_facts(entries), "series-x")[0]
-        self.assertTrue(x["fg_mode"])
-        x = launcher.settings_rules(rule_values(), launcher.card_facts(entries, "nvidia geforce rtx 4060"), "series-x")
-        self.assertFalse(x[0]["fg_mode"])
+        for adapter in ("", "RTX 4060", "nvidia geforce rtx 4060", "#1"):
+            card = launcher.card_facts(entries, adapter)
+            self.assertEqual(card["vram"], 24 * GB, adapter)
+            self.assertTrue(rules(card, frame_gen=2)[0]["fg_mode"], adapter)
+        # With the 8 GB card alone, both hold it back.
+        only = launcher.card_facts(card_class(("NVIDIA GeForce RTX 4060", 8)), "RTX 4060")
+        self.assertFalse(rules(only, frame_gen=2)[0]["fg_mode"])
         # A binary qwMemorySize, a value of another kind, and none at all.
         self.assertEqual(launcher.card_memory((16 * GB).to_bytes(8, "little")), 16 * GB)
         self.assertEqual(launcher.card_memory("16"), 0)
         self.assertEqual(launcher.card_memory(True), 0)
-        self.assertEqual(launcher.card_facts(card_class(("NVIDIA GeForce RTX 3090", None)))["memory"], 0)
+        self.assertEqual(launcher.card_facts(card_class(("NVIDIA GeForce RTX 3090", None)))["vram"], 0)
         # The largest of the class counts every subkey, as the script's does.
         entries = card_class(("NVIDIA GeForce RTX 4060", 8)) + [{"DriverDesc": "Parsec Virtual Display Adapter",
                                                                  "MatchingDeviceId": r"Root\Parsec\VDA",
                                                                  launcher.CARD_MEMORY: 24 * GB}]
-        self.assertEqual(launcher.card_facts(entries)["memory"], 24 * GB)
+        self.assertEqual(launcher.card_facts(entries)["vram"], 24 * GB)
+        self.assertEqual(launcher.card_facts(entries, "RTX 4060")["vram"], 24 * GB)
+        # The script reads it that way (a static look, so that a change there shows here).
+        script = (ROOT / "d3d12" / "scripts" / "play-nvidia.ps1").read_text(encoding="utf-8")
+        self.assertIn("'HardwareInformation.qwMemorySize'", script)
+        self.assertIn("[uint64]$q -gt $vram) { $vram = [uint64]$q }", script)
 
     def test_nvidia_amd_intel_and_a_chosen_card(self):
         nvidia = launcher.card_facts(card_class(("NVIDIA GeForce RTX 5070", 12)))
@@ -704,7 +725,7 @@ class SettingsRulesTests(unittest.TestCase):
                                    ("Intel chosen", launcher.card_facts(both, "Intel(R) Arc(TM) Graphics"), "intel"),
                                    ("NVIDIA chosen", launcher.card_facts(both, "RTX 4070"), "nvidia")):
             self.assertEqual(card["vendor"], vendor, name)
-            enabled, notes = launcher.settings_rules(rule_values(rt="off"), card, "series-s")
+            enabled, notes = rules(card, "series-s", rt="off")
             on_nvidia = vendor == "nvidia"
             for key in nvidia_only:
                 self.assertEqual(enabled[key], on_nvidia, (name, key))
@@ -712,11 +733,11 @@ class SettingsRulesTests(unittest.TestCase):
             self.assertEqual(notes["nvidia"], None if on_nvidia else self.NVIDIA, name)
             self.assertEqual(notes["rt"], None if on_nvidia else self.UNTESTED, name)   # ray tracing never greyed
             # With ray tracing on Series S: no "choose 2x" without DLSS frame generation to choose it for.
-            enabled, notes = launcher.settings_rules(rule_values(), card, "series-s")
+            enabled, notes = rules(card, "series-s")
             self.assertEqual(notes["fg"], (self.CHOOSE, False) if on_nvidia else None, name)
         # Another maker: DLSS greyed (no NVIDIA card), no ray-tracing note.
         other = launcher.card_facts(card_class(("Qualcomm Adreno X1-85 GPU", 4)))
-        enabled, notes = launcher.settings_rules(rule_values(rt="off"), other, "series-s")
+        enabled, notes = rules(other, "series-s", rt="off")
         self.assertFalse(enabled["dlss"])
         self.assertIsNone(notes["rt"])
 
@@ -724,11 +745,11 @@ class SettingsRulesTests(unittest.TestCase):
         for entries in ([], [{"DriverDesc": "Microsoft Basic Render Driver"}], ["not a dict"]):
             card = launcher.card_facts(entries)
             self.assertFalse(card["known"])
-            enabled, notes = launcher.settings_rules(rule_values(rt="off"), card, "series-x")
+            enabled, notes = rules(card, rt="off")
             self.assertTrue(all(enabled[k] for k in ("dlss", "dlss_mode", "smooth_motion", "fg_dlss", "frame_gen")))
             self.assertEqual((notes["nvidia"], notes["rt"]), (None, None))
             # Video memory unknown: Series X with ray tracing is not held back.
-            self.assertTrue(launcher.settings_rules(rule_values(), card, "series-x")[0]["fg_mode"])
+            self.assertTrue(rules(card)[0]["fg_mode"])
 
         def broken():
             raise OSError("no registry")
@@ -744,6 +765,109 @@ class SettingsRulesTests(unittest.TestCase):
         # Typed in Advanced, it is passed as typed.
         value = settings(hardware_rt=True, advanced="LEONIDA_FG_WITH_RT=1")
         self.assertEqual(launcher.extra_variables(value), {"LEONIDA_FG_WITH_RT": "1"})
+
+
+class LaunchValuesTests(unittest.TestCase):
+    """launch_values: the ray tracing, frame generation, LEONIDA_FG_WITH_RT and console play-nvidia.ps1 will hold, in
+    its order (the launcher's switches, the F1 menu's file for what no switch changed since the last PLAY took, -More
+    last), and settings_rules greying from them rather than from the Ray tracing control alone."""
+
+    CARD8 = launcher.card_facts(card_class(("NVIDIA GeForce RTX 4060", 8)))
+    MENU_ON = "Hardware ray tracing is on from the F1 menu"
+
+    def greyed(self, **choices):
+        return not rules(self.CARD8, frame_gen=2, **choices)[0]["fg_mode"]
+
+    def test_hardware_rt_from_the_f1_menu_greys_with_the_control_off(self):
+        values = launch(rt="off", frame_gen=2, menu={"LEONIDA_HW_RT": "1"})
+        self.assertEqual((values["LEONIDA_HW_RT"], values["from"]["LEONIDA_HW_RT"]), ("1", "menu"))
+        enabled, notes = rules(self.CARD8, rt="off", frame_gen=2, menu={"LEONIDA_HW_RT": "1"})
+        self.assertFalse(enabled["fg_mode"] or enabled["frame_gen"] or enabled["fg_limit"])
+        self.assertEqual(notes["fg"], (SettingsRulesTests.MEMORY, True))
+        self.assertEqual(notes["rt"], self.MENU_ON)
+        # Software ray tracing the menu saved does the same.
+        enabled, notes = rules(self.CARD8, rt="off", frame_gen=2, menu={"LEONIDA_BVH_BUILDER": "1"})
+        self.assertFalse(enabled["fg_mode"])
+        self.assertEqual(notes["rt"], "Ray tracing is on from the F1 menu")
+
+    def test_hardware_rt_from_advanced_greys_with_the_control_off(self):
+        self.assertTrue(self.greyed(rt="off", advanced="LEONIDA_HW_RT=1"))
+        notes = rules(self.CARD8, rt="off", frame_gen=2, advanced="LEONIDA_HW_RT=1")[1]
+        self.assertEqual(notes["rt"], "Hardware ray tracing is on from Advanced")
+        self.assertTrue(self.greyed(rt="off", advanced="LEONIDA_BVH_BUILDER=1"))
+        # Advanced wins over the menu file, both ways.
+        self.assertTrue(self.greyed(rt="off", advanced="LEONIDA_HW_RT=1", menu={"LEONIDA_HW_RT": ""}))
+        self.assertFalse(self.greyed(rt="off", advanced="LEONIDA_HW_RT=0", menu={"LEONIDA_HW_RT": "1"}))
+        enabled, notes = rules(self.CARD8, frame_gen=2, advanced="LEONIDA_HW_RT=0")
+        self.assertTrue(enabled["fg_mode"])
+        self.assertEqual(notes["rt"], "Hardware ray tracing is off from Advanced")
+
+    def test_ray_tracing_off_everywhere_greys_nothing(self):
+        for menu in ({}, {"LEONIDA_HW_RT": ""}, {"LEONIDA_BVH_BUILDER": "", "LEONIDA_FG_WITH_RT": "0"}):
+            enabled, notes = rules(self.CARD8, rt="off", frame_gen=2, menu=menu)
+            self.assertTrue(enabled["fg_mode"] and enabled["frame_gen"] and enabled["fg_limit"], menu)
+            self.assertEqual((notes["fg"], notes["rt"]), (None, None), menu)
+
+    def test_a_switch_changed_since_the_last_play_wins_over_the_f1_menu(self):
+        # play-nvidia.ps1's -RayTracing takes LEONIDA_BVH_BUILDER: an older launcher's software ray tracing at the
+        # last PLAY, Off now, drops the menu's value; unchanged, the menu's stands.
+        older = settings(ray_tracing=True, frame_gen=2)
+        self.assertFalse(self.greyed(rt="off", menu={"LEONIDA_BVH_BUILDER": "1"}, last=older))
+        self.assertTrue(self.greyed(rt="off", menu={"LEONIDA_BVH_BUILDER": "1"}))
+        # The profile: Series S chosen since the last PLAY wins over the menu's Series X (the 20 GB rule is Series X's).
+        before = settings(frame_gen=2, hardware_rt=True)
+        self.assertFalse(self.greyed(console="series-s", menu={"LEONIDA_MENU_CONSOLE": "series-x"}, last=before))
+        self.assertTrue(self.greyed(console="series-s", menu={"LEONIDA_MENU_CONSOLE": "series-x"}))
+        self.assertEqual(launch("series-s", menu={"LEONIDA_MENU_CONSOLE": "series-x"}, last=before)["console"],
+                         "series-s")
+        # Frame generation: -FrameGen 2 chosen now replaces the menu's Off (an empty value), unchanged it does not.
+        values = launch(frame_gen=2, menu={"LEONIDA_FRAME_GEN": ""}, last=settings(hardware_rt=True))
+        self.assertEqual((values["LEONIDA_FRAME_GEN"], values["from"]["LEONIDA_FRAME_GEN"]), ("2", "launcher"))
+        self.assertNotIn("LEONIDA_FRAME_GEN", launch(frame_gen=2, menu={"LEONIDA_FRAME_GEN": ""}))
+
+    def test_hardware_rt_is_not_in_the_scripts_switch_table(self):
+        # $switchSettings has no HardwareRT: the menu file's LEONIDA_HW_RT stands even over a control changed since
+        # the last PLAY, either way (the launch does the same; see the cross-check of this change).
+        before = settings(hardware_rt=True, frame_gen=2)
+        self.assertTrue(self.greyed(rt="off", menu={"LEONIDA_HW_RT": "1"}, last=before))
+        enabled, notes = rules(self.CARD8, frame_gen=2, menu={"LEONIDA_HW_RT": ""}, last=settings(frame_gen=2))
+        self.assertTrue(enabled["fg_mode"])
+        self.assertEqual(notes["rt"], "Hardware ray tracing is off from the F1 menu")
+
+    def test_the_menu_files_unlock_and_frame_generation(self):
+        values = launch(frame_gen=2, menu={"LEONIDA_FG_WITH_RT": "1"})
+        self.assertEqual(values["from"]["LEONIDA_FG_WITH_RT"], "menu")
+        enabled, notes = rules(self.CARD8, frame_gen=2, menu={"LEONIDA_FG_WITH_RT": "1"})
+        self.assertTrue(enabled["fg_mode"])
+        self.assertEqual(notes["fg"][0], "Frame generation with ray tracing: unlocked in the F1 menu's file "
+                                         "(LEONIDA_FG_WITH_RT=1)")
+        enabled, notes = rules(self.CARD8, "series-s", frame_gen=2, menu={"LEONIDA_FG_WITH_RT": "0"})
+        self.assertEqual(notes["fg"], ("Frame generation is off with ray tracing: LEONIDA_FG_WITH_RT=0 in the F1 "
+                                       "menu's file", True))
+        self.assertFalse(self.greyed(menu={"LEONIDA_FG_WITH_RT": "0"}, advanced="LEONIDA_FG_WITH_RT=1"))
+        # A multiplier the menu saved is asked for: no "choose 2x" under the Auto control.
+        self.assertEqual(rules(self.CARD8, "series-s")[1]["fg"], (SettingsRulesTests.CHOOSE, False))
+        self.assertIsNone(rules(self.CARD8, "series-s", menu={"LEONIDA_FRAME_GEN": "2"})[1]["fg"])
+
+    def test_linux_reads_neither_the_menu_nor_advanced(self):
+        s = settings(advanced="LEONIDA_HW_RT=1")
+        values = launcher.launch_values(s, {"LEONIDA_HW_RT": "1", "LEONIDA_MENU_CONSOLE": "series-x"}, windows=False)
+        self.assertNotIn("LEONIDA_HW_RT", values)
+        self.assertEqual(values["console"], "series-s")
+        self.assertEqual(launcher.launch_values(settings(hardware_rt=True), {}, windows=False)["LEONIDA_HW_RT"], "1")
+
+    def test_the_switch_table_is_the_scripts(self):
+        script = (ROOT / "d3d12" / "scripts" / "play-nvidia.ps1").read_text(encoding="utf-8")
+        block = script.split("$switchSettings = @{", 1)[1].split("\n}", 1)[0]
+        table = {}
+        for line in block.splitlines():
+            name, sep, names = line.strip().partition(" = ")
+            if sep and not name.startswith("#"):
+                table[name] = tuple(n.strip().strip("'") for n in names.split(","))
+        watched = set(launcher.LAUNCH_KEYS) | {"LEONIDA_MENU_CONSOLE"}
+        ours = {k: v for k, v in launcher.LAUNCH_SWITCH_SETTINGS.items() if k != "SeriesS"}
+        self.assertEqual({k: v for k, v in table.items() if watched & set(v)}, ours)
+        self.assertEqual(launcher.LAUNCH_SWITCH_SETTINGS["SeriesS"], table["SeriesX"])   # play-d3d12.ps1 renames it
 
 
 SWITCHES_SNIPPET = """# The D3D12 runtime's `LEONIDA_*` variables

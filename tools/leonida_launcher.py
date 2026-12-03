@@ -934,23 +934,83 @@ def card_vendor(name: str) -> str:
 def card_facts(entries: list, adapter: str = "") -> dict:
     """What Settings' rules know of the card the game runs on, from the display class `entries` (read_entries):
     {"known": a card was read, "nvidia": an NVIDIA card is among those judged, "vendor": their maker (card_vendor;
-    "nvidia" when one is), "memory": video memory in bytes, 0 when unknown}. With `adapter` (the Graphics card list's
-    value) the cards whose name contains it (any case, as the runtime looks for it) are judged; without one, or when
-    no card's name has it (#1, a card taken out), every card, and the memory is the largest value of the class, as
-    play-nvidia.ps1 reads it. Nothing read (off Windows): known False, NVIDIA assumed, nothing greyed."""
+    "nvidia" when one is), "vram": play-nvidia.ps1's $vram, in bytes, 0 when unknown}. With `adapter` (the Graphics
+    card list's value) the cards whose name contains it (any case, as the runtime looks for it) are judged; without
+    one, or when no card's name has it (#1, a card taken out), every card. That choice is about what the chosen card
+    can do (DLSS, Smooth Motion, its maker) and leaves "vram" alone. Nothing read (off Windows): known False, NVIDIA
+    assumed, nothing greyed."""
+    # play-nvidia.ps1's $vram: the largest qwMemorySize of every subkey of the display class, whatever -Adapter says
+    # (the script does not look at -Adapter for it). Its 20 GB rule of frame generation with ray tracing reads it, so
+    # Settings does too: an 8 GB card chosen beside a 24 GB one runs that rule with 24 GB.
+    vram = max([card_memory(e.get(CARD_MEMORY)) for e in entries if isinstance(e, dict)] + [0])
     cards = card_entries(entries)
     if not cards:
-        return {"known": False, "nvidia": True, "vendor": "", "memory": 0}
+        return {"known": False, "nvidia": True, "vendor": "", "vram": vram}
     wanted = adapter.strip().lower()
-    judged = [c for c in cards if wanted and wanted in c["name"].lower()]
-    if judged:
-        memory = max(c["memory"] for c in judged)
-    else:
-        judged = cards
-        memory = max([card_memory(e.get(CARD_MEMORY)) for e in entries if isinstance(e, dict)] + [0])
+    judged = [c for c in cards if wanted and wanted in c["name"].lower()] or cards
     vendors = [card_vendor(c["name"]) for c in judged]
     vendor = "nvidia" if "nvidia" in vendors else next((v for v in vendors if v), "")
-    return {"known": True, "nvidia": "nvidia" in vendors, "vendor": vendor, "memory": memory}
+    return {"known": True, "nvidia": "nvidia" in vendors, "vendor": vendor, "vram": vram}
+
+
+# The settings play-nvidia.ps1 decides frame generation with ray tracing from (after the menu merge and -More).
+LAUNCH_KEYS = ("LEONIDA_HW_RT", "LEONIDA_BVH_BUILDER", "LEONIDA_FG_WITH_RT", "LEONIDA_FRAME_GEN",
+               "LEONIDA_FSR_FRAMEGEN")
+# play-nvidia.ps1's $switchSettings for those keys and the console: a switch named in -Chosen (changed since the last
+# PLAY) takes them from the F1 menu's file. A switch not listed takes none: -HardwareRT is not in the script's table,
+# so the menu file's LEONIDA_HW_RT wins over the Ray tracing control even when it was changed since the last PLAY.
+# play-d3d12.ps1 passes -SeriesS on as SeriesX. A test reads the script's table to keep this one equal to it.
+LAUNCH_SWITCH_SETTINGS = {
+    "SeriesX": ("LEONIDA_MENU_CONSOLE",),
+    "SeriesS": ("LEONIDA_MENU_CONSOLE",),
+    "FrameGen": ("LEONIDA_FRAME_GEN", "LEONIDA_FSR_FRAMEGEN"),
+    "NoFrameGen": ("LEONIDA_FRAME_GEN",),
+    "FsrFrameGen": ("LEONIDA_FSR_FRAMEGEN", "LEONIDA_FRAME_GEN"),
+    "RayTracing": ("LEONIDA_BVH_BUILDER", "LEONIDA_AMBIENT"),
+}
+
+
+def launch_values(settings: dict, menu: dict, windows: bool = WINDOWS) -> dict:
+    """What play-nvidia.ps1 will hold for LAUNCH_KEYS and the console when PLAY starts it with `settings` (the
+    launcher's, as the controls are now) and the F1 menu's file `menu` (read_menu_settings), in the script's order:
+    the launcher's switches (switch_args) first; then the menu file's value of each key that no switch changed since
+    the last PLAY takes (LAUNCH_SWITCH_SETTINGS; an empty value unsets it); then -More (extra_variables: the Advanced
+    field, the frame limit), which always wins. Returns {"console": effective_console's, KEY: value for each key set,
+    "from": {KEY: "launcher", "menu" or "advanced", the last step that set or unset it}}. Linux: play-linux.sh reads
+    neither the menu file nor -More, the launcher's switches only."""
+    passed = switch_values(switch_args(settings))
+    values: dict = {}
+    sources: dict = {}
+
+    def put(name, value, source):
+        if value:
+            values[name] = value
+        else:
+            values.pop(name, None)
+        sources[name] = source
+
+    if "HardwareRT" in passed:   # the script's -HardwareRT, else -RayTracing
+        put("LEONIDA_HW_RT", "1", "launcher")
+    elif "RayTracing" in passed:
+        put("LEONIDA_BVH_BUILDER", "1", "launcher")
+    if passed.get("FrameGen") not in (None, True):
+        put("LEONIDA_FRAME_GEN", str(passed["FrameGen"]), "launcher")
+    if "FsrFrameGen" in passed:
+        put("LEONIDA_FSR_FRAMEGEN", "1", "launcher")
+    if not windows:
+        return {"console": effective_console(settings, menu, windows), **values, "from": sources}
+    more = extra_variables(settings)
+    chosen = {k for name in chosen_switches(switch_args(settings), settings.get("last_switches", ""))
+              for k in LAUNCH_SWITCH_SETTINGS.get(name, ())}
+    for name, value in menu.items():
+        if name in LAUNCH_KEYS and name not in chosen and name not in more:
+            put(name, str(value).strip(), "menu")
+    for name, value in more.items():
+        if name in LAUNCH_KEYS:
+            put(name, str(value), "advanced")
+    # A -More name counts as chosen now in the script too: the menu's value of it is dropped (the console's as well).
+    kept = {k: v for k, v in menu.items() if k not in more}
+    return {"console": effective_console(settings, kept, windows), **values, "from": sources}
 
 
 # Frame generation with ray tracing (play-nvidia.ps1, LEONIDA_FG_WITH_RT): left off on the Series X profile with under
@@ -958,31 +1018,36 @@ def card_facts(entries: list, adapter: str = "") -> dict:
 FG_RT_MEMORY = 20 * 1024 ** 3
 
 
-def fg_with_rt(hardware_rt: bool, console: str, memory: int, unlock: str | None) -> str:
-    """What play-nvidia.ps1 does with frame generation under ray tracing: "" without ray tracing; "off" with
-    LEONIDA_FG_WITH_RT=0 (left off everywhere); "memory" on the Series X profile under FG_RT_MEMORY (left off);
-    "unlocked" there with LEONIDA_FG_WITH_RT=1; "asked" otherwise (it runs when asked for: never the automatic 2x)."""
-    if not hardware_rt:
+def fg_with_rt(ray_tracing: bool, console: str, vram: int, unlock: str | None) -> str:
+    """What play-nvidia.ps1 does with frame generation under ray tracing (software or hardware): "" without ray
+    tracing; "off" with LEONIDA_FG_WITH_RT=0 (left off everywhere); "memory" on the Series X profile with `vram` (the
+    script's $vram: card_facts) under FG_RT_MEMORY (left off); "unlocked" there with LEONIDA_FG_WITH_RT=1; "asked"
+    otherwise (it runs when asked for: never the automatic 2x)."""
+    if not ray_tracing:
         return ""
     unlock = (unlock or "").strip()
     if unlock == "0":
         return "off"
-    if console == "series-x" and 0 < memory < FG_RT_MEMORY:
+    if console == "series-x" and 0 < vram < FG_RT_MEMORY:
         return "unlocked" if unlock == "1" else "memory"
     return "asked"
 
 
-def settings_rules(values: dict, card: dict, console: str) -> tuple[dict, dict]:
-    """Settings' greying and notes from the controls' values, the card (card_facts) and the console the next PLAY runs
-    (effective_console). `values`: rt ("off"/"hw"), dlss (bool), dlss_mode ("" = Auto), fg_mode ("dlss"/"fsr"/"off"),
-    frame_gen ("0" = Auto), aspect, precompile_all, advanced (the field's text). Returns ({control: enabled}, notes):
+def settings_rules(values: dict, card: dict, launch: dict) -> tuple[dict, dict]:
+    """Settings' greying and notes from the controls' values, the card (card_facts) and what the next PLAY's script
+    will hold (launch_values: the console, ray tracing, frame generation and LEONIDA_FG_WITH_RT after the F1 menu's
+    file and Advanced), so that the greying, the notes and the launch agree. `values`: rt ("off"/"hw"), dlss (bool),
+    dlss_mode ("" = Auto), fg_mode ("dlss"/"fsr"/"off"), aspect, precompile_all. Returns ({control: enabled}, notes):
     "fg_dlss" is the DLSS button of the frame generation mode, and the notes are {"fg": (text, warning) or None,
     "nvidia": text or None, "rt": text or None}. Nothing here changes a value: a greyed control keeps its own."""
     nvidia = bool(card.get("nvidia", True)) or not card.get("known")
     dlss_on = bool(values.get("dlss"))
     fg_mode = values.get("fg_mode", "dlss")
-    advanced = parse_advanced(values.get("advanced", ""))[0]
-    state = fg_with_rt(values.get("rt") == "hw", console, card.get("memory", 0), advanced.get("LEONIDA_FG_WITH_RT"))
+    sources = launch.get("from", {})
+    hardware = launch.get("LEONIDA_HW_RT") == "1"
+    software = launch.get("LEONIDA_BVH_BUILDER") == "1"
+    state = fg_with_rt(hardware or software, launch.get("console", ""), card.get("vram", 0),
+                       launch.get("LEONIDA_FG_WITH_RT"))
     blocked = state in ("off", "memory")
     enabled = {
         "dlss": nvidia,
@@ -996,21 +1061,41 @@ def settings_rules(values: dict, card: dict, console: str) -> tuple[dict, dict]:
         "present_scale": values.get("aspect", "") != "",
         "precompile": not values.get("precompile_all"),
     }
+    in_file = sources.get("LEONIDA_FG_WITH_RT") == "menu"
     lines, warning = [], False
     if state == "off":
-        lines.append(t("Frame generation is off with ray tracing: LEONIDA_FG_WITH_RT=0 in Advanced"))
+        lines.append(t("Frame generation is off with ray tracing: LEONIDA_FG_WITH_RT=0 in the F1 menu's file")
+                     if in_file else t("Frame generation is off with ray tracing: LEONIDA_FG_WITH_RT=0 in Advanced"))
         warning = True
     elif state == "memory":
         lines.append(t("Series X with ray tracing needs 20 GB of video memory for frame generation"))
         warning = True
     elif state == "unlocked":
-        lines.append(t("Frame generation with ray tracing: unlocked in Advanced (LEONIDA_FG_WITH_RT=1)"))
-    if state in ("asked", "unlocked") and fg_mode == "dlss" and nvidia and values.get("frame_gen", "0") == "0":
+        lines.append(t("Frame generation with ray tracing: unlocked in the F1 menu's file (LEONIDA_FG_WITH_RT=1)")
+                     if in_file else t("Frame generation with ray tracing: unlocked in Advanced (LEONIDA_FG_WITH_RT=1)"))
+    asked = launch.get("LEONIDA_FRAME_GEN") or launch.get("LEONIDA_FSR_FRAMEGEN") == "1"
+    if state in ("asked", "unlocked") and fg_mode == "dlss" and nvidia and not asked:
         lines.append(t("With ray tracing, frame generation runs only when asked: choose 2x"))
-    tested = card.get("known") and card.get("vendor") in ("amd", "intel")
+    # Muted notes under the Ray tracing control when the F1 menu's file or Advanced decides it, not the control.
+    rt_lines = []
+    where = sources.get("LEONIDA_HW_RT")
+    if where == "menu" and hardware:
+        rt_lines.append(t("Hardware ray tracing is on from the F1 menu"))
+    elif where == "advanced" and hardware:
+        rt_lines.append(t("Hardware ray tracing is on from Advanced"))
+    elif where == "menu" and values.get("rt") == "hw":
+        rt_lines.append(t("Hardware ray tracing is off from the F1 menu"))
+    elif where == "advanced" and values.get("rt") == "hw":
+        rt_lines.append(t("Hardware ray tracing is off from Advanced"))
+    where = sources.get("LEONIDA_BVH_BUILDER")
+    if software and where in ("menu", "advanced"):
+        rt_lines.append(t("Ray tracing is on from the F1 menu") if where == "menu"
+                        else t("Ray tracing is on from Advanced"))
+    if card.get("known") and card.get("vendor") in ("amd", "intel"):
+        rt_lines.append(t("Not tested on AMD/Intel cards yet"))
     notes = {"fg": ("\n".join(lines), warning) if lines else None,
              "nvidia": None if nvidia else t("DLSS and Smooth Motion need an NVIDIA RTX card"),
-             "rt": t("Not tested on AMD/Intel cards yet") if tested else None}
+             "rt": "\n".join(rt_lines) or None}
     return enabled, notes
 
 
@@ -2458,7 +2543,8 @@ def run_gui() -> int:
             self.menu_shown = values
             self.render_menu_notes(values)
             # The F1 menu's console can be the one the next PLAY runs: Play's commit-limit line follows it, and so
-            # does frame generation with ray tracing on Settings (apply_rules).
+            # does frame generation with ray tracing on Settings (apply_rules), as the menu's ray tracing and frame
+            # generation do (launch_values).
             self.refresh_memory()
             self.apply_rules()
             px = self.px
@@ -2813,6 +2899,8 @@ def run_gui() -> int:
                     save_settings(self.settings)
                 except OSError:
                     pass
+                # Nothing counts as changed now: the F1 menu's values stand again for the next PLAY (launch_values).
+                self.apply_rules()
 
         def run(self, command, kind, what, state):
             if self.process is not None:
@@ -3198,9 +3286,9 @@ def run_gui() -> int:
                         t("NVIDIA's driver doubles the frames shown (RTX 40 and 50). A trial."))
             # Without an NVIDIA card: DLSS's frame generation and Smooth Motion greyed, the same note as Picture's.
             self.nvidia_fg_note = self.rule_note(frames)
-            # With hardware ray tracing, what play-nvidia.ps1 does with frame generation (settings_rules): off on the
-            # Series X profile under 20 GB of video memory (unless LEONIDA_FG_WITH_RT=1) or with LEONIDA_FG_WITH_RT=0,
-            # otherwise only when a multiplier is chosen.
+            # With ray tracing (the control's, the F1 menu's or Advanced's), what play-nvidia.ps1 does with frame
+            # generation (settings_rules): off on the Series X profile under 20 GB of video memory (unless
+            # LEONIDA_FG_WITH_RT=1) or with LEONIDA_FG_WITH_RT=0, otherwise only when a multiplier is asked for.
             self.fg_note = self.rule_note(frames)
             self.card_end(frames)
 
@@ -3252,7 +3340,8 @@ def run_gui() -> int:
             self.select(diag, "adapter", s["adapter"], t("Graphics card"),
                         adapter_options(display_adapters(), s["adapter"]), small=t("On a PC with more than one"),
                         width=30, tip=t("The card the game runs on (-Adapter). Default: Windows' own choice."))
-            # The card chosen there is the one DLSS, frame generation with ray tracing and the notes are judged by.
+            # The card chosen there is the one DLSS, Smooth Motion and the card notes are judged by; frame generation
+            # with ray tracing is not: the script's 20 GB rule reads the largest card of the registry (card_facts).
             self.vars["adapter"].trace_add("write", lambda *_: self.apply_rules())
             self.toggle(diag, "log", t("Log to a file"), tip=t("Writes the game's output to the logs folder (-Log)."))
             self.toggle(diag, "dred", t("Crash tracing (DRED)"), t("Names what the GPU was doing when it stopped"),
@@ -3347,8 +3436,9 @@ def run_gui() -> int:
             return note
 
         def card_now(self):
-            """card_facts of the card chosen in the Graphics card list (Default: this PC's cards), from the registry
-            read once per window (read_entries)."""
+            """card_facts of the card chosen in the Graphics card list (Default: this PC's cards; "vram" is always the
+            largest of the registry, as play-nvidia.ps1 reads it), from the registry read once per window
+            (read_entries)."""
             if getattr(self, "card_read", None) is None:
                 self.card_read = read_entries()
             adapter = ""
@@ -3356,25 +3446,15 @@ def run_gui() -> int:
                 adapter = self.choices.get("adapter", {}).get(self.vars["adapter"].get(), "")
             return card_facts(self.card_read, adapter)
 
-        def console_now(self):
-            """The console the next PLAY runs with the Profile control as it is now (effective_console: the F1 menu's
-            when the launcher's has not changed since the last PLAY)."""
-            settings = dict(self.settings)
-            if "profile" in self.vars:
-                value = self.vars["profile"].get()
-                settings["series_s"] = value == "s"
-                if value == "s" or not WINDOWS:
-                    settings["series_x"] = value == "x"
-            menu = self.menu_shown if getattr(self, "menu_shown", None) is not None else read_menu_settings(REPO)
-            return effective_console(settings, menu)
-
         def apply_rules(self):
             """Greys what the other choices or the card make pointless (settings_rules), from the controls' values:
             only the controls change, never a value, so turning the other choice back brings the earlier one back.
-            - hardware ray tracing: frame generation's mode, multiplier and limit on the Series X profile (the one the
-              next PLAY runs) with under 20 GB of video memory, unless LEONIDA_FG_WITH_RT=1 in the advanced options,
+            - ray tracing as the next PLAY's script will have it (launch_values: the control, then the F1 menu's file
+              for what was not changed since the last PLAY, then Advanced; a note says when it is not the control's):
+              frame generation's mode, multiplier and limit on the Series X profile (the one the next PLAY runs) with
+              under 20 GB of video memory (the largest card's, as the script reads it), unless LEONIDA_FG_WITH_RT=1,
               and everywhere with LEONIDA_FG_WITH_RT=0 (play-nvidia.ps1 leaves it off there); otherwise live, with a
-              note when the multiplier is Auto (the script's automatic 2x never comes with ray tracing);
+              note when no multiplier is asked for (the script's automatic 2x never comes with ray tracing);
             - no NVIDIA card (the chosen one, or none read on this PC): DLSS, its mode, DLSS frame generation (the
               mode's button and the multiplier) and Smooth Motion; FSR stays;
             - DLSS off: the DLSS mode; DLSS with a mode: the resolution (switch_args leaves it out);
@@ -3388,12 +3468,10 @@ def run_gui() -> int:
             values = {"rt": v["rt"].get(), "dlss": bool(v["dlss"].get()),
                       "dlss_mode": self.choices.get("dlss_mode", {}).get(v["dlss_mode"].get(), ""),
                       "fg_mode": v["fg_mode"].get(),
-                      "frame_gen": self.choices.get("frame_gen", {}).get(v["frame_gen"].get(), "0")
-                      if "frame_gen" in v else "0",
                       "aspect": self.choices.get("aspect", {}).get(v["aspect"].get(), "") if "aspect" in v else "",
-                      "precompile_all": bool(v["precompile_all"].get()),
-                      "advanced": v["advanced"].get() if "advanced" in v else ""}
-            enabled, notes = settings_rules(values, self.card_now(), self.console_now())
+                      "precompile_all": bool(v["precompile_all"].get())}
+            menu = self.menu_shown if getattr(self, "menu_shown", None) is not None else read_menu_settings(REPO)
+            enabled, notes = settings_rules(values, self.card_now(), launch_values(self.settings_now(), menu))
             for key, flag in enabled.items():
                 if key == "fg_dlss":
                     control = self.controls.get("fg_mode")
@@ -3451,29 +3529,35 @@ def run_gui() -> int:
             self.advanced_check.set(t("Not passed (not NAME=value with a LEONIDA_ name): {parts}",
                                       parts="; ".join(wrong)) if wrong else "")
 
-        def collect_settings(self):
+        def settings_now(self):
+            """The launcher's settings with the controls' values as they are now (what Save keeps), self.settings left
+            as it is: what the rules judge the next PLAY by."""
+            settings = dict(self.settings)
             for key, var in self.vars.items():
                 value = var.get()
                 if key in self.choices:
                     value = self.choices[key].get(value, "")
                 if key == "profile":
-                    self.settings["series_s"] = value == "s"
+                    settings["series_s"] = value == "s"
                     if value == "s":
-                        self.settings["series_x"] = False
+                        settings["series_x"] = False
                     if not WINDOWS:
-                        self.settings["series_x"] = value == "x"
+                        settings["series_x"] = value == "x"
                 elif key == "fg_mode":
-                    self.settings["no_frame_gen"] = value == "off"
-                    self.settings["fsr_frame_gen"] = value == "fsr"
+                    settings["no_frame_gen"] = value == "off"
+                    settings["fsr_frame_gen"] = value == "fsr"
                 elif key == "frame_gen":
-                    self.settings["frame_gen"] = int(value) if value.isdigit() else 0
+                    settings["frame_gen"] = int(value) if value.isdigit() else 0
                 elif key == "rt":
                     # Software ray tracing is no longer offered: a choice saved by an older launcher is dropped.
-                    self.settings["hardware_rt"] = value == "hw"
-                    self.settings["ray_tracing"] = False
+                    settings["hardware_rt"] = value == "hw"
+                    settings["ray_tracing"] = False
                 else:
-                    self.settings[key] = value.strip() if isinstance(value, str) else value
-            self.settings = normalise(self.settings)
+                    settings[key] = value.strip() if isinstance(value, str) else value
+            return normalise(settings)
+
+        def collect_settings(self):
+            self.settings = self.settings_now()
 
         def save(self):
             self.collect_settings()
