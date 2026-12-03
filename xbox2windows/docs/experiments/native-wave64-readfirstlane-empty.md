@@ -25,8 +25,8 @@ included.
 
 `native_wave64_readfirstlane_empty_controls` needs no GPU. It checks that both requests compile to 64 host
 threads with exchange memory, and that the 128-thread request without the packed state is refused ("multi-wave64
-exchange requires converged group control flow"). `native_wave64_readfirstlane_empty_hardware` returns 77 when
-replay reports that the adapter lacks the required capabilities. It also prints, for each request, the first word
+exchange requires converged group control flow"). The `_hardware` and `_warp` readbacks return 77 when
+replay reports that the adapter lacks the required capabilities. Each prints, for each request, the first word
 at which the readback differs from a lane-32 expectation.
 
 ```powershell
@@ -47,8 +47,15 @@ ctest --preset dev --no-tests=error -j 1 -R '^native_wave64_readfirstlane_empty_
   (got `0x00002005`, expected `0x00000005`) and 128 threads at word 264 (got `0x00006005`, expected `0x00004005`).
   Both readbacks equalled the lane-32 expectation.
 
-## Limits
+## Fixture correction after the TG_SIZE update
 
-- One adapter. WARP was not run.
-- The fixture covers an EXEC of 0 only. A non-empty EXEC with a zero low word (first active lane in the upper half)
-  takes the same path as before.
+The 128-thread fixture originally read the wave index from bits 25:20. Since #3796, direct DXIL writes
+the gfx1013 wave index to `TG_SIZE[11:6]` and the wave count to `TG_SIZE[5:0]`.
+On `d2e6a4ed`, the old extraction produced zero for both guest waves, so neither took the branch into
+the store block. Word 264 retained `0x69696969` where the model expected `0x00004005`, on both the
+RTX 5080 and app-local WARP 1.0.22. The 64-thread case passed because wave index zero is correct for its single wave.
+
+The fixture now reads the wave index from bits 11:6. The WARP entry uses `--direct-warp` and can
+run on wave32-capable [app-local WARP](native-compute-warp.md).
+
+The fixture covers an EXEC of 0 only.

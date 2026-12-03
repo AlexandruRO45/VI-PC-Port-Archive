@@ -1555,7 +1555,9 @@ per-kind counter: the highest count for a signature kind, bucket and reason, wit
 A line whose reason is not `bucket/code` with a known bucket is ignored.
 
 The GPU Memory Budget section uses complete `x2w-budget` heartbeat lines from
-`X2W_D3D12_BUDGET=1`. It counts samples above the local DXGI budget and prints
+`X2W_D3D12_BUDGET=1`. A line that also carries the upload creator columns is
+still a complete sample. A line with only some of those columns is ignored.
+It counts samples above the local DXGI budget and prints
 the sample with the highest usage-to-budget ratio, plus the sample with the most
 retained texture bytes. Each row keeps the usage, budget and texture counters
 from that same heartbeat. Samples with an unavailable or zero local budget
@@ -2071,7 +2073,17 @@ come from the desktop allocation info for the created description. A slot 133
 texture or buffer with committed backing counts in its committed category.
 Each opened or created heap uses its desktop heap size once, even when several
 placements share it. Placed resource sizes describe the objects occupying
-heaps, so adding both columns would count the backing twice.
+heaps, so adding both columns would count the backing twice. The `upload`
+column stays the total of every upload-heap object. Seven columns next to it
+name the creator: `upload_ring` (the draw upload ring and the title-input
+snapshot pool), `upload_slot27` (device slots 27 and 127), `upload_slot70`
+(the unplaced memory-SRV upload fallback), `upload_slot148` (list upload
+pages, including a draw that takes a page from the same allocator),
+`upload_linear` (linear-buffer staging), `upload_mesh86` (the Mesh86 texture
+slot map) and `upload_other` (every other upload-heap object, including device
+slot 76). Those seven add up to `upload` in both the live and the retained
+halves. A log from before the split has no creator columns, and `upload` is
+the same total.
 
 Final guest release moves a wrapped allocation to the retained column when
 the shim still owns the desktop reference. An explicit heap stays live while

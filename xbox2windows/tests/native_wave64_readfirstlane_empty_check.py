@@ -1,6 +1,6 @@
 """v_readfirstlane_b32 under an empty EXEC in a split-halves guest wave64 of the direct compute path.
 
-Usage: native_wave64_readfirstlane_empty_check.py controls|hardware COMPILE_DXIL NATIVE_STORE_REPLAY DXC_DIR
+Usage: native_wave64_readfirstlane_empty_check.py controls|hardware|warp COMPILE_DXIL NATIVE_STORE_REPLAY DXC_DIR
 
 RDNA returns lane 0 of the wave for v_readfirstlane_b32 when EXEC is 0. A guest wave64 that runs as split
 halves (two host wave32s exchanging words through group memory) must return guest lane 0, not lane 32 of
@@ -39,8 +39,8 @@ PROGRAM = (
     0x8F078B05,              # s_lshl_b32 s7, s5, 11          (group byte offset)
     0x34100084,              # v_lshlrev_b32_e32 v8, 4, v0     (thread byte offset)
     0x4A101007,              # v_add_nc_u32_e32 v8, s7, v8
-    0x90099406,              # s_lshr_b32 s9, s6, 20           SCC = (TG_SIZE wave index
-    0x8709BF09,              # s_and_b32 s9, s9, 63                   == waves in group - 1)
+    0x90098606,              # s_lshr_b32 s9, s6, 6           wave index is TG_SIZE[11:6]
+    0x8709BF09,              # s_and_b32 s9, s9, 63          compare with the wave count minus one
     0x870ABF06,              # s_and_b32 s10, s6, 63
     0x808A810A,              # s_sub_u32 s10, s10, 1
     0xBF060A09,              # s_cmp_eq_u32 s9, s10
@@ -110,13 +110,13 @@ def controls(cli, tool, sdk, work):
     return 0
 
 
-def hardware(cli, tool, sdk, work):
+def readback(cli, tool, sdk, work, adapter_mode):
     adapter, failures = False, []
     for title, threads, state in CASES:
         result, marker, cache, _ = compile_case(cli, sdk, work, threads, state)
         assert result.returncode == 0, (title, result.stdout, result.stderr)
         output = work / f"{threads}.bin"
-        run = subprocess.run([tool, sdk, marker, cache, "0", output, "--direct"], capture_output=True, text=True)
+        run = subprocess.run([tool, sdk, marker, cache, "0", output, adapter_mode], capture_output=True, text=True)
         if not adapter:  # name the adapter once in the log, also ahead of a capability skip
             print("\n".join(line for line in run.stderr.splitlines() if line.startswith(("adapter=", "driver="))))
             adapter = True
@@ -150,7 +150,10 @@ def main(mode, cli, tool, sdk):
         shader.write_text('#define SIG "DescriptorTable(UAV(u0,numDescriptors=8))"')
         subprocess.run([Path(sdk) / "dxc.exe", "-T", "rootsig_1_1", "-E", "SIG", "-Fo", root, shader], check=True)
         cli, tool = Path(cli).resolve(), Path(tool).resolve()
-        return {"controls": controls, "hardware": hardware}[mode](cli, tool, sdk, work)
+        if mode == "controls":
+            return controls(cli, tool, sdk, work)
+        adapter_mode = {"hardware": "--direct", "warp": "--direct-warp"}[mode]
+        return readback(cli, tool, sdk, work, adapter_mode)
 
 
 if __name__ == "__main__":

@@ -883,6 +883,36 @@ def check_gpu_memory_budget(failures: list[str]) -> None:
         if "Highest local usage-to-budget ratio" in report or "Most retained texture bytes" not in report:
             failures.append("an unavailable DXGI budget hid the retained-texture sample or produced a ratio")
 
+        # 10+20+5+8+9+7+11 = 70 live bytes, 1+2+1+1+1+0+1 = 7 live objects,
+        # 1+0+0+1+0+1+1 = 4 retained bytes, 1+0+0+0+0+1+0 = 2 retained objects.
+        parts = ((10, 1, 1, 1), (20, 2, 0, 0), (5, 1, 0, 0), (8, 1, 1, 0),
+                 (9, 1, 0, 0), (7, 0, 1, 1), (11, 1, 1, 0))
+        columns = " " + " ".join(
+            f"{name}={live_bytes}/{live_objects}+{retained_bytes}/{retained_objects}"
+            for name, (live_bytes, live_objects, retained_bytes, retained_objects)
+            in zip(triage_run.UPLOAD_CREATORS, parts))
+        balanced = sample("1000/1000", "1/1+0/0").replace("upload=0/0+0/0", "upload=70/7+4/2" + columns)
+        unbalanced = balanced.replace("upload_ring=10/1+1/1", "upload_ring=11/1+1/1", 1)
+        partial = balanced.replace(" upload_other=11/1+1/0", "", 1)
+        if triage_run.upload_columns_balanced(sample("1000/1000", "1/1+0/0")) is not None:
+            failures.append("a budget line without creator columns was not accepted as the old shape")
+        if triage_run.RE_GPU_BUDGET.fullmatch(balanced) is None or triage_run.upload_columns_balanced(balanced) is not True:
+            failures.append("a balanced upload-creator line did not match")
+        if triage_run.RE_GPU_BUDGET.fullmatch(unbalanced) is None or triage_run.upload_columns_balanced(unbalanced) is not False:
+            failures.append("an unbalanced upload-creator line was accepted as adding up")
+        if triage_run.RE_GPU_BUDGET.fullmatch(partial) is not None or triage_run.upload_columns_balanced(partial) is not False:
+            failures.append("a budget line with only some creator columns matched")
+        log.write_text(balanced + "\n", encoding="utf-8")
+        report = triage_run.triage_run(log)
+        if "### GPU Memory Budget" not in report or "Complete samples: `1`" not in report:
+            failures.append("a balanced upload-creator line was not a complete budget sample")
+        log.write_text(unbalanced + "\n", encoding="utf-8")
+        if "Complete samples: `1`" not in triage_run.triage_run(log):
+            failures.append("an unbalanced creator line stopped being a complete sample")
+        log.write_text(partial + "\n", encoding="utf-8")
+        if "### GPU Memory Budget" in triage_run.triage_run(log):
+            failures.append("a partial creator line produced a budget section")
+
 
 def main() -> int:
     failures: list[str] = []

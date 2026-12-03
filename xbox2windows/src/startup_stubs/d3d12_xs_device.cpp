@@ -1441,7 +1441,8 @@ __declspec(noinline) u64 create_slot(Wrapper* self, u64 a, u64 b, u64 c, u64 d, 
                     if (SUCCEEDED(child->own().real->QueryInterface(IID_PPV_ARGS(&resource)))) {
                         if constexpr (N == 27) {
                             const auto* props = reinterpret_cast<const D3D12_HEAP_PROPERTIES*>(a);
-                            child->own().budget = x2w_budget::committed(device, resource.Get(), props->Type);
+                            child->own().budget = x2w_budget::committed(device, resource.Get(), props->Type,
+                                                                            x2w_budget::upload_slot27);
                         } else {
                             child->own().budget = x2w_budget::resource(device, resource.Get(), x2w_budget::placed);
                             if (auto* heap = as_wrapper(reinterpret_cast<const void*>(a))) {
@@ -3500,7 +3501,7 @@ UploadReservation reserve_upload_ring(Wrapper* list, std::size_t bytes, bool sna
             if (SUCCEEDED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer,
                     D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&created)))) {
                 refusal = SnapshotRefusal::map_failed;
-                auto* budget = x2w_budget::committed(device, created, D3D12_HEAP_TYPE_UPLOAD);
+                auto* budget = x2w_budget::committed(device, created, D3D12_HEAP_TYPE_UPLOAD, x2w_budget::upload_ring);
                 if (SUCCEEDED(created->Map(0, nullptr, &base))) {
                     try {
                         chunks.push_back(UploadRingChunk{created, static_cast<unsigned char*>(base), chunk_bytes, 0});
@@ -8758,7 +8759,8 @@ HRESULT create_committed(int slot, Wrapper* self, const D3D12_HEAP_PROPERTIES* p
         resource->Release();
         return E_OUTOFMEMORY;
     }
-    w->own().budget = x2w_budget::committed(device_of(self), resource, props->Type);
+    w->own().budget = x2w_budget::committed(device_of(self), resource, props->Type,
+                                           slot == 127 ? x2w_budget::upload_slot27 : x2w_budget::upload_other);
     w->own().title_memory = title_memory;
     retire_set_class(w, *props, flags, copy, title_memory);
     note_resource(w, desc, info.SizeInBytes != ~0ull ? info.SizeInBytes : 0);
@@ -9013,7 +9015,7 @@ void report_budget(ID3D12CommandQueue* queue)
     sample(DXGI_MEMORY_SEGMENT_GROUP_LOCAL, local);
     sample(DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, nonlocal);
     const auto counts = x2w_budget::snapshot();
-    char text[640]{};
+    char text[2048]{};
     std::size_t used = 0;
     for (int i = 0; i < x2w_budget::category_count; ++i) {
         const auto& active = counts.live[i];
@@ -9022,6 +9024,13 @@ void report_budget(ID3D12CommandQueue* queue)
                                     active.bytes, active.objects, held.bytes, held.objects);
         if (n < 0 || static_cast<std::size_t>(n) >= sizeof(text) - used) break;
         used += n;
+        // The upload total stays where it is. The creator columns that follow it add up to that total.
+        if (i == x2w_budget::upload) {
+            const int extra = x2w_budget::append_upload_creator_fields(text + used, sizeof(text) - used,
+                                                                       counts.upload_live, counts.upload_retained);
+            if (extra < 0) break;
+            used += static_cast<std::size_t>(extra);
+        }
     }
     // System commit and the physical-page pool behind it: a run that ends on a commit limit (error 1455) shows
     // whether the pool (sections, slots) or the resources above grew (#1199).
@@ -9713,6 +9722,12 @@ extern "C" __declspec(dllexport) BOOL x2w_d3d12_budget_snapshot(x2w_budget::Snap
     if (!out || bytes != sizeof(*out) || !x2w_budget::enabled()) return FALSE;
     *out = x2w_budget::snapshot();
     return TRUE;
+}
+
+// The slot 86 texture-map upload, without a mesh bind. The budget fixture charges one object this way.
+extern "C" __declspec(dllexport) HRESULT x2w_budget_mesh86_upload_for_test(ID3D12Device* device, ID3D12Resource** out)
+{
+    return create_mesh86_map_upload(device, 256, out);
 }
 
 // Called by the XG stand-in after it filled texture memory at a title address.

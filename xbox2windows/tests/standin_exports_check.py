@@ -116,7 +116,7 @@ def test_real_catalogs():
     expected = set(modules[:8]) | {"xgameruntime.dll"}
     check(set(catalogs) == expected,
           f"load_catalogs keys {sorted(catalogs)} != {sorted(expected)}")
-    counts = {"xmem": 54, "d3d12_xs": 85, "acphal": 10, "chad": 5,
+    counts = {"xmem": 54, "d3d12_xs": 86, "acphal": 10, "chad": 5,
               "xapu": 6, "xcrdapi": 3, "xg_xs": 2, "gameinput": 2}
     for stem, path in DEFAULT_DEFS.items():
         catalog = catalogs[stem + ".dll"]
@@ -155,8 +155,13 @@ def test_real_catalogs():
           == Counter({"trap": 9, "implemented": 1}),
           "acphal status counts differ")
     check(Counter(e.status for e in catalogs["d3d12_xs.dll"].entries.values())
-          == Counter({"implemented": 35, "unmeasured": 50}),
+          == Counter({"implemented": 35, "unmeasured": 51}),
           "d3d12_xs status counts differ")
+    mesh86_upload = catalogs["d3d12_xs.dll"].lookup("x2w_budget_mesh86_upload_for_test")
+    check(mesh86_upload.status == "unmeasured" and
+          mesh86_upload.source == _direct_export_source(
+              "src/startup_stubs/d3d12_xs_device.cpp", "x2w_budget_mesh86_upload_for_test"),
+          "d3d12_xs Mesh86 upload test export evidence")
     check(Counter(e.status for e in catalogs["xgameruntime.dll"].entries.values())
           == Counter({"implemented": 38}),
           "xgameruntime status counts differ")

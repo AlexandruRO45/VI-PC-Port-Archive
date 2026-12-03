@@ -432,6 +432,24 @@ ID3D12PipelineState* try_cached_mesh86(const D3D12_PIPELINE_STATE_STREAM_DESC& d
 }
 }  // namespace
 
+// The slot 86 texture-map upload. bind_mesh86_texture_map uses it, and the budget fixture calls it
+// through x2w_budget_mesh86_upload_for_test.
+HRESULT create_mesh86_map_upload(ID3D12Device* device, UINT64 map_bytes, ID3D12Resource** out)
+{
+    if (out) *out = nullptr;
+    if (!out || !device || !map_bytes) return E_INVALIDARG;
+    const D3D12_HEAP_PROPERTIES upload{D3D12_HEAP_TYPE_UPLOAD};
+    const D3D12_RESOURCE_DESC buffer{D3D12_RESOURCE_DIMENSION_BUFFER, 0, map_bytes, 1, 1, 1, DXGI_FORMAT_UNKNOWN,
+                                    {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_NONE};
+    ID3D12Resource* created = nullptr;
+    const HRESULT hr = device->CreateCommittedResource(&upload, D3D12_HEAP_FLAG_NONE, &buffer,
+                                                        D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&created));
+    if (FAILED(hr)) return hr;
+    x2w_budget::committed(device, created, D3D12_HEAP_TYPE_UPLOAD, x2w_budget::upload_mesh86);
+    *out = created;
+    return S_OK;
+}
+
 const char* bind_mesh86_texture_map(Wrapper* self, Pass& pass, ID3D12GraphicsCommandList* list) try
 {
     const auto& pso = pass.indirect_graphics;
@@ -493,14 +511,11 @@ const char* bind_mesh86_texture_map(Wrapper* self, Pass& pass, ID3D12GraphicsCom
         physical.push_back({texture, view});
     }
     const UINT64 map_bytes = UINT64{records.size()} * sizeof(records.front());
-    const D3D12_HEAP_PROPERTIES upload{D3D12_HEAP_TYPE_UPLOAD};
-    const D3D12_RESOURCE_DESC buffer{D3D12_RESOURCE_DIMENSION_BUFFER, 0, map_bytes, 1, 1, 1, DXGI_FORMAT_UNKNOWN,
-                                    {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_NONE};
-    x2w_startup::ComPtr<ID3D12Resource> map;
-    if (FAILED(device->CreateCommittedResource(&upload, D3D12_HEAP_FLAG_NONE, &buffer,
-                                                D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&map))))
+    ID3D12Resource* created = nullptr;
+    if (FAILED(create_mesh86_map_upload(device, map_bytes, &created)))
         return "slot86 Texture1D slot map allocation failed";
-    x2w_budget::committed(device, map.Get(), D3D12_HEAP_TYPE_UPLOAD);
+    x2w_startup::ComPtr<ID3D12Resource> map;
+    map.Attach(created);
     void* mapped = nullptr;
     const D3D12_RANGE empty{0, 0};
     if (FAILED(map->Map(0, &empty, &mapped))) return "slot86 Texture1D slot map upload failed";

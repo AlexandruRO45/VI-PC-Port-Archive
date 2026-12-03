@@ -1310,7 +1310,8 @@ private:
                                                                nullptr, IID_PPV_ARGS(&staging->buffer));
         staging->bytes = size;
         // The pool's staging buffers live for the process: counted as upload memory (X2W_D3D12_BUDGET).
-        if (SUCCEEDED(hr)) x2w_budget::committed(internal_device_, staging->buffer, D3D12_HEAP_TYPE_UPLOAD);
+        if (SUCCEEDED(hr)) x2w_budget::committed(internal_device_, staging->buffer, D3D12_HEAP_TYPE_UPLOAD,
+                                                x2w_budget::upload_linear);
         void* mapped = nullptr;
         const D3D12_RANGE none{0, 0};
         if (SUCCEEDED(hr)) hr = staging->buffer->Map(0, &none, &mapped);

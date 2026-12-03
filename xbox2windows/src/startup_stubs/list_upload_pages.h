@@ -34,7 +34,7 @@ inline HRESULT make_page(ID3D12Device* device, UINT64 bytes, Page& page, UploadF
         if (failure) *failure = {"CreateCommittedResource", hr, bytes};
         return hr;
     }
-    x2w_budget::committed(device, page.resource.Get(), D3D12_HEAP_TYPE_UPLOAD);
+    x2w_budget::committed(device, page.resource.Get(), D3D12_HEAP_TYPE_UPLOAD, x2w_budget::upload_slot148);
     D3D12_RANGE no_reads{};
     void* mapped = nullptr;
     hr = page.resource->Map(0, &no_reads, &mapped);

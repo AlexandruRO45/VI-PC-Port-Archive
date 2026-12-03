@@ -1603,6 +1603,10 @@ foreach(backend IN ITEMS warp hardware)
         set_tests_properties(${case}_inline_control PROPERTIES
             PASS_REGULAR_EXPRESSION "FAIL: inline-control missed Release left buffer above baseline")
     endforeach()
+    add_test(NAME startup_resource_budget_creators_${backend} COMMAND startup_resource_budget ${backend} creators)
+    set_tests_properties(startup_resource_budget_creators_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
+        PASS_REGULAR_EXPRESSION "upload creators passed"
+        ENVIRONMENT "X2W_D3D12_BUDGET=1;X2W_D3D12_PERMISSIVE=1;X2W_D3D12_LIST_NOOP=1;X2W_D3D12_RENDER=1;X2W_D3D12_DEBUG=0;X2W_D3D12_LINEAR_BUFFERS=copy")
 endforeach()
 
 # X2W_D3D12_RELEASE_RETIRED=1 frees the desktop object of a committed 2D texture only when no recorded list, no submission
@@ -2549,6 +2553,10 @@ add_executable(upload_reservation_check tests/upload_reservation_check.cpp)
 target_include_directories(upload_reservation_check PRIVATE src)
 target_compile_features(upload_reservation_check PRIVATE cxx_std_17)
 add_test(NAME upload_reservation COMMAND upload_reservation_check)
+add_executable(upload_budget_check tests/upload_budget_check.cpp)
+target_include_directories(upload_budget_check PRIVATE src)
+target_compile_features(upload_budget_check PRIVATE cxx_std_17)
+add_test(NAME upload_budget COMMAND upload_budget_check)
 # The same slot driven through the stand-in on a desktop device: one refusal line per refused case, and the
 # forwarded calls counted by a pipeline-statistics query on the desktop list.
 add_executable(startup_list_dispatch_native tests/startup_list_dispatch_native.cpp)

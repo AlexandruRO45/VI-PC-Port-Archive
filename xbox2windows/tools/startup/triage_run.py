@@ -336,18 +336,63 @@ RE_PIPELINE_COUNT = re.compile(
 BUDGET_DECIMAL = r"[0-9]{1,20}"
 BUDGET_SEGMENT = rf"(?:{BUDGET_DECIMAL}/{BUDGET_DECIMAL}|n/a)"
 BUDGET_CATEGORY = rf"{BUDGET_DECIMAL}/{BUDGET_DECIMAL}\+{BUDGET_DECIMAL}/{BUDGET_DECIMAL}"
+# Printed after upload= and before readback=. Older lines omit the whole group.
+UPLOAD_CREATORS = (
+    "upload_ring",
+    "upload_slot27",
+    "upload_slot70",
+    "upload_slot148",
+    "upload_linear",
+    "upload_mesh86",
+    "upload_other",
+)
+_UPLOAD_CREATOR_FIELDS = "".join(rf" {name}={BUDGET_CATEGORY}" for name in UPLOAD_CREATORS)
 RE_GPU_BUDGET = re.compile(
     rf"x2w-budget local=(?:(?P<usage>{BUDGET_DECIMAL})/(?P<budget>{BUDGET_DECIMAL})|n/a)"
     rf" nonlocal={BUDGET_SEGMENT} placed={BUDGET_CATEGORY}"
     rf" texture=(?P<live>{BUDGET_DECIMAL})/{BUDGET_DECIMAL}"
     rf"\+(?P<retained>{BUDGET_DECIMAL})/(?P<objects>{BUDGET_DECIMAL})"
-    + "".join(rf" {name}={BUDGET_CATEGORY}" for name in ("buffer", "upload", "readback", "heap"))
+    + "".join(rf" {name}={BUDGET_CATEGORY}" for name in ("buffer", "upload"))
+    + rf"(?:{_UPLOAD_CREATOR_FIELDS})?"
+    + "".join(rf" {name}={BUDGET_CATEGORY}" for name in ("readback", "heap"))
     + rf" unmeasured={BUDGET_DECIMAL}"
     # Added with the system commit and pool counters (absent in older logs): commit=<used>/<limit> avail=<free> in MiB.
     + rf"(?: commit=(?:{BUDGET_DECIMAL}/{BUDGET_DECIMAL}|n/a) avail=(?:{BUDGET_DECIMAL}|n/a)"
     + rf" sections=(?:{BUDGET_DECIMAL}|n/a) slabs=(?:{BUDGET_DECIMAL}|n/a) slots=(?:{BUDGET_DECIMAL}/{BUDGET_DECIMAL}|n/a)"
     + rf" job_peak=(?:{BUDGET_DECIMAL}|n/a) job_limit=(?:{BUDGET_DECIMAL}|none|n/a))?"
 )
+
+
+def upload_columns_balanced(line: str) -> bool | None:
+    """None when `line` is a budget heartbeat with no creator columns.
+
+    True when every creator column is present and each of its four counts adds up to `upload`.
+    False when the line is not a complete heartbeat, a creator column is missing, or the sums differ.
+    """
+    if not RE_GPU_BUDGET.fullmatch(line):
+        return False
+    if " upload_ring=" not in line:
+        return None
+
+    def component(name: str) -> tuple[int, int, int, int] | None:
+        found = re.search(rf"(?:^| ){name}=([0-9]+)/([0-9]+)\+([0-9]+)/([0-9]+)(?: |$)", line)
+        if not found:
+            return None
+        return tuple(int(part) for part in found.groups())
+
+    total = component("upload")
+    if total is None:
+        return False
+    sums = [0, 0, 0, 0]
+    for name in UPLOAD_CREATORS:
+        part = component(name)
+        if part is None:
+            return False
+        for index, value in enumerate(part):
+            sums[index] += value
+    return tuple(sums) == total
+
+
 OTHER = "other (text omitted)"
 RE_DEC = re.compile(r"[0-9]{1,10}\Z")
 RE_HEX = re.compile(r"0x[0-9a-fA-F]{1,8}\Z")
