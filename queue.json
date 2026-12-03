@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T13:25:34Z",
+  "generated_at": "2026-12-03T13:27:15Z",
   "counts": {
     "total_open_scanned": 899,
     "gate_passing_candidates": 436,
-    "needing_tests": 163,
+    "needing_tests": 164,
     "ready_to_merge": 15,
-    "llm_cached": 163,
-    "llm_calls_this_run": 0
+    "llm_cached": 164,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1899,7 +1899,7 @@
       "author": "Alox0099",
       "base": "main",
       "head_sha": "a59afc8dc572c6a7da8a1265f81267a44cf7b8c4",
-      "updated_at": "2026-12-03T13:24:17Z",
+      "updated_at": "2026-12-03T13:24:18Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4633,6 +4633,37 @@
       "red_flags": [
         "Hoisting the f32_round_unsupported check into Lw::inst applies it to every encoding, not only VOP paths. Non-VALU encodings that previously ",
         "The test's VOP3 operands reference V and V+1, and the controls use mixed slice and array types. These definitions are not visible in the dif"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2748,
+      "title": "D3D12.X: a device hang names Windows' GPU timeout when it was one",
+      "url": "https://github.com/xcl-dev/xcl/pull/2748",
+      "author": "Raul-Paiva",
+      "base": "main",
+      "head_sha": "86ca095ac3ee7e5c1f48e80ef68a9277114cf63c",
+      "updated_at": "2026-12-03T13:24:34Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "On Windows, check that the startup log names the TdrDelay/TdrLevel values, and that a forced device removal reports the 4101 event count or its absence, and that the removal path does not stall.",
+      "red_flags": [
+        "Diff is truncated mid-test (the last test body is cut off), so the full test file cannot be reviewed.",
+        "removal_note blocks the calling thread for up to the wait duration; confirm it is not called on a latency-sensitive path.",
+        "The 30 s System log window cannot tie a 4101 event to this device, so the log can misattribute a timeout from another adapter."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
