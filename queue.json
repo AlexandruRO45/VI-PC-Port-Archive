@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T14:17:08Z",
+  "generated_at": "2026-12-03T14:24:53Z",
   "counts": {
     "total_open_scanned": 901,
     "gate_passing_candidates": 438,
@@ -1182,6 +1182,41 @@
       "red_flags": [
         "Index field follows the opcode table M0[9:0] rather than the spec's printed M0[7:0] in table 25; the discrepancy is noted but not resolved.",
         "Behavior change for an RDNA2-specific instruction that no known compiler emits, so real-workload impact is likely minimal and the test cover"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3734,
+      "title": "D3D12.X: retain reserved backing through the final tile mapping",
+      "url": "https://github.com/xcl-dev/xcl/pull/3734",
+      "author": "jeroenhaentjens",
+      "base": "main",
+      "head_sha": "ec06277bd366db39b2861941cceb0bc529a59d84",
+      "updated_at": "2026-12-03T13:41:14Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run a reserved-texture workload with XCL_LATE_RELEASE=0 and default, confirming tile backing is not freed before the final NULL mapping fence completes. Check that queue-marker retry and the WARP failed-signal case don't",
+      "red_flags": [
+        "Diff is truncated mid-function in drain_known, so the final call site and lock handling cannot be fully verified",
+        "Seal/end_seal revision and lock-released signalling logic is intricate; ordering and rollback on failed signals need careful review",
+        "Fence value overflow guard changed to reject u64::MAX, which can stall release batches if reached"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3043,39 +3078,6 @@
         "Diff for texture_budget.rs is truncated mid-file, so the core admission logic cannot be reviewed.",
         "XCL_L0_MIN_FREE_PHYS_MIB defaults to 3072 and may change allocation behavior even without XCL_TEXTURE_BUDGET=1; confirm whether the guard is",
         "placements.rs control flow changed (map_again signature, note_use early returns, SUPERSEDED store ordering); needs targeted concurrency and "
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3734,
-      "title": "D3D12.X: retain reserved backing through the final tile mapping",
-      "url": "https://github.com/xcl-dev/xcl/pull/3734",
-      "author": "jeroenhaentjens",
-      "base": "main",
-      "head_sha": "ec06277bd366db39b2861941cceb0bc529a59d84",
-      "updated_at": "2026-12-03T13:41:14Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run a reserved-texture workload with XCL_LATE_RELEASE=0 and default, confirming tile backing is not freed before the final NULL mapping fence completes. Check that queue-marker retry and the WARP failed-signal case don't",
-      "red_flags": [
-        "Diff is truncated mid-function in drain_known, so the final call site and lock handling cannot be fully verified",
-        "Seal/end_seal revision and lock-released signalling logic is intricate; ordering and rollback on failed signals need careful review",
-        "Fence value overflow guard changed to reject u64::MAX, which can stall release batches if reached"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
