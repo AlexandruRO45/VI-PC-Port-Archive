@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T07:56:42Z",
+  "generated_at": "2026-12-03T07:58:06Z",
   "counts": {
     "total_open_scanned": 900,
     "gate_passing_candidates": 431,
@@ -2512,6 +2512,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2550,
+      "title": "D3D12.X: a skipped ExecuteIndirect inside an occlusion query leaves it visible",
+      "url": "https://github.com/xcl-dev/xcl/pull/2550",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "22d48190f24f1c560b2c16263678b8fe5405858e",
+      "updated_at": "2026-12-03T07:44:39Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:shaders"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that an occlusion query around a skipped ExecuteIndirect with a Draw, DrawIndexed or DispatchMesh argument resolves as visible, while Dispatch, DispatchRays and root-only signatures still resolve as hidden. Run th",
+      "red_flags": [
+        "The new unit test is truncated after the pending-pipeline checks and has no closing braces or assertions for the two-pass mesh case.",
+        "A signature built with dispatches=true starts with NO_SAMPLES set, so any draw-capable one must call with_draws(true) or it is treated as no"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2548,
       "title": "D3D12.X: Reset and CreateCommandList do not wait for a compute pipeline still being built",
       "url": "https://github.com/xcl-dev/xcl/pull/2548",
@@ -4282,37 +4315,6 @@
         "Diff is truncated at compile_here, so the whole-program compile path and linked-shader changes are not fully reviewable",
         "Multi-step directory rename, stale-bundle and index-file publish logic is race-prone and needs concurrent-writer testing",
         "Debug dir forces whole-program compilation, changing shader compile behavior when enabled"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2550,
-      "title": "D3D12.X: a skipped ExecuteIndirect inside an occlusion query leaves it visible",
-      "url": "https://github.com/xcl-dev/xcl/pull/2550",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "22d48190f24f1c560b2c16263678b8fe5405858e",
-      "updated_at": "2026-12-03T07:44:39Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:shaders"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that an occlusion query around a skipped ExecuteIndirect with a Draw, DrawIndexed or DispatchMesh argument resolves as visible, while Dispatch, DispatchRays and root-only signatures still resolve as hidden. Run th",
-      "red_flags": [
-        "The new unit test is truncated after the pending-pipeline checks and has no closing braces or assertions for the two-pass mesh case.",
-        "A signature built with dispatches=true starts with NO_SAMPLES set, so any draw-capable one must call with_draws(true) or it is treated as no"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
