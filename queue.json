@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T05:06:07Z",
+  "generated_at": "2026-12-03T05:19:36Z",
   "counts": {
     "total_open_scanned": 897,
     "gate_passing_candidates": 436,
@@ -1619,6 +1619,39 @@
         "Stacked on unmerged #3349; the null view is only a buffer once that lands, so this is not standalone-testable on main",
         "Diff is truncated in the console_heap.rs hunk; the full shared_heap write order cannot be verified from the provided text",
         "DXC-dependent test returns early via skip_test when DXC is absent, so the scalar flat-read assertion may silently not run"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3317,
+      "title": "D3D12.X: keep the first indirect scaling pipeline per device",
+      "url": "https://github.com/xcl-dev/xcl/pull/3317",
+      "author": "KDenKC",
+      "base": "main",
+      "head_sha": "8afcf47863b6b20faf4694b57569cf0070fe3a6f",
+      "updated_at": "2026-12-03T05:18:10Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the new unit tests, including gpu_scale_indirect_pipeline_keeps_first_pair (needs a D3D12 device and DXC, otherwise skipped) and a_failed_scale_indirect_build_takes_the_published_pair. Confirm the cache keeps the fir",
+      "red_flags": [
+        "Cache entries now hold a cloned ID3D12Device, which extends device lifetime for the process; confirm no shutdown or leak regressions.",
+        "PR description is truncated mid-sentence ('takes the pair another caller published meanwhi'); the rationale for the failure path is incomple",
+        "Removing `unsafe` from scale_indirect_pipeline moves unsafe COM calls into a safe fn; verify the wrapped calls are sound for all callers."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3734,37 +3767,6 @@
       "red_flags": [
         "Test validates only on WARP, not on NVIDIA or AMD hardware, so real-driver descriptor behavior is untested.",
         "Diff is truncated; the remainder of the test (readback assertions and error-count check) could not be fully reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3317,
-      "title": "D3D12.X: keep the first indirect scaling pipeline per device",
-      "url": "https://github.com/xcl-dev/xcl/pull/3317",
-      "author": "KDenKC",
-      "base": "main",
-      "head_sha": "8afcf47863b6b20faf4694b57569cf0070fe3a6f",
-      "updated_at": "2026-12-03T05:04:49Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new unit tests, including gpu_scale_indirect_pipeline_keeps_first_pair (needs a D3D12 device and DXC, otherwise skipped) and a_failed_scale_indirect_build_takes_the_published_pair. Confirm the cache keeps the fir",
-      "red_flags": [
-        "Cache entries now hold a cloned ID3D12Device, which extends device lifetime for the process; confirm no shutdown or leak regressions.",
-        "PR description is truncated mid-sentence ('takes the pair another caller published meanwhi'); the rationale for the failure path is incomple",
-        "Removing `unsafe` from scale_indirect_pipeline moves unsafe COM calls into a safe fn; verify the wrapped calls are sound for all callers."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
