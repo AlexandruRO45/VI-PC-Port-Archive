@@ -922,6 +922,40 @@ struct Waiting {
     away: u64,
 }
 
+impl Waiting {
+    /// For the census: 1 uploaded in part, 2 waiting for a look again
+    /// after a whole upload, 3 its memory was away at the last look, 0 none.
+    fn kind(&self) -> usize {
+        if self.mapped > 0 {
+            1
+        } else if self.looks == 1 && self.checked.2 != 0 {
+            2
+        } else if self.looks > 0 {
+            3
+        } else {
+            0
+        }
+    }
+}
+
+/// Puts `w` of slot `index` into a [`TextureQueue`]'s `by_due` and `kinds`
+/// (`add`), or takes it out.
+fn index_waiting(
+    by_due: &mut std::collections::BTreeSet<(u64, u32)>,
+    kinds: &mut [u64; 4],
+    index: u32,
+    w: &Waiting,
+    add: bool,
+) {
+    if add {
+        by_due.insert((w.due, index));
+        kinds[w.kind()] += 1;
+    } else {
+        by_due.remove(&(w.due, index));
+        kinds[w.kind()] -= 1;
+    }
+}
+
 /// The queue of title slots whose texture view waits to be brought up to
 /// date for shaders that pick textures by index: which are due, and in
 /// which order (no host heap needed, so it is tested without one).
@@ -940,6 +974,13 @@ pub(crate) struct TextureQueue {
     /// Which slots are in `slots`, for those who only want one out
     /// ([`Queued`]).
     queued: std::sync::Arc<Queued>,
+    /// Every slot of `slots` by the frame it is due from: the pass takes
+    /// the due ones from the front ([`TextureQueue::scan`]). Walking all of
+    /// `slots` for them took 1.9 ms a frame on the pass's thread with the
+    /// queue locked (27,000 slots waiting, some 150 of them due).
+    by_due: std::collections::BTreeSet<(u64, u32)>,
+    /// Slots of `slots` of each [`Waiting::kind`], for the census.
+    kinds: [u64; 4],
 }
 
 /// A bit for each slot of a heap's [`TextureQueue`], changed under its lock
@@ -1003,8 +1044,11 @@ impl TextureQueue {
 
     fn insert(&mut self, index: u32, waiting: Waiting) {
         self.forget_hold(index);
-        let old = self.slots.insert(index, waiting);
-        if old.is_none() {
+        if let Some(old) = self.slots.get(&index) {
+            index_waiting(&mut self.by_due, &mut self.kinds, index, old, false);
+        }
+        index_waiting(&mut self.by_due, &mut self.kinds, index, &waiting, true);
+        if self.slots.insert(index, waiting).is_none() {
             self.queued.set(index, true);
         }
     }
@@ -1013,7 +1057,8 @@ impl TextureQueue {
         self.forget_hold(index);
         let old = self.slots.remove(&index);
         let was = old.is_some();
-        if was {
+        if let Some(old) = old {
+            index_waiting(&mut self.by_due, &mut self.kinds, index, &old, false);
             self.queued.set(index, false);
         }
         was
@@ -1068,16 +1113,7 @@ impl TextureQueue {
 
     #[cfg(test)]
     fn due(&self, frame: u64, max: usize) -> Vec<(u32, u64)> {
-        Self::in_order(self.all_due(frame), max, frame)
-    }
-
-    /// The slots due at `frame`, for [`TextureQueue::in_order`].
-    fn all_due(&self, frame: u64) -> Due {
-        let mut due = Due::default();
-        for (&index, w) in self.slots.iter().filter(|(_, w)| w.due <= frame) {
-            due[usize::from(w.looks == 0 && w.mapped == 0)].push((w.written, index, w.write));
-        }
-        due
+        Self::in_order(self.scan(frame, true).0, max, frame)
     }
 
     /// What [`TextureQueue::due`] says of `due` (with nothing held: some
@@ -1109,15 +1145,17 @@ impl TextureQueue {
     }
 
     /// The entry of `index` if it is still the write the pass was handed.
-    fn same(&mut self, index: u32, write: u64) -> Option<&mut Waiting> {
-        self.slots.get_mut(&index).filter(|w| w.write == write)
+    fn same(&self, index: u32, write: u64) -> Option<&Waiting> {
+        self.slots.get(&index).filter(|w| w.write == write)
     }
 
     fn edit_wait(&mut self, index: u32, write: u64, edit: impl FnOnce(&mut Waiting)) -> bool {
         let Some(w) = self.slots.get_mut(&index).filter(|w| w.write == write) else {
             return false;
         };
+        index_waiting(&mut self.by_due, &mut self.kinds, index, w, false);
         edit(w);
+        index_waiting(&mut self.by_due, &mut self.kinds, index, w, true);
         true
     }
 
@@ -1268,23 +1306,39 @@ impl TextureQueue {
         self.slots.get(&index).map_or(0, |w| w.mapped)
     }
 
-    /// For the frame line: slots in the queue; of them due at `frame`;
-    /// waiting for their memory (looked at, never uploaded); uploaded in
-    /// part; and the frames the oldest due one has waited since its write.
-    fn census(&self, frame: u64) -> [u64; 5] {
-        let mut c = [self.slots.len() as u64, 0, 0, 0, 0];
-        for w in self.slots.values() {
-            if w.mapped > 0 {
-                c[3] += 1;
-            } else if w.looks > 0 {
-                c[2] += 1;
-            }
-            if w.due <= frame {
-                c[1] += 1;
-                c[4] = c[4].max(frame.saturating_sub(w.written));
+    /// Collect the due slots (the front of `by_due`) and the frame
+    /// statistics under the queue lock. A scheduled recheck sets looks to one too, but
+    /// already has a complete upload. A subsequent later() increments
+    /// looks again even if the old fingerprint is still present.
+    fn scan(&self, frame: u64, collect: bool) -> (Due, [u64; 7]) {
+        let mut due = Due::default();
+        let (mut count, mut oldest, mut overdue) = (0, 0, 0);
+        for &(_, index) in self.by_due.range(..=(frame, u32::MAX)) {
+            let Some(w) = self.slots.get(&index) else {
+                continue;
+            };
+            count += 1;
+            oldest = oldest.max(frame.saturating_sub(w.written));
+            // A write due immediately uses zero. Its wait only starts
+            // when the current view was written.
+            overdue = overdue.max(frame.saturating_sub(w.due.max(w.written)));
+            if collect {
+                let fresh = usize::from(w.looks == 0 && w.mapped == 0);
+                due[fresh].push((w.written, index, w.write));
             }
         }
-        c
+        // In slot order, as a walk of `slots` gives them.
+        for d in &mut due {
+            d.sort_unstable_by_key(|v| v.1);
+        }
+        let [_, partly, rechecks, away] = self.kinds;
+        let slots = self.slots.len() as u64;
+        (due, [slots, count, away, partly, oldest, rechecks, overdue])
+    }
+
+    #[cfg(test)]
+    fn census(&self, frame: u64) -> [u64; 7] {
+        self.scan(frame, false).1
     }
 }
 
@@ -2048,8 +2102,8 @@ impl HostHeap {
     /// Up to `max` title slots whose texture view is due at `frame`, each
     /// with its write number, in the order to serve them
     /// ([`TextureQueue::due`]), and the queue's counts
-    /// ([`TextureQueue::census`]).
-    pub(crate) fn texture_slots_due(&self, frame: u64, max: usize) -> (Vec<(u32, u64)>, [u64; 5]) {
+    /// ([`TextureQueue::scan`]).
+    pub(crate) fn texture_slots_due(&self, frame: u64, max: usize) -> (Vec<(u32, u64)>, [u64; 7]) {
         self.texture_slots_wanted(frame, max, &[])
     }
 
@@ -2090,7 +2144,7 @@ impl HostHeap {
         frame: u64,
         max: usize,
         wanted: &[(u32, u64)],
-    ) -> (Vec<(u32, u64)>, [u64; 5]) {
+    ) -> (Vec<(u32, u64)>, [u64; 7]) {
         let (due, census, mut priority) = {
             let textures = self.textures.lock().unwrap_or_else(|e| e.into_inner());
             let priority: Vec<_> = wanted
@@ -2101,14 +2155,7 @@ impl HostHeap {
                         .then_some((slot, w.write))
                 })
                 .collect();
-            let (due, census) = (
-                if max == 0 {
-                    Due::default()
-                } else {
-                    textures.all_due(frame)
-                },
-                textures.census(frame),
-            );
+            let (due, census) = textures.scan(frame, max != 0);
             (due, census, priority)
         };
         let mut order = TextureQueue::in_order(due, max, frame);
@@ -5673,7 +5720,7 @@ mod tests {
             true,
             4096
         ));
-        // past the buffer, not on 16 bytes, no elements
+        // past the buffer, off a dword boundary, no elements
         assert!(!buffer_view_ok(
             DXGI_FORMAT_R32_TYPELESS,
             first,
@@ -5682,7 +5729,8 @@ mod tests {
             true,
             2000
         ));
-        assert!(raw_window(4, 0, 100, 20).is_none());
+        assert_eq!(raw_window(4, 0, 100, 20), Some((1, 500)));
+        assert!(raw_window(2, 0, 100, 20).is_none());
         assert!(!buffer_view_ok(
             DXGI_FORMAT_R32_TYPELESS,
             0,
@@ -5696,7 +5744,7 @@ mod tests {
     }
 
     /// The raw twin of a view shows the same bytes: typed and structured ones
-    /// that begin on 16 bytes, whole dwords, none past the buffer.
+    /// beginning on or between dwords, with no dword past the buffer.
     #[test]
     fn raw_twins_show_the_views_bytes() {
         let (u16s, u32s, none) = (DXGI_FORMAT(57), DXGI_FORMAT(42), DXGI_FORMAT_UNKNOWN);
@@ -5709,9 +5757,11 @@ mod tests {
             twin_window(DXGI_FORMAT_R32_TYPELESS, 8, 5, 0, true, 4096),
             Some((8, 5, 0))
         );
-        // where no raw view begins: from the 16 bytes below
-        assert_eq!(twin_window(none, 1, 3, 24, false, 4096), Some((4, 20, 8)));
-        assert_eq!(twin_window(u32s, 1, 10, 0, false, 4096), Some((0, 11, 4)));
+        // A dword-aligned start needs no adjustment. The second u16
+        // starts two bytes into the first dword.
+        assert_eq!(twin_window(none, 1, 3, 24, false, 4096), Some((6, 18, 0)));
+        assert_eq!(twin_window(u32s, 1, 10, 0, false, 4096), Some((1, 10, 0)));
+        assert_eq!(twin_window(u16s, 1, 3, 0, false, 4096), Some((0, 2, 2)));
         assert_eq!(twin_window(u32s, 1, 10, 0, false, 4), None);
     }
 
@@ -5743,10 +5793,31 @@ mod tests {
             crate::host::read_into(at.ptr as *const u8, &mut bytes).then_some(bytes)
         };
         heap.raw_at(index, &buffer, 64, 1024);
-        let (slot, beside) = (bytes(heap.cpu(index)), bytes(staged(false, 0).unwrap()));
-        assert_eq!(slot, beside, "copied as it was made");
+        let slot = bytes(heap.cpu(index)).expect("readable shader-visible descriptor");
+        // vkd3d-proton can tag non-shader-visible handles with metadata.
+        // Compare the staged copy with the same SRV created directly at
+        // the destination, without treating the staging handle as bytes.
+        let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: DXGI_FORMAT_R32_TYPELESS,
+            ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Buffer: D3D12_BUFFER_SRV {
+                    FirstElement: 64 / 4,
+                    NumElements: 1024 / 4,
+                    StructureByteStride: 0,
+                    Flags: D3D12_BUFFER_SRV_FLAG_RAW,
+                },
+            },
+        };
+        // SAFETY: the buffer covers the view and no list uses this slot.
+        unsafe {
+            host.device
+                .CreateShaderResourceView(&buffer, Some(&desc), heap.cpu(index))
+        };
+        assert_eq!(bytes(heap.cpu(index)), Some(slot), "copied as it was made");
         heap.null_raw_at(index);
-        assert_ne!(bytes(heap.cpu(index)), slot, "another view since");
+        assert_ne!(bytes(heap.cpu(index)).unwrap(), slot, "another view since");
         // SAFETY: a plain query.
         assert!(unsafe { host.device.GetDeviceRemovedReason() }.is_ok());
     }
@@ -5799,28 +5870,115 @@ mod tests {
         }
     }
 
-    /// Views that begin where no host view can: raw ones off 16 bytes,
-    /// structured ones off their elements (and off 16 bytes, where they are
+    /// Views that begin where no host view can: raw ones off dwords,
+    /// structured ones off their elements (and off dwords, where they are
     /// made raw), typed ones off theirs.
     #[test]
     fn views_off_their_elements_are_told() {
         // the colour table bakes' parameter block: raw, 8 bytes into its window
-        assert!(off_elements(8, 0, true, 4, true));
+        assert!(!off_elements(8, 0, true, 4, true));
+        assert!(off_elements(6, 0, true, 4, true));
         assert!(!off_elements(0, 0, true, 4, true));
         assert!(!off_elements(48, 0, true, 4, true));
-        // 456-byte elements: at one of them, on 16 bytes, at neither
+        // 456-byte elements: at one of them, on a dword, at neither
         assert!(!off_elements(456, 456, false, 0, true));
         assert!(!off_elements(32, 456, false, 0, true));
-        assert!(off_elements(100, 456, false, 0, true));
+        assert!(!off_elements(100, 456, false, 0, true));
+        assert!(off_elements(102, 456, false, 0, true));
         // A typed view of 12-byte elements on 16 bytes and not on an element.
         assert!(off_elements(23_702_896, 0, false, 12, true));
         assert!(!off_elements(48, 0, false, 12, true));
         assert!(!off_elements(12, 0, false, 4, true));
         assert!(off_elements(12, 0, false, 8, true));
         // With no raw twin, a structured view is read as raw at its own slot.
-        assert!(off_elements(56, 56, false, 0, false));
+        assert!(!off_elements(56, 56, false, 0, false));
+        assert!(off_elements(58, 56, false, 0, false));
         assert!(!off_elements(56, 56, false, 0, true));
         assert!(!off_elements(112, 56, false, 0, false));
+    }
+
+    /// [`TextureQueue::scan`] as a walk of every slot.
+    fn scan_by_walking(q: &TextureQueue, frame: u64) -> (Due, [u64; 7]) {
+        let mut due = Due::default();
+        let (mut count, mut away, mut partly, mut rechecks) = (0, 0, 0, 0);
+        let (mut oldest, mut overdue) = (0, 0);
+        for (&index, w) in &q.slots {
+            match w.kind() {
+                1 => partly += 1,
+                2 => rechecks += 1,
+                3 => away += 1,
+                _ => {}
+            }
+            if w.due <= frame {
+                count += 1;
+                oldest = oldest.max(frame.saturating_sub(w.written));
+                overdue = overdue.max(frame.saturating_sub(w.due.max(w.written)));
+                let fresh = usize::from(w.looks == 0 && w.mapped == 0);
+                due[fresh].push((w.written, index, w.write));
+            }
+        }
+        let slots = q.slots.len() as u64;
+        (due, [slots, count, away, partly, oldest, rechecks, overdue])
+    }
+
+    #[test]
+    fn the_due_index_matches_a_walk_of_every_slot() {
+        let mut q = TextureQueue::default();
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        for frame in 1..4000u64 {
+            for _ in 0..4 {
+                let index = next(300) as u32;
+                let write = q.slots.get(&index).map_or(0, |w| w.write);
+                match next(12) {
+                    0 | 1 => q.written(index, frame, frame + next(3), next(4) == 0),
+                    2 => q.later(index, write, frame, 1 + next(64)),
+                    3 => q.hold(index, write),
+                    4 if next(20) == 0 => _ = q.room(frame),
+                    5 => q.wake(frame, next(2) == 0, &[(index, write + next(2))]),
+                    6 => q.partly(index, write, frame + next(8), 1 + next(4096)),
+                    7 => q.recheck(index, write, frame + next(40), (4096, 4096), next(3), next(3) as u8, frame, None),
+                    8 => q.changed(index, frame, frame + next(5)),
+                    9 => q.done(index, write),
+                    10 => q.remove(index),
+                    _ => {}
+                }
+            }
+            let at = frame + next(3);
+            assert_eq!(q.scan(at, true), scan_by_walking(&q, at), "frame {frame}");
+            assert_eq!(q.by_due.len(), q.slots.len());
+            assert_eq!(q.kinds.iter().sum::<u64>(), q.slots.len() as u64);
+        }
+        assert_eq!(q.scan(u64::MAX, true), scan_by_walking(&q, u64::MAX));
+    }
+
+    #[test]
+    fn texture_rechecks_are_distinct_from_missing_memory_and_overdue_work() {
+        let mut q = TextureQueue::default();
+        for slot in 1..=5 {
+            q.written(slot, 1, 1, false);
+        }
+        q.recheck(1, 1, 400, (4096, 4096), 17, 2, 1, None);
+        q.later(2, 2, 398, 8);
+        q.partly(3, 3, 401, 4096);
+        q.hold(4, 4);
+        q.done(5, 5);
+        let (due, counts) = q.scan(400, true);
+        assert_eq!(counts, [4, 2, 1, 1, 399, 1, 1]);
+        assert_eq!(due[0], [(1, 1, 1), (1, 2, 2)]);
+        assert!(due[1].is_empty());
+        assert_eq!(q.scan(400, false), (Due::default(), counts));
+
+        // A lost mapping leaves the old fingerprint in place.
+        q.later(1, 1, 400, 8);
+        assert_eq!(q.census(400), [4, 1, 2, 1, 399, 0, 1]);
+        q.changed(1, 401, 401);
+        assert_eq!(q.scan(401, true).0[1], [(401, 1, 6)]);
     }
 
     #[test]
@@ -5835,7 +5993,7 @@ mod tests {
         // newest, oldest, newest, oldest, and so on
         assert_eq!(order, [5, 10, 17, 11, 16, 12, 15, 13, 14]);
         assert_eq!(q.due(9, 2).len(), 2);
-        assert_eq!(q.census(9), [9, 9, 0, 0, 8]);
+        assert_eq!(q.census(9), [9, 9, 0, 0, 8, 0, 8]);
         // Slot 17's memory is not mapped: again next frame, then in 2, 4, 4.
         let write = |q: &TextureQueue, index: u32| {
             q.due(u64::MAX, 100)
@@ -5893,7 +6051,7 @@ mod tests {
         }
         let due = q.due(1, 100);
         assert_eq!(due.len(), 4);
-        // The card is full: slots 20 and 21 are held back until frame 101.
+        // The card is full: slots 20 and 21 wait for a wake or room.
         for &(index, write) in due.iter().filter(|d| d.0 < 22) {
             q.hold(index, write);
         }
@@ -5901,8 +6059,8 @@ mod tests {
         assert!(!now.contains(&20) && !now.contains(&21));
         assert!(now.contains(&22) && now.contains(&23));
         assert_eq!(q.census(2)[2], 0, "held slots do not wait for their memory");
-        // Due again at their frame, in the order they had.
-        assert_eq!(q.due(101, 100), due);
+        // Time alone does not release held slots.
+        assert_eq!(q.due(101, 100), q.due(2, 100));
         // Slot 21 is written again while held: due as written.
         q.written(21, 3, 0, false);
         assert!(q.due(3, 100).iter().any(|d| d.0 == 21));
@@ -5911,6 +6069,27 @@ mod tests {
         assert_eq!(q.room(5), 1);
         assert!(q.due(5, 100).iter().any(|d| d.0 == 20));
         assert_eq!(q.room(6), 0);
+    }
+
+    #[test]
+    fn held_texture_slots_wake_once_per_frame_and_on_material_demand() {
+        let mut q = TextureQueue::default();
+        for i in 0..240 {
+            q.written(i, 1, 0, false);
+            q.hold(i, q.writes);
+        }
+        q.wake(2, false, &[]);
+        assert_eq!(q.held.len(), 240 - 32);
+        q.wake(2, true, &[(239, 239)]);
+        assert_eq!(q.held.len(), 240 - 32, "stale request and same frame");
+        q.wake(2, false, &[(239, 240)]);
+        assert!(!q.held.contains_key(&239));
+        q.wake(3, true, &[]);
+        assert_eq!(q.held.len(), 240 - 33 - 192);
+        q.wake(4, false, &[]);
+        assert!(q.held.is_empty());
+        assert!(q.sleepers.is_empty());
+        assert_eq!(q.due(4, 240).len(), 240);
     }
 
     /// Textures of which only the smallest levels are held, packed into

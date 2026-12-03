@@ -494,8 +494,38 @@ fn merged(a: PadState, b: PadState) -> PadState {
 /// when a pad was switched on, it showed its controller-disconnected screen
 /// until the pad was off again. It also keeps a pad the host lists twice (its
 /// own slot and a remapper's) from being two players.
+fn parse_one_pad(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_none_or(|v| v != "0")
+}
+
 fn one_pad() -> bool {
-    std::env::var_os("VICTORY_ONE_PAD").is_some_and(|v| v == "1")
+    parse_one_pad(std::env::var_os("VICTORY_ONE_PAD").as_deref())
+}
+
+/// `pad` with the sticks and triggers the keys hold (`keyboard_events::held_axes`):
+/// each the one further from rest, the mouse's or the keys'.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn with_held_axes(pad: PadState, [lx, ly, rx, ry, lt, rt]: [f32; 6]) -> PadState {
+    let further = |a: f32, b: f32| if b.abs() > a.abs() { b } else { a };
+    PadState {
+        left_x: further(pad.left_x, lx),
+        left_y: further(pad.left_y, ly),
+        right_x: further(pad.right_x, rx),
+        right_y: further(pad.right_y, ry),
+        left_trigger: pad.left_trigger.max(lt),
+        right_trigger: pad.right_trigger.max(rt),
+        ..pad
+    }
+}
+
+/// The d-pad of the arrow keys that are down (in play, with
+/// `keyboard_events::arrows_are_dpad`).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn arrows_dpad(keys: &[KeyState]) -> u32 {
+    [(0x25u8, LEFT), (0x26, UP), (0x27, RIGHT), (0x28, DOWN)]
+        .into_iter()
+        .filter(|&(vk, _)| keys.iter().any(|k| k.virtual_key == vk))
+        .fold(0, |bits, (_, bit)| bits | bit)
 }
 
 #[repr(C)]
@@ -971,7 +1001,15 @@ impl State {
             }
 
             let mut pad = PadState::default();
-            if in_menu {
+            // The wheel first: opened where walking is off, the menu flag
+            // goes down at the next look (`keyboard_events::context`, every
+            // 50 ms), and meanwhile the mouse would step as in a menu.
+            if in_wheel {
+                self.menu_stepper.clear();
+                let (wx, wy) = self.wheel_stick.step(nm.raw, mouse::sensitivity());
+                pad.right_x = wx;
+                pad.right_y = wy;
+            } else if in_menu {
                 self.wheel_stick.clear();
                 if in_map {
                     self.menu_stepper.clear();
@@ -982,18 +1020,16 @@ impl State {
                 } else {
                     pad.buttons |= self.menu_stepper.step(now, nm.raw);
                 }
-            } else if in_wheel {
-                self.menu_stepper.clear();
-                let (wx, wy) = self.wheel_stick.step(nm.raw, mouse::sensitivity());
-                pad.right_x = wx;
-                pad.right_y = wy;
             } else {
                 self.menu_stepper.clear();
                 self.wheel_stick.clear();
                 pad.right_x = nm.stick[0];
                 pad.right_y = nm.stick[1];
+                if victory_loader::keyboard_events::arrows_are_dpad() {
+                    pad.buttons |= arrows_dpad(&keys);
+                }
             }
-            pad
+            with_held_axes(pad, victory_loader::keyboard_events::held_axes())
         } else if mouse::enabled() {
             self.steer.smooth(mouse::read(&keys), now, key_steer_ms())
         } else {
@@ -1813,7 +1849,10 @@ mod host {
                     .find(|id| !self.hid_slots.contains(&Some(*id)))
             });
             self.hid_slots[slot] = id;
-            connected.into_iter().find(|&(c, _)| Some(c) == id).map(|(_, pad)| pad)
+            connected
+                .into_iter()
+                .find(|&(c, _)| Some(c) == id)
+                .map(|(_, pad)| pad)
         }
     }
 
@@ -1849,6 +1888,11 @@ mod host {
                     }
                 }
             }
+            // A benchmark's Enter is also the first pad's A: with a pad
+            // connected the start screen listens to it.
+            if slot == 0 && victory_core::bench::presses_enter() {
+                pad.buttons |= A;
+            }
             Some(pad)
         }
 
@@ -1866,6 +1910,10 @@ mod host {
                     .filter(|&vk| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0)
                     .collect();
                 down.extend(held);
+            }
+            // A benchmark run gets past the start screens by itself.
+            if victory_core::bench::presses_enter() && !down.contains(&0x0D) {
+                down.push(0x0D);
             }
             down.into_iter()
                 .map(|vk| KeyState {
@@ -2024,29 +2072,34 @@ mod host {
     /// Debugging aid: `VICTORY_KEYS=<seconds>:<key>,...` holds each key for
     /// 0.2 s that long after input starts (`<from>-<to>:<key>`: all that
     /// time), with or without focus. A key is a
-    /// letter, a digit, or `Enter`, `Esc`, `Tab`, `Back`, `Up`, `Down`,
+    /// letter, a digit, or `Enter`, `Esc`, `Tab`, `Back`, `Space`, `Shift`, `Up`, `Down`,
     /// `Left`, `Right` (the stand-in pad's table maps them to buttons).
     #[cfg(feature = "diagnostics")]
     fn scripted() -> Vec<u8> {
         type Keys = Vec<(Duration, Duration, u8)>;
+        fn vk(key: &str) -> Option<u8> {
+            Some(match key.trim() {
+                "Enter" => 0x0D,
+                "Esc" => 0x1B,
+                "Tab" => 0x09,
+                "Back" => 0x08,
+                "Space" => 0x20,
+                "Shift" => 0xA0,
+                "Up" => 0x26,
+                "Down" => 0x28,
+                "Left" => 0x25,
+                "Right" => 0x27,
+                k if k.len() == 1 && k.as_bytes()[0].is_ascii_alphanumeric() => {
+                    k.as_bytes()[0].to_ascii_uppercase()
+                }
+                _ => return None,
+            })
+        }
         fn parse(name: &str) -> Keys {
             let list = std::env::var(name).unwrap_or_default();
             let keys = list.split(',').filter_map(|entry| {
                 let (at, key) = entry.split_once(':')?;
-                let vk = match key.trim() {
-                    "Enter" => 0x0D,
-                    "Esc" => 0x1B,
-                    "Tab" => 0x09,
-                    "Back" => 0x08,
-                    "Up" => 0x26,
-                    "Down" => 0x28,
-                    "Left" => 0x25,
-                    "Right" => 0x27,
-                    k if k.len() == 1 && k.as_bytes()[0].is_ascii_alphanumeric() => {
-                        k.as_bytes()[0].to_ascii_uppercase()
-                    }
-                    _ => return None,
-                };
+                let vk = vk(key)?;
                 let time = |t: &str| Duration::try_from_secs_f64(t.trim().parse().ok()?).ok();
                 let (from, to) = match at.split_once('-') {
                     Some((from, to)) => (time(from)?, time(to)?),
@@ -2063,6 +2116,25 @@ mod host {
                 parse("VICTORY_KEYS_WORLD"),
             )
         });
+        // `VICTORY_KEYS_FILE=<path>`: the keys named in that file (by
+        // whitespace) are held for as long as they are there; read at most
+        // every 30 ms. Drives a running game from a shell, by hand.
+        static FILE: LazyLock<Option<std::path::PathBuf>> =
+            LazyLock::new(|| std::env::var_os("VICTORY_KEYS_FILE").map(Into::into));
+        static FROM_FILE: Mutex<(Option<Instant>, Vec<u8>)> = Mutex::new((None, Vec::new()));
+        let mut held = Vec::new();
+        if let Some(path) = &*FILE {
+            let mut from = FROM_FILE.lock().unwrap_or_else(PoisonError::into_inner);
+            if from.0.is_none_or(|at| at.elapsed() >= Duration::from_millis(30)) {
+                from.0 = Some(Instant::now());
+                from.1 = std::fs::read_to_string(path)
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .filter_map(vk)
+                    .collect();
+            }
+            held.clone_from(&from.1);
+        }
         let (start, boot, world) = &*SCRIPT;
         let (now, keys) = if !world.is_empty()
             && let Some(t) = victory_gpu::frame::scripted_world()
@@ -2071,10 +2143,12 @@ mod host {
         } else {
             (start.elapsed(), boot)
         };
-        keys.iter()
-            .filter(|&&(from, to, _)| (from..to).contains(&now))
-            .map(|&(_, _, vk)| vk)
-            .collect()
+        held.extend(
+            keys.iter()
+                .filter(|&&(from, to, _)| (from..to).contains(&now))
+                .map(|&(_, _, vk)| vk),
+        );
+        held
     }
 
     /// Whether pads are read only while our window has focus
@@ -2427,6 +2501,45 @@ mod tests {
         assert_eq!(current(hub, GAMEPAD_KIND, KEYBOARD), Err(READING_NOT_FOUND));
     }
 
+    /// The keys' axes go into the stand-in's reading where they are further
+    /// from rest than the mouse's; its buttons stay as they were.
+    #[test]
+    fn held_axes_join_the_stand_in() {
+        let mouse = PadState {
+            buttons: A,
+            right_x: 0.4,
+            left_trigger: 0.2,
+            ..Default::default()
+        };
+        let pad = with_held_axes(mouse, [1.0, -0.5, 0.1, 0.0, 0.0, 1.0]);
+        assert_eq!(
+            pad,
+            PadState {
+                buttons: A,
+                left_x: 1.0,
+                left_y: -0.5,
+                right_x: 0.4,
+                right_y: 0.0,
+                left_trigger: 0.2,
+                right_trigger: 1.0,
+            }
+        );
+        assert_eq!(with_held_axes(mouse, [0.0; 6]), mouse);
+    }
+
+    /// The arrow keys down press the d-pad's buttons, nothing else does.
+    #[test]
+    fn arrow_keys_are_the_dpad() {
+        let k = |vk: u8| KeyState {
+            virtual_key: vk,
+            ..Default::default()
+        };
+        assert_eq!(arrows_dpad(&[]), 0);
+        assert_eq!(arrows_dpad(&[k(0x26)]), UP);
+        assert_eq!(arrows_dpad(&[k(0x28), k(b'W')]), DOWN);
+        assert_eq!(arrows_dpad(&[k(0x25), k(0x27), k(0x26)]), LEFT | RIGHT | UP);
+    }
+
     #[test]
     fn a_host_pad_feeds_the_one_pad_which_never_goes() {
         let (hub, host) = fake_with(true);
@@ -2712,5 +2825,13 @@ mod tests {
         host.lock().unwrap().pads[0] = None;
         hub.poll();
         assert_eq!(host.lock().unwrap().mouse_active_log.last(), Some(&true));
+    }
+
+    #[test]
+    fn one_pad_is_on_by_default_and_disabled_only_by_zero() {
+        use std::ffi::OsStr;
+        assert!(parse_one_pad(None));
+        assert!(parse_one_pad(Some(OsStr::new("1"))));
+        assert!(!parse_one_pad(Some(OsStr::new("0"))));
     }
 }

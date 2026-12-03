@@ -93,7 +93,11 @@ fn save(path: &Path, name: &str, blob: &[u8], durable: bool) -> io::Result<()> {
         f.write_all(name.as_bytes())?;
         f.write_all(blake3::hash(blob).as_bytes())?;
         f.write_all(blob)?;
-        if durable {
+        // A sync per file made preparation wait on the disk: on btrfs over
+        // LUKS the 94,000 pipelines' fsyncs held workers in the log commit
+        // with the processors half idle. A file the power cut short fails
+        // its hash on load and is made again (VICTORY_WARM_SYNC=1: as before).
+        if durable && sync_each() {
             f.sync_all()?;
         }
         drop(f);
@@ -103,6 +107,11 @@ fn save(path: &Path, name: &str, blob: &[u8], durable: bool) -> io::Result<()> {
         let _ = std::fs::remove_file(tmp);
     }
     result
+}
+
+fn sync_each() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VICTORY_WARM_SYNC").is_ok_and(|v| v == "1"))
 }
 
 /// A file for [`save_later`]'s thread, or a request to say when all those
@@ -315,11 +324,23 @@ pub(super) fn pipeline(
     Ok(pso)
 }
 
+/// Processes that make the pipelines before the game: two thirds of the
+/// logical processors, as `victory warm` takes by itself, at most 16 and as
+/// many as the memory takes (768 MiB each beside 8 GiB). Half of them, at
+/// most 10, left a 24-thread i7-13700K 38% idle for the half hour a new
+/// translator takes (2026-12-02: 7,000 of 94,839 in 170 s, workers at 100%).
 pub(super) fn jobs() -> usize {
+    // VICTORY_WARM_JOBS=<n>: that many, 1 to 64, whatever the memory says.
+    if let Some(n) = std::env::var("VICTORY_WARM_JOBS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+    {
+        return n.clamp(1, 64);
+    }
     let cpus = std::thread::available_parallelism().map_or(2, |n| n.get());
     let memory = crate::host::available_physical_ram()
         .map_or(4, |n| (n.saturating_sub(8 << 30) / (768 << 20)) as usize);
-    memory.min(cpus / 2).clamp(1, 10)
+    memory.min(cpus * 2 / 3).clamp(1, 16)
 }
 
 pub(super) fn warm() -> io::Result<()> {
