@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T08:10:14Z",
+  "generated_at": "2026-12-03T08:12:23Z",
   "counts": {
     "total_open_scanned": 901,
     "gate_passing_candidates": 431,
@@ -2670,6 +2670,41 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1113,
+      "title": "D3D12.X: only a title's run reads and writes used-pipelines.txt",
+      "url": "https://github.com/xcl-dev/xcl/pull/1113",
+      "author": "einfachama",
+      "base": "main",
+      "head_sha": "9e4ff7607ae6c0451cf3756ccca8ac584f424476",
+      "updated_at": "2026-12-03T08:11:01Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:shaders",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the suite and confirm used-pipelines.txt is unchanged after test runs, then confirm a title run still reads and writes it. Check that used-shaders.txt behaves the same.",
+      "red_flags": [
+        "The PR description is truncated mid-sentence, so the boot() ordering it relies on is not fully specified.",
+        "The new test depends on XCL_PSO_AHEAD and XCL_DXIL_CACHE being read once per process, so it must stay the only test in its binary.",
+        "used-shaders.txt shares the same gate, but the new test does not cover it and its effect is unmeasured on current main."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 974,
       "title": "kbm: the window takes the cursor when it has the focus at attach",
       "url": "https://github.com/xcl-dev/xcl/pull/974",
@@ -4900,39 +4935,6 @@
       "red_flags": [
         "The final hardware test (tiled_texture_pool_allows_both_texture_classes) is truncated mid-line in the diff, so its assertions cannot be revi",
         "Fallback triggers only on E_INVALIDARG; other rejections of DENY_BUFFERS return an error with no retry."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1113,
-      "title": "D3D12.X: only a title's run reads and writes used-pipelines.txt",
-      "url": "https://github.com/xcl-dev/xcl/pull/1113",
-      "author": "einfachama",
-      "base": "main",
-      "head_sha": "9e4ff7607ae6c0451cf3756ccca8ac584f424476",
-      "updated_at": "2026-12-03T03:24:48Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:shaders",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the suite and confirm used-pipelines.txt is unchanged after test runs, then confirm a title run still reads and writes it. Check that used-shaders.txt behaves the same.",
-      "red_flags": [
-        "The PR description is truncated mid-sentence, so the boot() ordering it relies on is not fully specified.",
-        "The new test depends on XCL_PSO_AHEAD and XCL_DXIL_CACHE being read once per process, so it must stay the only test in its binary.",
-        "used-shaders.txt shares the same gate, but the new test does not cover it and its effect is unmeasured on current main."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
