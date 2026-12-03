@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T06:13:26Z",
+  "generated_at": "2026-12-03T06:14:58Z",
   "counts": {
     "total_open_scanned": 894,
     "gate_passing_candidates": 431,
@@ -1720,6 +1720,39 @@
         "The diff is truncated, so not every changed fixture call site could be verified.",
         "A named adapter that is absent produces a skip, which could hide missing GPU coverage in CI.",
         "The PR relies on the test-only label to skip the smoke pair even though list_x.rs is counted as a runtime file."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2858,
+      "title": "D3D12.X: the depth bias of a 16-bit depth buffer is in 24-bit units",
+      "url": "https://github.com/xcl-dev/xcl/pull/2858",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "c3467c18e0cccebd224e0ee3c260d3fa3bead52f",
+      "updated_at": "2026-12-03T06:13:41Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "On a D16_UNORM_S8_UINT-backed depth buffer, confirm constant depth bias is applied 256x stronger on PC, via both RSSetDepthBias and pipeline rasterizer state. Other depth formats should be unchanged.",
+      "red_flags": [
+        "Diff is truncated; the pipeline-stream RASTERIZER1/2 scaling and the patched-PSO fallback cannot be fully verified.",
+        "Leftover empty `if try_native_depth_bias(...) {}` blocks after removing the native_bias assignments; should be cleaned up or simplified.",
+        "Changes PSO creation and dynamic depth bias state tracking, so regressions could affect rendering on any title using biased depth buffers."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4087,37 +4120,6 @@
         "Diff is truncated mid-test; the index file lock and the remaining unit tests cannot be reviewed from the excerpt",
         "No eviction and a 32 GiB default cap could fill disk without warning",
         "Cache validity depends only on path, size and mtime; same-mtime content changes or CACHE_VERIFY=0 could serve stale bytes"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2858,
-      "title": "D3D12.X: the depth bias of a 16-bit depth buffer is in 24-bit units",
-      "url": "https://github.com/xcl-dev/xcl/pull/2858",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "c3467c18e0cccebd224e0ee3c260d3fa3bead52f",
-      "updated_at": "2026-12-03T05:57:27Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "On a D16_UNORM_S8_UINT-backed depth buffer, confirm constant depth bias is applied 256x stronger on PC, via both RSSetDepthBias and pipeline rasterizer state. Other depth formats should be unchanged.",
-      "red_flags": [
-        "Diff is truncated; the pipeline-stream RASTERIZER1/2 scaling and the patched-PSO fallback cannot be fully verified.",
-        "Leftover empty `if try_native_depth_bias(...) {}` blocks after removing the native_bias assignments; should be cleaned up or simplified.",
-        "Changes PSO creation and dynamic depth bias state tracking, so regressions could affect rendering on any title using biased depth buffers."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
