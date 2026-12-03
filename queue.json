@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T13:24:08Z",
+  "generated_at": "2026-12-03T13:25:34Z",
   "counts": {
     "total_open_scanned": 899,
     "gate_passing_candidates": 436,
-    "needing_tests": 164,
+    "needing_tests": 163,
     "ready_to_merge": 15,
-    "llm_cached": 164,
-    "llm_calls_this_run": 1
+    "llm_cached": 163,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -1893,6 +1893,40 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 2827,
+      "title": "Recompiler: a program's HLSL has only the prelude functions it reaches",
+      "url": "https://github.com/xcl-dev/xcl/pull/2827",
+      "author": "Alox0099",
+      "base": "main",
+      "head_sha": "a59afc8dc572c6a7da8a1265f81267a44cf7b8c4",
+      "updated_at": "2026-12-03T13:24:17Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Confirm the emitted DXIL is unchanged for a sample of programs while their HLSL shrinks, and that no program fails to compile after its preludes are trimmed. Run the new prelude split and reachability unit tests.",
+      "red_flags": [
+        "Test diff is truncated mid-statement ('prelude_items(PRELUDE).it'), so the full-prelude test may not compile or assert anything as written.",
+        "Claim that DXC drops unreached functions so DXIL is unchanged is not shown across the retail pack; a missed dependency would fail compilatio",
+        "Prelude is rebuilt from text by splitting on braces and comments; the split's exact-reassembly test covers only the two current preludes, so"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 2791,
       "title": "Tests: add AMD vs NVIDIA D3D12 tiling, budget, and pipeline memory parity suite",
       "url": "https://github.com/xcl-dev/xcl/pull/2791",
@@ -3424,7 +3458,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "cecb518680e7d199b14cc9c30eb67f1c330d788f",
-      "updated_at": "2026-12-03T13:10:53Z",
+      "updated_at": "2026-12-03T13:22:46Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4569,38 +4603,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 2827,
-      "title": "Recompiler: a program's HLSL has only the prelude functions it reaches",
-      "url": "https://github.com/xcl-dev/xcl/pull/2827",
-      "author": "Alox0099",
-      "base": "main",
-      "head_sha": "a59afc8dc572c6a7da8a1265f81267a44cf7b8c4",
-      "updated_at": "2026-12-03T13:14:36Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Confirm the emitted DXIL is unchanged for a sample of programs while their HLSL shrinks, and that no program fails to compile after its preludes are trimmed. Run the new prelude split and reachability unit tests.",
-      "red_flags": [
-        "Test diff is truncated mid-statement ('prelude_items(PRELUDE).it'), so the full-prelude test may not compile or assert anything as written.",
-        "Claim that DXC drops unreached functions so DXIL is unchanged is not shown across the retail pack; a missed dependency would fail compilatio",
-        "Prelude is rebuilt from text by splitting on braces and comments; the split's exact-reassembly test covers only the two current preludes, so"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 2814,
       "title": "Direct DXIL: reject directed f32 rounding on ENC_VINTRP interpolation",
       "url": "https://github.com/xcl-dev/xcl/pull/2814",
@@ -4631,37 +4633,6 @@
       "red_flags": [
         "Hoisting the f32_round_unsupported check into Lw::inst applies it to every encoding, not only VOP paths. Non-VALU encodings that previously ",
         "The test's VOP3 operands reference V and V+1, and the controls use mixed slice and array types. These definitions are not visible in the dif"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2748,
-      "title": "D3D12.X: a device hang names Windows' GPU timeout when it was one",
-      "url": "https://github.com/xcl-dev/xcl/pull/2748",
-      "author": "Raul-Paiva",
-      "base": "main",
-      "head_sha": "86ca095ac3ee7e5c1f48e80ef68a9277114cf63c",
-      "updated_at": "2026-12-01T20:24:24Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Start the title and confirm the log states the TdrDelay/TdrLevel values in effect. After a DEVICE_HUNG or DEVICE_RESET removal, confirm the log reports whether a Display 4101 event was found.",
-      "red_flags": [
-        "Test file is truncated mid-function (a_query_windows_refuses_is_told_apart), so the crate may not compile as submitted.",
-        "Tests call crate::gpu::recomp::runner::skip_test, which is not in the changed files and may not exist.",
-        "removal_note can block the removal path for up to the caller-supplied wait while polling the System log."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
