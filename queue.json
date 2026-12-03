@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T14:35:23Z",
+  "generated_at": "2026-12-03T14:42:03Z",
   "counts": {
     "total_open_scanned": 901,
-    "gate_passing_candidates": 440,
-    "needing_tests": 167,
+    "gate_passing_candidates": 441,
+    "needing_tests": 168,
     "ready_to_merge": 15,
-    "llm_cached": 167,
+    "llm_cached": 168,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -1557,6 +1557,41 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3591,
+      "title": "Recompiler: pixel shaders run through execz skips with EXEC 0 on NVIDIA",
+      "url": "https://github.com/xcl-dev/xcl/pull/3591",
+      "author": "Royalflamejlh",
+      "base": "main",
+      "head_sha": "f4413ddb3b5423acdefe02f3fdba2a2c9fc51c62",
+      "updated_at": "2026-12-03T14:40:30Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:shaders",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "On an NVIDIA adapter, confirm pixel waves whose pixels all take an s_cbranch_execz skip are fully written (no clear-colour pixels). On other adapters, or with XCL_PS_SKIP_RUN_THROUGH=0, output should match the prior beha",
+      "red_flags": [
+        "Diff and description are truncated mid-sentence (ps_masks.rs body cut off at 'pu'; lower.rs note ends at 'is not t'), so the full change can",
+        "device_adapter() creates a DXGI factory and a probe D3D12 device at shader translation time, adding side effects to the recompiler path.",
+        "NVIDIA detection falls back to a substring match on the adapter name, which can misclassify adapters that report a different vendor id."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3584,
       "title": "Recompiler: float16 params reach the PS as the floats of their halves",
       "url": "https://github.com/xcl-dev/xcl/pull/3584",
@@ -3087,7 +3122,7 @@
       "author": "jeroenhaentjens",
       "base": "main",
       "head_sha": "eced294121156fa9a83b0c1ca7e48155ba3a35ce",
-      "updated_at": "2026-12-03T14:25:21Z",
+      "updated_at": "2026-12-03T14:33:53Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3323,7 +3358,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "e2a4128c6166d61a3f256cc0952bb5af51ecac90",
-      "updated_at": "2026-12-03T14:08:53Z",
+      "updated_at": "2026-12-03T14:40:38Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",

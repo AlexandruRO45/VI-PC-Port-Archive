@@ -1532,6 +1532,19 @@
       "test_tier": 3,
       "testing_hint": "Verify float16 PS inputs interpolate per half for both flag-1 (one half per dword) and flag-3 (packed) params across direct and HLSL VS/PS pairings, with DXC present. Confirm unset halves read 0."
     },
+    "3591:f4413ddb3b5423acdefe02f3fdba2a2c9fc51c62": {
+      "gpu_targets": [
+        "nvidia"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff and description are truncated mid-sentence (ps_masks.rs body cut off at 'pu'; lower.rs note ends at 'is not t'), so the full change can",
+        "device_adapter() creates a DXGI factory and a probe D3D12 device at shader translation time, adding side effects to the recompiler path.",
+        "NVIDIA detection falls back to a substring match on the adapter name, which can misclassify adapters that report a different vendor id."
+      ],
+      "test_tier": 3,
+      "testing_hint": "On an NVIDIA adapter, confirm pixel waves whose pixels all take an s_cbranch_execz skip are fully written (no clear-colour pixels). On other adapters, or with XCL_PS_SKIP_RUN_THROUGH=0, output should match the prior beha"
+    },
     "3594:26f4331469fb1a1709e77607612f5d6176e59dca": {
       "gpu_targets": [
         "nvidia",
