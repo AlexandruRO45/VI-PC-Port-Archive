@@ -62,6 +62,10 @@ $settings = @{
     # Descriptor heaps' records
     VICTORY_HEAP_SYNC_FIRST = '1'; VICTORY_SYNC_IN_PLACE = '1'; VICTORY_SPANS_QUICK = '1'; VICTORY_SYNC_FINE = '1'
     VICTORY_HEAP_SYNC_AT_SUBMIT = '1'
+    # Keep the buffer range covered by each host copy up to date as the heap's slots change, instead of making
+    # the spans again from the slots at every pass (After ProjectLeonida/mandy d367675c7: frame median -1.6 ms
+    # standing on an RTX 4060 Ti, about -5 ms walking on an RX 6800).
+    VICTORY_INDEX_HEAP_SPANS = '1'
     # The layer's own threads that a frame waits for run above normal priority (one run each: heavy scene frame time
     # mean 37.2 -> 36.6 ms, worst second 74.8 -> 63.8, median unchanged)
     VICTORY_HELPER_PRIORITY = '1'
