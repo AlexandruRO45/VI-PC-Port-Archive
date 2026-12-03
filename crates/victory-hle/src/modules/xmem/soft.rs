@@ -1840,29 +1840,34 @@ fn read_write(title: usize, host: *mut u8, len: usize, write: bool) -> bool {
 /// with a B-tree range cursor, deduplicates `Arc<Section>` clones, coalesces
 /// physically contiguous copies/zeros, and runs the copies after releasing
 /// [`TABLE`]. Returns the leading byte count handled before any missing page.
-fn read_write_run(title: usize, host: *mut u8, len: usize, write: bool) -> usize {
-    if len == 0 {
-        return 0;
-    }
+enum RunOp {
+    Zero { dst_off: usize, bytes: usize },
+    Copy { src: usize, dst_off: usize, bytes: usize },
+    MapFallback { slice: Slice, within: usize, dst_off: usize, bytes: usize },
+}
+
+thread_local! {
+    static RUN_SCRATCH: std::cell::RefCell<(Vec<std::sync::Arc<super::Section>>, Vec<RunOp>)> =
+        const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+}
+
+fn read_write_run_with(
+    title: usize,
+    host: *mut u8,
+    len: usize,
+    write: bool,
+    sections: &mut Vec<std::sync::Arc<super::Section>>,
+    ops: &mut Vec<RunOp>,
+) -> usize {
+    sections.clear();
+    ops.clear();
     let end = match title.checked_add(len) {
         Some(e) => e,
         None => return 0,
     };
     let first_page = title - title % PAGE;
     let last_page = (end - 1) - (end - 1) % PAGE;
-    if first_page == last_page {
-        return if read_write(title, host, len, write) { len } else { 0 };
-    }
-
-    enum Op {
-        Zero { dst_off: usize, bytes: usize },
-        Copy { src: usize, dst_off: usize, bytes: usize },
-        MapFallback { slice: Slice, within: usize, dst_off: usize, bytes: usize },
-    }
-
     let on_wine = super::on_wine();
-    let mut sections: Vec<std::sync::Arc<super::Section>> = Vec::new();
-    let mut ops: Vec<Op> = Vec::new();
     let mut zero_pages = 0u64;
     let mut handled = 0usize;
 
@@ -1885,10 +1890,10 @@ fn read_write_run(title: usize, host: *mut u8, len: usize, write: bool) -> usize
             if !write && !committed {
                 zero_pages += 1;
                 match ops.last_mut() {
-                    Some(Op::Zero { dst_off, bytes: prev }) if *dst_off + *prev == handled => {
+                    Some(RunOp::Zero { dst_off, bytes: prev }) if *dst_off + *prev == handled => {
                         *prev += bytes;
                     }
-                    _ => ops.push(Op::Zero { dst_off: handled, bytes }),
+                    _ => ops.push(RunOp::Zero { dst_off: handled, bytes }),
                 }
             } else if let Some(at) = slice.section.window(slice.index, 1) {
                 if !sections
@@ -1899,15 +1904,15 @@ fn read_write_run(title: usize, host: *mut u8, len: usize, write: bool) -> usize
                 }
                 let src = at + within;
                 match ops.last_mut() {
-                    Some(Op::Copy { src: psrc, dst_off, bytes: prev })
+                    Some(RunOp::Copy { src: psrc, dst_off, bytes: prev })
                         if *psrc + *prev == src && *dst_off + *prev == handled =>
                     {
                         *prev += bytes;
                     }
-                    _ => ops.push(Op::Copy { src, dst_off: handled, bytes }),
+                    _ => ops.push(RunOp::Copy { src, dst_off: handled, bytes }),
                 }
             } else {
-                ops.push(Op::MapFallback {
+                ops.push(RunOp::MapFallback {
                     slice: slice.clone(),
                     within,
                     dst_off: handled,
@@ -1926,13 +1931,14 @@ fn read_write_run(title: usize, host: *mut u8, len: usize, write: bool) -> usize
         count(12, zero_pages);
     }
 
-    for op in ops {
+    let mut result = handled;
+    for op in ops.drain(..) {
         match op {
-            Op::Zero { dst_off, bytes } => {
+            RunOp::Zero { dst_off, bytes } => {
                 // SAFETY: `dst_off + bytes <= len`; caller guarantees `host` is writable.
                 unsafe { host.add(dst_off).write_bytes(0, bytes) };
             }
-            Op::Copy { src, dst_off, bytes } => {
+            RunOp::Copy { src, dst_off, bytes } => {
                 // SAFETY: `sections` keeps each section's permanent window alive for the copy.
                 unsafe {
                     if write {
@@ -1942,9 +1948,10 @@ fn read_write_run(title: usize, host: *mut u8, len: usize, write: bool) -> usize
                     }
                 }
             }
-            Op::MapFallback { slice, within, dst_off, bytes } => {
+            RunOp::MapFallback { slice, within, dst_off, bytes } => {
                 let Some(mut view) = super::View::map(&slice, 1) else {
-                    return dst_off;
+                    result = dst_off;
+                    break;
                 };
                 // SAFETY: `view` is a live single-page mapping; `within + bytes <= PAGE`.
                 unsafe {
@@ -1958,8 +1965,33 @@ fn read_write_run(title: usize, host: *mut u8, len: usize, write: bool) -> usize
             }
         }
     }
-    drop(sections);
-    handled
+    ops.clear();
+    sections.clear();
+    result
+}
+
+fn read_write_run(title: usize, host: *mut u8, len: usize, write: bool) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let end = match title.checked_add(len) {
+        Some(e) => e,
+        None => return 0,
+    };
+    let first_page = title - title % PAGE;
+    let last_page = (end - 1) - (end - 1) % PAGE;
+    if first_page == last_page {
+        return if read_write(title, host, len, write) { len } else { 0 };
+    }
+    RUN_SCRATCH.with(|cell| {
+        if let Ok(mut guard) = cell.try_borrow_mut() {
+            let (sections, ops) = &mut *guard;
+            read_write_run_with(title, host, len, write, sections, ops)
+        } else {
+            let (mut sections, mut ops) = (Vec::new(), Vec::new());
+            read_write_run_with(title, host, len, write, &mut sections, &mut ops)
+        }
+    })
 }
 
 /// For the copier's line: what the table did since the last one.

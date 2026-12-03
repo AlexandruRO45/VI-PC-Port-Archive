@@ -202,8 +202,8 @@ static WAITING: Bits = Bits::new();
 /// making the answers of the guards and the stamps into one ([`merge`], an
 /// ordered map of both, made and taken apart each time) took 4.8 ms more.
 /// Only "no" is answered without the lock: "yes" goes on as before.
-fn bits_first() -> bool {
-    crate::toggled!("VICTORY_SOFT_BITS")
+const fn bits_first() -> bool {
+    true
 }
 
 /// Ranges of more pages than this are not looked at by the bits (the whole
@@ -1038,6 +1038,65 @@ fn guard_views(start: usize, end: usize, told: bool) {
     }
     note_stamped(&open, Seen::Open);
     settle(&waiting, |page| open.contains(&page));
+}
+
+/// Bulk version of [`guard_views`] (`told = true`) over many `[start, end)`
+/// spans at once (called from `Batch::refresh_spans` before fanning out to
+/// refresh workers): merges touching spans, collects waiting pages once, and
+/// issues ONE coalesced `watch::guard_soft_aliases_ranges` call so contiguous
+/// 64 KiB page-pool blocks share a single `VirtualProtect` TLB shootdown and
+/// refresh workers do not race for `BUSY` claims on overlapping pool blocks.
+pub(crate) fn guard_views_ranges(ranges: &[(usize, usize)]) {
+    if !ANY.load(Ordering::Acquire) || ranges.is_empty() || every_time() {
+        return;
+    }
+    let mut page_ranges: Vec<(usize, usize)> = ranges
+        .iter()
+        .filter(|&&(s, e)| s < e)
+        .map(|&(s, e)| (s / PAGE, e.div_ceil(PAGE)))
+        .collect();
+    if page_ranges.is_empty() {
+        return;
+    }
+    page_ranges.sort_unstable();
+    let mut w = 0usize;
+    for r in 1..page_ranges.len() {
+        if page_ranges[r].0 <= page_ranges[w].1 {
+            page_ranges[w].1 = page_ranges[w].1.max(page_ranges[r].1);
+        } else {
+            w += 1;
+            page_ranges[w] = page_ranges[r];
+        }
+    }
+    page_ranges.truncate(w + 1);
+
+    // (Before the views are guarded: see [`waiting`].)
+    let mut waiting_all = Vec::new();
+    for &(first, last) in &page_ranges {
+        waiting_all.extend(waiting(first, last));
+    }
+    let (mut done, mut open) = (Vec::new(), Vec::new());
+    for (page, opened, covered) in crate::watch::guard_soft_aliases_ranges(ranges) {
+        if opened {
+            done.push(page / PAGE);
+        }
+        if !covered {
+            open.push(page / PAGE);
+        }
+    }
+    done.sort_unstable();
+    done.dedup();
+    open.sort_unstable();
+    open.dedup();
+    let guarded_by_another: Vec<usize> = waiting_all
+        .iter()
+        .map(|w| w.0)
+        .filter(|page| SOFT.get(*page) && done.binary_search(page).is_err() && open.binary_search(page).is_err())
+        .collect();
+    note(&guarded_by_another, Seen::Done);
+    note_stamped(&done, Seen::Done);
+    note_stamped(&open, Seen::Open);
+    settle(&waiting_all, |page| open.binary_search(&page).is_ok());
 }
 
 /// Before an answer about `[start, end)` ([`writes`], [`before_merge`]):

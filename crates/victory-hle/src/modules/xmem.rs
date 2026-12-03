@@ -1304,9 +1304,8 @@ impl Drop for Costed {
 /// could be mapped. A page took up to four calls (unmap, split, map,
 /// commit), twice: the title maps a page into its pool and then has the GPU
 /// map it into its tiled heap.
-fn lean() -> bool {
-    static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("VICTORY_MAP_LEAN").is_none_or(|v| v != "0"));
-    *ON
+const fn lean() -> bool {
+    true
 }
 
 /// The title's streaming thread runs below normal priority, as do sixteen
@@ -1318,11 +1317,6 @@ pub(crate) fn lift_thread() {
     use windows_sys::Win32::System::Threading::{
         GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
     };
-    static ON: LazyLock<bool> =
-        LazyLock::new(|| std::env::var_os("VICTORY_STREAM_PRIORITY").is_none_or(|v| v != "0"));
-    if !*ON {
-        return;
-    }
     // SAFETY: plain calls on this thread.
     unsafe {
         let thread = GetCurrentThread();

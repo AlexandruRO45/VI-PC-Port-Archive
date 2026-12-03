@@ -49,14 +49,10 @@ The code that runs is `c84dac9f`'s, kept as its own modules or branches:
   It does not use the thread of its own (`VICTORY_TEXBACK_ASIDE`), the
   tiling before the lock (`VICTORY_TEXBACK_TILE_FIRST`) or the no-wait
   (`VICTORY_TEXBACK_NOWAIT`).
-- `victory-gpu`'s caches from after 11:55 are off whatever their switches
-  say:
-  - read-back buffers are made for each read-back (`VICTORY_READ_BACK_POOL`,
-    `host.rs`);
-  - textures' mapped bytes are asked every time (`VICTORY_MAPPED_CACHE`,
-    `texture.rs`);
-  - lists' maps of table entries are let go with their list
-    (`VICTORY_MEMO_ROOMS`, `draw.rs`).
+- `victory-gpu`'s caches from after 11:55 are off on the legacy path:
+  - read-back buffers are made for each read-back (`host.rs`);
+  - textures' mapped bytes are asked every time (`texture.rs`);
+  - lists' maps of table entries are let go with their list (`draw.rs`).
 
 The GPU side's half of the soft page table (`crate::soft`) does nothing on
 this path: no page is ever put in the table.

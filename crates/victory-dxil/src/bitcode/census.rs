@@ -77,7 +77,7 @@ pub fn take(dxil: &[u8]) -> Option<Census> {
 
 /// Counts `m`, whose written form is `bitcode`, and keeps the result for
 /// [`take`].
-pub(crate) fn note(m: &Module, bitcode: &[u8]) {
+pub fn note(m: &Module, bitcode: &[u8]) {
     if !enabled() {
         return;
     }
@@ -114,7 +114,7 @@ fn kind(name: &str) -> usize {
 
 impl Module {
     /// The instructions [`Module::write`] writes, by kind.
-    pub(crate) fn census(&self) -> Census {
+    pub fn census(&self) -> Census {
         let k = |s: &str| KINDS.iter().position(|k| *k == s).expect("kind");
         let call_kind: Vec<usize> = self.funcs.iter().map(|f| kind(&f.name)).collect();
         let live = self.live();

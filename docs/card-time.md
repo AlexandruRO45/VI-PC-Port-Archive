@@ -362,8 +362,7 @@ build, uncapped so that a faster side shows):
 
 Every replay of capture-2 lost the card while loading, before a line was
 printed. The host layer makes its memory with `D3D12_HEAP_FLAG_CREATE_NOT_RESIDENT`
-and makes it resident on a queue of its own (`VICTORY_WAIT_RESIDENT`,
-`host.rs` `not_resident`); the replay made 712 of the capture's committed
+and makes it resident on a queue of its own (`host.rs` `not_resident`); the replay made 712 of the capture's committed
 textures with the recorded flags and never resident, so the first copy of the
 capture's contents into one (texture 17, 3840x2160) was a page fault, which
 hangs this card. The replay now drops the flag (`play.rs` `heap_flags`).

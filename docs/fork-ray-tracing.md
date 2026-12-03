@@ -106,7 +106,7 @@ after it was given them as an unordered access view.
 | `VICTORY_BVH_PROBE` | the title's calls of its builder DLL counted (builds and refits by level, triangles, instances, flags, copies, rehydrations), a line every 5 s; on with the builder, `0` off (`victory-hle` `bvh_probe.rs`) |
 | `VICTORY_RT_STAMPS=1` | timestamps around every builder and structure-reading dispatch in an ordinary run: the card's ms a frame of each, with the costliest programs, every 5 s (diagnostics; `host/rtstamps.rs`) |
 | `VICTORY_BVH_PAGE_REUSE=0` | the node test looks the second half of a 128-byte box node up in the directory again, as before (default: read through the first half's copy unless the node crosses a 64 KiB page; a translation change) |
-| `VICTORY_UPLOAD_LOW=0`, `VICTORY_LENT_HEAP=0` | lists' upload memory above 2^40, no view heap for lists without one, as before |
+| `VICTORY_UPLOAD_LOW=0` | lists' upload memory above 2^40, as before (view heaps for lists without one are now always lent) |
 
 Every ten seconds the log has a line "title memory by address: ..." with pages,
 dispatches, faults and what came.

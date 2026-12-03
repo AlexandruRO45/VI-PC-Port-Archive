@@ -509,7 +509,7 @@ Tests: `soft::tests::every_change_of_a_table_page_reaches_the_copies_and_the_tex
 checks each source end to end (a copy's asking, and the texture pass told).
 Keep it passing when a source is added.
 
-## Residency: the card's memory against the budget (`VICTORY_VRAM_POLICY`)
+## Residency: the card's memory against the budget (VRAM policy)
 
 **What the console does.** The title owns residency. Physical pages are
 mapped into its virtual ranges and taken out again by the title itself
@@ -539,8 +539,8 @@ textures the title fills 2,944 MB; card copies of buffers 762 MB, ray
 tracing arenas 80 MB; the rest 3,462 MB, of which the ledger noted 850 MB of
 the layer's other card buffers, leaving 2,617 MB the ledger did not note
 (the driver, 4,200 host pipelines, descriptor heaps, the swap chain, the
-upscaler's own textures). With `VICTORY_WAITING_AGAIN` making every texture
-written into a slot again, the targets were 4.3 GB in 1,170 copies against
+upscaler's own textures). Making every texture
+written into a slot again raised targets to 4.3 GB in 1,170 copies against
 2.6 GB in 734 without; the saved FSR profile (4K output) added 2.1 GB.
 
 **The design.** Three classes, each with its own rule:
@@ -557,10 +557,10 @@ written into a slot again, the targets were 4.3 GB in 1,170 copies against
 2. *Caches of title memory* (textures the title fills, in blocks): drained
    to a line under the budget as it is now (`VICTORY_VRAM_TARGET_PERCENT`,
    85; new textures are made up to `VICTORY_TEXTURE_ROOM_PERCENT`, 93, always
-   at least three points above it, `VICTORY_VRAM_GAP`), asked again within a tenth of a second of the system saying the
+   at least three points above it), asked again within a tenth of a second of the system saying the
    budget changed (`RegisterVideoMemoryBudgetChangeNotificationEvent`).
    Over the line, copies nothing holds go (`vram::plan`, `drain_order`):
-   with `VICTORY_VRAM_TITLE_FREES` first what the title let go of (memory not
+   first what the title let go of (memory not
    mapped any more, then changed since the copy was used, then the largest
    levels' pages gone), then the longest unused, the block deciding among
    copies of one age; and copies slots hold lose the levels the title let go
@@ -570,10 +570,10 @@ written into a slot again, the targets were 4.3 GB in 1,170 copies against
    nothing holds (`VICTORY_POOL_EVACUATE`); from 80 % on, the copies of
    whole sparse blocks that slots hold are replaced by copies cut from the
    fullest block with room, filled from the old one on the card, the slots
-   moving to them once filled (`VICTORY_POOL_REPACK`, `vram::repack_order`,
+   moving to them once filled (`vram::repack_order`,
    a block's bytes every half second).
-3. *Everything else the layer makes*: noted by maker in the ledger
-   (`VICTORY_VRAM_LEDGER`); what is made outside the layer (the swap
+3. *Everything else the layer makes*: noted by maker in the VRAM ledger;
+   what is made outside the layer (the swap
    chain, FidelityFX contexts) is measured around its call
    (`ledger::measured`).
 
@@ -595,7 +595,7 @@ Under pressure, in this order, and never someone else's bytes:
   (`VICTORY_EVICT_FOR_ROOM`, `vram::urgent`); it is looked at again when the
   card has room.
 - *The stand-in, never nothing nor another texture*: while it waits, a slot
-  shows the gray stand-in (`VICTORY_WAIT_STANDIN`), not nothing, and not the texture of the same description it showed before
+  shows the gray stand-in, not nothing, and not the texture of the same description it showed before
   (`VICTORY_FULL_STANDIN`; `VICTORY_KEEP_SHOWN_FULL=1` brings that back).
   Of the same description is most often another texture streamed into the
   place: roads showed other roads' surfaces in play-20261128-011753.
@@ -628,13 +628,13 @@ session's 11,989 small copies were made in the 32 seconds after the cut;
   in any five seconds after that frame); all of it again if they fall under
   half (a new world).
 - A small copy asked the sweep for nothing (10 sweeps for room in four
-  minutes). `VICTORY_SMALL_ASKS_ROOM` (on): its levels ask the next sweep to
+  minutes). Small copies now ask the next sweep to
   let go of as much of copies nothing holds and nothing used for half a
   second, as a texture held back does. What a slot shows now wins over what
   nothing showed.
 - The small ones got their levels only under the policy's line, where the
-  card seldom was (85 to 88 % for minutes). `VICTORY_REGROW_BY_ROOM` (on):
-  as many as half the room left before new textures stop takes, at most 256
+  card seldom was (85 to 88 % for minutes). Regrowth by remaining room now takes
+  as many as half the room left before new textures stop, at most 256
   at a time, latest first; the other half stays for new textures, so they do
   not fill the card back to where copies are made small again.
 - The 512-texel step begins at the policy's line, so every copy made while
@@ -643,7 +643,7 @@ session's 11,989 small copies were made in the 32 seconds after the cut;
   step halfway to the room's line; the residency line counts the copies held
   down at each step.
 
-**What nothing needs goes back** (`VICTORY_TRIM_IDLE`). Buffers the layer
+**What nothing needs goes back** (idle trimming, always on). Buffers the layer
 kept at the most it ever needed go after ten seconds unused: what goes up is
 copied through (`host/upq.rs`), what submissions send from (`host/send.rs`),
 what views of targets in another format are copied through
@@ -655,8 +655,8 @@ on the draw's thread that asks (a buffer, 1 to 3 ms, and a copy of up to
 more than eight were asked for again within ten seconds.
 
 **What small textures take.** A texture of 64 KiB or less takes 64 KiB
-(`VICTORY_POOL_SMALL` off: two device losses of 2026-11-25 faulted in textures
-at 4 KiB steps, the cause not proven, before `VICTORY_SHOW_NEW_LATER`). The
+(small-texture 4 KiB sub-pooling is disabled: two device losses of 2026-11-25 faulted in textures
+at 4 KiB steps, the cause not proven, before deferred new-texture visibility). The
 copies of play-20261128-164643-fast-softpages took 70 KB in the mean
 (17,972 MB in 263,769), so most are such. Diagnostics builds count what 4 KiB
 steps would give them (the "buffers of ours given back" line).
@@ -664,7 +664,7 @@ steps would give them (the "buffers of ours given back" line).
 **What to read in the log.** The policy's line every five seconds (budget,
 the line, in use and its percentage, each class, "the rest" with how much of
 it the ledger notes as ours and how much nobody notes); the residency line
-under it (copies made and left waiting by `VICTORY_WAITING_AGAIN`, textures
+under it (copies made and left waiting, textures
 made small, sweeps for room, slots given the stand-in, copies held down by
 pressure at each step); `VICTORY_VRAM_OTHERS`' line (other programs' use of
 the card beside the budget); with the ledger, what each maker holds

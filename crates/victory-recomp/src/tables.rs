@@ -27,7 +27,7 @@ pub struct Marks {
     pub chunks: AtomicPtr<AtomicU8>,
 }
 
-const _: () = assert!(std::mem::size_of::<Marks>() == crate::descriptor_sites::MARKS_LEN);
+const _: () = assert!(std::mem::size_of::<Marks>() == victory_loader::descriptor_sites::MARKS_LEN);
 
 /// Slots per chunk byte in `Marks::chunks` (4 KiB of 32-byte records).
 const CHUNK: usize = 128;

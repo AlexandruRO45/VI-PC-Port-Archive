@@ -54,7 +54,7 @@ in that order of size:
   With it the boat stays up through a whole run; without it sank in every one.
 - **A device loss about every 16 minutes**: a page fault inside a texture made in the same
   tenth of a second. A slot showed it before its upload had run.
-  `VICTORY_SHOW_AFTER=1`; none in the sessions since (likely fixed, not proven).
+  Showing textures only after upload is now unconditional; none in the sessions since (likely fixed, not proven).
 - **A rare lost write** (6 of 200 runs of a stress test): a view was mapped between our
   look at its guards and our lock, and views were opened one after another. None in 603
   runs after.
@@ -67,7 +67,7 @@ in that order of size:
 - **Mouths stood still**: a raw buffer's size read through a table made in dynamic slots
   was 0 (since c556472), so ped skinning took every head to have no blendshapes. Lashes,
   brow hair and eyes are other programs' and moved, which looked like a face whose mouth
-  alone was dead. `VICTORY_TABLE_SIZES` (on); shown on a recorded cutscene frame, not yet
+  alone was dead. Table sizes are now always entered; shown on a recorded cutscene frame, not yet
   in a run.
 
 ## Measured and not worth it

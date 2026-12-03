@@ -580,6 +580,7 @@ impl Recording {
             let (chunk, back) = {
                 let mut inner = held(&self.inner);
                 if self.submitted_at.load(Relaxed) == 0
+                    && self.calls.load(Relaxed) < 512
                     && URGENT_LEN.load(Relaxed) > 0
                     && !inner.chunks.is_empty()
                 {

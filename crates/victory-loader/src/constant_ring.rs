@@ -186,7 +186,7 @@ pub enum Patched {
 /// # Safety
 /// `at..at + code.len()` is mapped code no thread runs yet.
 #[cfg(windows)]
-pub(crate) unsafe fn write_code(at: usize, code: &[u8]) -> Result<(), &'static str> {
+pub unsafe fn write_code(at: usize, code: &[u8]) -> Result<(), &'static str> {
     use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
     use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -208,7 +208,7 @@ pub(crate) unsafe fn write_code(at: usize, code: &[u8]) -> Result<(), &'static s
 /// # Safety
 /// The image of `size` bytes at `base` is mapped.
 #[cfg(windows)]
-pub(crate) unsafe fn matches(base: usize, size: usize, offset: usize, bytes: &[u8]) -> Result<bool, &'static str> {
+pub unsafe fn matches(base: usize, size: usize, offset: usize, bytes: &[u8]) -> Result<bool, &'static str> {
     if offset.checked_add(bytes.len()).is_none_or(|end| end > size) {
         return Err("outside the image");
     }

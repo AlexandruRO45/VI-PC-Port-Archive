@@ -11,12 +11,12 @@ pub mod census;
 pub mod opt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(crate) struct Ty(u32);
+pub struct Ty(u32);
 
 /// What the lowering made an instruction for, where it says so (counted by
 /// [`census`], nothing else reads it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Tag {
+pub enum Tag {
     /// The select that keeps a register's old value in lanes a guard masks.
     Guard,
     /// An index clamp the translation adds (the console has none).
@@ -42,7 +42,7 @@ enum TypeDef {
 /// A value: a global variable, a function, a module constant, or an
 /// instruction result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(crate) enum V {
+pub enum V {
     Global(u32),
     Func(u32),
     Const(u32),
@@ -74,7 +74,7 @@ enum Const {
 
 /// LLVM binary opcodes (the same codes serve the float forms).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Bin {
+pub enum Bin {
     Add = 0,
     Sub = 1,
     Mul = 2,
@@ -91,7 +91,7 @@ pub(crate) enum Bin {
 
 /// `atomicrmw` operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Rmw {
+pub enum Rmw {
     Xchg = 0,
     Add = 1,
     Sub = 2,
@@ -105,7 +105,7 @@ pub(crate) enum Rmw {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Cast {
+pub enum Cast {
     Trunc = 0,
     ZExt = 1,
     SExt = 2,
@@ -122,7 +122,7 @@ pub(crate) enum Cast {
 }
 
 /// Compare predicates: floats 0-15, integers 32-41.
-pub(crate) mod pred {
+pub mod pred {
     pub const FALSE: u8 = 0;
     pub const OEQ: u8 = 1;
     pub const OGT: u8 = 2;
@@ -183,7 +183,7 @@ struct Inst {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum Term {
+pub enum Term {
     Br(usize),
     CondBr(V, usize, usize),
     Ret,
@@ -198,7 +198,7 @@ struct Block {
 
 /// Function attributes of a `dx.op` declaration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Attr {
+pub enum Attr {
     ReadNone = 1,
     NoUnwind = 2,
     ReadOnly = 3,
@@ -215,7 +215,7 @@ struct Func {
 
 /// A metadata node operand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Md(u32);
+pub struct Md(u32);
 
 enum MdDef {
     Str(String),
@@ -224,7 +224,7 @@ enum MdDef {
 }
 
 #[derive(Default)]
-pub(crate) struct Module {
+pub struct Module {
     types: Vec<TypeDef>,
     type_ids: HashMap<TypeDef, u32>,
     consts: Vec<(Ty, Const)>,
@@ -242,10 +242,14 @@ pub(crate) struct Module {
     /// `VICTORY_LEGACY_MUL=late` or `data`) whose tests the clean-up drops
     /// for factors it finds finite once every join is known
     /// (`opt::Module::legacy`).
-    pub(crate) legacy: std::collections::HashSet<u32>,
+    pub legacy: std::collections::HashSet<u32>,
     /// With [`Module::legacy`]: what the program reads is taken to be finite
     /// (`Module::finite_data`).
-    pub(crate) finite_reads: bool,
+    pub finite_reads: bool,
+    /// Optional fast-math flags applied when legacy NaN guards are simplified.
+    pub fast_math: u8,
+    /// Optional float32 denormal mode string for the entry function's attribute group.
+    pub f32_denorm: Option<&'static str>,
     /// [`Module::nonfinite`], made once the joins are complete.
     nonfinite_cache: Option<Vec<bool>>,
 }
@@ -612,7 +616,7 @@ impl Module {
 
         // Attribute groups 1-4 and one list per group; 5 the entry's float
         // denormal mode when one is asked for ([`super::f32_denorm`]).
-        let denorm = super::f32_denorm();
+        let denorm = self.f32_denorm;
         w.enter(PARAMATTR_GROUP_BLOCK, 3);
         for (id, kinds) in [
             (1, &[18u64, 20][..]),
