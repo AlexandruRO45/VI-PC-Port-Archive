@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T12:00:26Z",
+  "generated_at": "2026-12-03T12:02:03Z",
   "counts": {
     "total_open_scanned": 900,
     "gate_passing_candidates": 432,
     "needing_tests": 160,
     "ready_to_merge": 14,
     "llm_cached": 160,
-    "llm_calls_this_run": 1
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -3055,7 +3055,7 @@
       "author": "Lakanya",
       "base": "main",
       "head_sha": "8a16e245b1b3b922418b79f86fbfd7176b729033",
-      "updated_at": "2026-12-03T11:50:22Z",
+      "updated_at": "2026-12-03T11:58:53Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4762,7 +4762,7 @@
       "author": "fixgep",
       "base": "main",
       "head_sha": "0d670ae7c14ad1595848f669a70c1c43a2bbe131",
-      "updated_at": "2026-12-01T20:25:50Z",
+      "updated_at": "2026-12-03T11:59:36Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
