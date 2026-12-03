@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T10:47:59Z",
+  "generated_at": "2026-12-03T10:56:51Z",
   "counts": {
     "total_open_scanned": 902,
     "gate_passing_candidates": 431,
@@ -1416,39 +1416,6 @@
         "runner.rs adds a sampler descriptor heap to the GPU test dispatch path; the summary does not explain why it is needed.",
         "set_test_arena installs a process-global UMA via OnceLock, so the test depends on subprocess isolation and env removal.",
         "The test swaps the device vtable through adopt/vt, which is fragile and may interact badly with the Debug Layer."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3651,
-      "title": "D3D12.X: opt-in staged GPU compute detiling for swizzled 2D textures",
-      "url": "https://github.com/xcl-dev/xcl/pull/3651",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "72a12a04f7d5c76375a715b865f640d9a8abdcf7",
-      "updated_at": "2026-12-03T01:17:10Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "jsalzy"
-      ],
-      "disagrees": false,
-      "testing_hint": "With XCL_GPU_DETILE=1, verify GPU-detiled output is byte-identical to CPU detiling for 1, 2, 4, 8, and 16-byte elements on pieces above the min-bytes threshold. Confirm the default-off path is unchanged.",
-      "red_flags": [
-        "1- and 2-byte HLSL path reads one dword per element, so a 2-byte element straddling a dword boundary (s&3==3) appears to be read incorrectly",
-        "Diff is truncated mid-function in compile_shaders and the summary is cut off, so the full shader and dispatch logic cannot be reviewed.",
-        "Shader compilation and PSO creation run off-thread with a static SHADERS/DISPATCHES state; the fallback and ordering guarantees before CopyT"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3113,6 +3080,40 @@
         "Non-sparse destinations now always take the kernel write path instead of a direct copy, which may change performance and error behavior.",
         "The writable() precheck leaves a time-of-check window that is only closed by write_title returning an error; confirm that failure path is re",
         "The parallel_tests.rs diff is truncated, so coverage of revocation between validation and the kernel copy cannot be confirmed from the visib"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3651,
+      "title": "D3D12.X: opt-in staged GPU compute detiling for swizzled 2D textures",
+      "url": "https://github.com/xcl-dev/xcl/pull/3651",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "72a12a04f7d5c76375a715b865f640d9a8abdcf7",
+      "updated_at": "2026-12-03T10:55:25Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 2,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass",
+        "jsalzy"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_GPU_DETILE=1, verify GPU-detiled output is byte-identical to CPU detiling for 1, 2, 4, 8, and 16-byte elements on pieces above the min-bytes threshold. Confirm the default-off path is unchanged.",
+      "red_flags": [
+        "1- and 2-byte HLSL path reads one dword per element, so a 2-byte element straddling a dword boundary (s&3==3) appears to be read incorrectly",
+        "Diff is truncated mid-function in compile_shaders and the summary is cut off, so the full shader and dispatch logic cannot be reviewed.",
+        "Shader compilation and PSO creation run off-thread with a static SHADERS/DISPATCHES state; the fallback and ordering guarantees before CopyT"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
