@@ -343,6 +343,10 @@ $profileTag = if ($amdPlay) {
 if ($Log) {
     $name = 'play-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + $(if ($Cbv) { '-cbv' } elseif ($Fast) { '-fast' } else { '' }) + $(if ($SoftPages) { '-softpages' } else { '' }) + $profileTag + '.log'
     $settings.VICTORY_LOG_FILE = Join-Path $env:LOCALAPPDATA "revictory\logs\$name"
+    if ($amdPlay) {
+        $captureRoot = Join-Path $env:LOCALAPPDATA 'revictory\captures'
+        $settings['VICTORY_MARK_FRAME_DIR'] = Join-Path $captureRoot ([System.IO.Path]::GetFileNameWithoutExtension($name))
+    }
     Write-Host "Log: $($settings.VICTORY_LOG_FILE)"
 }
 if ($StreamLog) {
@@ -421,31 +425,25 @@ function Invoke-CachePreparation {
 
     $lastTick = -1
     Write-Host "$Activity - $Startup"
-    Write-Progress -Activity $Activity -Status $Startup
-    try {
-        & $victory @Arguments --progress | ForEach-Object {
-            if ($_ -match '^PROGRESS (?:shaders|warm) (\d+) (\d+) ') {
-                $done = [long]$Matches[1]
-                $total = [long]$Matches[2]
-                if ($total -gt 0) {
-                    $percent = [int][Math]::Min(100, [Math]::Floor(100.0 * $done / $total))
-                    $status = "$percent% ($done / $total $Unit)"
-                    Write-Progress -Activity $Activity -Status $status -PercentComplete $percent
-                    $tick = [int][Math]::Floor($percent / 10)
-                    if ($tick -gt $lastTick) {
-                        Write-Host "$Activity - $status"
-                        $lastTick = $tick
-                    }
+    & $victory @Arguments --progress | ForEach-Object {
+        if ($_ -match '^PROGRESS (?:shaders|warm) (\d+) (\d+) ') {
+            $done = [long]$Matches[1]
+            $total = [long]$Matches[2]
+            if ($total -gt 0) {
+                $percent = [int][Math]::Min(100, [Math]::Floor(100.0 * $done / $total))
+                $status = "$percent% ($done / $total $Unit)"
+                $tick = [int][Math]::Floor($percent / 10)
+                if ($tick -gt $lastTick) {
+                    Write-Host "$Activity - $status"
+                    $lastTick = $tick
                 }
-            } elseif ($_ -notmatch '^(\d+ shaders in the cache,|\d+ of \d+,|\d+ pipelines known,)') {
-                Write-Host $_
             }
+        } elseif ($_ -notmatch '^(\d+ shaders in the cache,|\d+ of \d+,|\d+ pipelines known,)') {
+            Write-Host $_
         }
-        if ($LASTEXITCODE -ne 0) { throw "$Activity failed (exit $LASTEXITCODE)." }
-        Write-Host "$Activity finished."
-    } finally {
-        Write-Progress -Activity $Activity -Completed
     }
+    if ($LASTEXITCODE -ne 0) { throw "$Activity failed (exit $LASTEXITCODE)." }
+    Write-Host "$Activity finished."
 }
 
 Push-Location (Join-Path $PSScriptRoot '..')   # victory.toml is looked for here

@@ -4,6 +4,8 @@
 //! size. Only in builds with diagnostics.
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -142,8 +144,50 @@ pub(crate) fn frame_drew(frame: u64, drawn: u64) {
     }
 }
 
+static MARK_PENDING: AtomicBool = AtomicBool::new(false);
+static MARKED_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
+
+fn mark_folder() -> Option<&'static PathBuf> {
+    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let path = PathBuf::from(std::env::var_os("VICTORY_MARK_FRAME_DIR")?);
+        match victory_core::ensure_outside_repo(&path) {
+            Ok(()) => Some(path),
+            Err(error) => {
+                tracing::warn!(%error, "F10 render capture folder refused");
+                None
+            }
+        }
+    })
+    .as_ref()
+}
+
+/// Ask the presenter to save its next frame without enabling continuous readback.
+pub(crate) fn request_mark() -> bool {
+    if mark_folder().is_none() {
+        return false;
+    }
+    MARK_PENDING.store(true, Relaxed);
+    tracing::info!(last_presented = crate::queue::presented(), "F10 render issue marked");
+    true
+}
+
+/// Decide once, before choosing whether the presentation can be sent ahead.
+pub(crate) fn present_plan(frame: u64) -> (bool, bool) {
+    let save = wanted(frame);
+    (save, save || listed(frame))
+}
+
 /// Whether frame `n` is saved.
-pub(crate) fn wanted(n: u64) -> bool {
+fn wanted(n: u64) -> bool {
+    if MARK_PENDING.swap(false, Relaxed) {
+        MARKED_FRAME.store(n, Relaxed);
+        tracing::info!(frame = n, "F10 capture: saving the frame before HUD composition");
+        return true;
+    }
+    if MARKED_FRAME.load(Relaxed) == n {
+        return true;
+    }
     // Before the world, with `VICTORY_CAPTURE_WORLD`: every 16th frame too
     // (small pictures of menus, loading screens and title cards).
     let before_world = world_on() && n.is_multiple_of(16) && WORLD.load(std::sync::atomic::Ordering::Relaxed) == u64::MAX;
@@ -163,6 +207,10 @@ pub(crate) fn save(n: u64, width: u32, height: u32, pitch: usize, bgra: bool, ro
 /// Saves 8-bit RGBA or BGRA rows as `<name>.png`, at half size.
 fn save_as(name: &str, width: u32, height: u32, pitch: usize, bgra: bool, rows: &[u8]) {
     let Some(folder) = folder() else { return };
+    save_in(folder, name, width, height, pitch, bgra, rows);
+}
+
+fn save_in(folder: &std::path::Path, name: &str, width: u32, height: u32, pitch: usize, bgra: bool, rows: &[u8]) {
     let (w, h) = ((width / 2).max(1), (height / 2).max(1));
     // Filter byte 0 per row, then RGB of every other pixel of every other row.
     let mut raw = Vec::with_capacity((w as usize * 3 + 1) * h as usize);
@@ -317,18 +365,30 @@ fn read_back_of(
     }
 }
 
+pub(crate) fn complete(
+    frame: u64,
+    image: Option<(ID3D12Resource, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>,
+) {
+    if let Some((buffer, footprint)) = image {
+        save_read_back(frame, &buffer, &footprint);
+    } else if MARKED_FRAME.compare_exchange(frame, u64::MAX, Relaxed, Relaxed).is_ok() {
+        tracing::warn!(frame, "F10 capture readback was unavailable");
+    }
+}
+
 /// Saves a frame read back by [`read_back`] (8-bit color only).
-pub(crate) fn save_read_back(
+fn save_read_back(
     frame: u64,
     buffer: &ID3D12Resource,
     footprint: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
 ) {
+    let marked = MARKED_FRAME.compare_exchange(frame, u64::MAX, Relaxed, Relaxed).is_ok();
     let f = footprint.Footprint;
     let bgra = match f.Format {
         DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => false,
         DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB => true,
         other => {
-            tracing::warn!(format = other.0, "frame not saved: not 8-bit color");
+            tracing::warn!(frame, marked, format = other.0, "frame not saved: not 8-bit color");
             return;
         }
     };
@@ -336,12 +396,20 @@ pub(crate) fn save_read_back(
     // SAFETY: the copy finished (every submission is waited for); the
     // mapping spans the footprint's rows.
     unsafe {
-        if buffer.Map(0, None, Some(&mut data)).is_err() {
+        if let Err(error) = buffer.Map(0, None, Some(&mut data)) {
+            tracing::warn!(frame, marked, %error, "frame readback could not be mapped");
             return;
         }
-        let len = f.RowPitch as usize * f.Height as usize;
+        let len = f.RowPitch as usize * (f.Height as usize - 1) + f.Width as usize * 4;
         let rows = std::slice::from_raw_parts(data.cast::<u8>(), len);
-        save(frame, f.Width, f.Height, f.RowPitch as usize, bgra, rows);
+        if marked && let Some(dir) = mark_folder() {
+            match std::fs::create_dir_all(dir) {
+                Ok(()) => save_in(dir, &format!("marked-frame-{frame}"), f.Width, f.Height, f.RowPitch as usize, bgra, rows),
+                Err(error) => tracing::warn!(frame, %error, "F10 capture directory could not be created"),
+            }
+        } else {
+            save(frame, f.Width, f.Height, f.RowPitch as usize, bgra, rows);
+        }
         buffer.Unmap(0, None);
     }
 }

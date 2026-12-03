@@ -192,6 +192,15 @@ input supports USB and Bluetooth. USB mixer haptics
 ([VIctory-xmem #273](https://github.com/lobomfz/VIctory-xmem/pull/273)) and
 GPU batch timing ([Mandy #3323](https://github.com/ProjectLeonida/mandy/pull/3323))
 remain available through `-More`. Logs go to `%LOCALAPPDATA%\revictory\logs`.
+PlayStation icons are selected at launch when a Sony pad is present on a supported
+game build. Use `-More @{VICTORY_PROMPTS='xbox'}` to keep Xbox icons.
+Some animated prompts use their own pictures.
+
+If rendering looks wrong, press **F10** while the game window has focus.
+It timestamps the report in the run log and saves the next frame before the
+HUD is drawn under `%LOCALAPPDATA%\revictory\captures`. For brief flashes,
+press **F11** before the scene, then press it again to save the frame sequence,
+render events, and submission details.
 
 ## The launcher
 
