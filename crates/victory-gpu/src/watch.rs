@@ -773,10 +773,9 @@ fn ask_ahead_held(ranges: &[(usize, usize)], held: bool) {
         }
         i = k;
     }
-    let scoped = !held && scoped_ahead_on();
-    if scoped && runs.is_empty() {
-        return;
-    }
+    // Even an empty run list supersedes the previous ahead journal entry.
+    // Keep the original hold and publication in that case.
+    let scoped = !held && !runs.is_empty() && scoped_ahead_on();
     let _batch = scoped.then(|| AHEAD_BATCH.lock().unwrap_or_else(|e| e.into_inner()));
     let _scoped = scoped.then(|| AheadAsking::hold(runs.iter().map(|&(_, span)| span).collect()));
     let _all = (!held && !scoped).then(Asking::hold_all);
