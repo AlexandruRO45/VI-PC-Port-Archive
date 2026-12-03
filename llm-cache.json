@@ -1373,6 +1373,20 @@
       "test_tier": 2,
       "testing_hint": "Trigger a root argument write that overruns its parameter (compute and graphics). Confirm one warning per distinct shape, at most 8 lines, and that the bytes written to the root arguments are unchanged."
     },
+    "3514:7fa1f2b60ff428b5d8ebf155147faf5876305567": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-function in the prepare path, so the new command-set reuse logic cannot be fully reviewed.",
+        "Incomplete downloads are intentionally mem::forget'd, which leaks their objects if a fence never completes.",
+        "Download fence creation uses raw vtable and FFI calls that bypass the normal fence registry; the safety invariants need review."
+      ],
+      "test_tier": 2,
+      "testing_hint": "Run texture download paths under sustained load and confirm downloaded data is correct, readback buffers are released after about 2 s idle, and memory stays bounded with no device-removal regressions."
+    },
     "3517:0b4283d147b7bd5f93a9cc3d83433cdcdef9762f": {
       "gpu_targets": [
         "nvidia",

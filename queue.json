@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T13:17:02Z",
+  "generated_at": "2026-12-03T13:18:38Z",
   "counts": {
     "total_open_scanned": 899,
-    "gate_passing_candidates": 434,
-    "needing_tests": 163,
+    "gate_passing_candidates": 435,
+    "needing_tests": 164,
     "ready_to_merge": 14,
-    "llm_cached": 163,
+    "llm_cached": 164,
     "llm_calls_this_run": 1
   },
   "items": [
@@ -666,7 +666,7 @@
       "author": "ArtuArtaza",
       "base": "main",
       "head_sha": "1895d9e8ea3c64f7e91f4a0211f2a7aacff5c525",
-      "updated_at": "2026-12-03T13:01:21Z",
+      "updated_at": "2026-12-03T13:16:08Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3913,6 +3913,37 @@
         "Diff is truncated; the batched/single/copy hook bodies and the postbuild raw-pointer read path cannot be fully reviewed",
         "SIZES map grows per destination address and is never pruned, so long sessions may accumulate entries",
         "Heavy unsafe use: transmuted function pointer from a module export and unchecked slice construction from title-supplied pointers"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3514,
+      "title": "D3D12.X: reuse the command objects and readback buffers of texture downloads",
+      "url": "https://github.com/xcl-dev/xcl/pull/3514",
+      "author": "BBareth",
+      "base": "main",
+      "head_sha": "7fa1f2b60ff428b5d8ebf155147faf5876305567",
+      "updated_at": "2026-12-03T13:07:40Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run texture download paths under sustained load and confirm downloaded data is correct, readback buffers are released after about 2 s idle, and memory stays bounded with no device-removal regressions.",
+      "red_flags": [
+        "Diff is truncated mid-function in the prepare path, so the new command-set reuse logic cannot be fully reviewed.",
+        "Incomplete downloads are intentionally mem::forget'd, which leaks their objects if a fence never completes.",
+        "Download fence creation uses raw vtable and FFI calls that bypass the normal fence registry; the safety invariants need review."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
