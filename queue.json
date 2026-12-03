@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T01:12:46Z",
+  "generated_at": "2026-12-03T01:18:24Z",
   "counts": {
     "total_open_scanned": 892,
-    "gate_passing_candidates": 452,
+    "gate_passing_candidates": 451,
     "needing_tests": 179,
     "ready_to_merge": 16,
     "llm_cached": 179,
@@ -1349,6 +1349,39 @@
         "Unit test substitutes Arc<Entry> for real COM objects, so it does not exercise the actual D3D12 PSO/root-signature lifetime path",
         "Race fix depends on callers never outliving cache entries; the Rewrite and DeferredWork raw-pointer lifetime assumptions are not changed or ",
         "Summary text is truncated mid-sentence, so the stated fix description is incomplete"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3651,
+      "title": "D3D12.X: opt-in staged GPU compute detiling for swizzled 2D textures",
+      "url": "https://github.com/xcl-dev/xcl/pull/3651",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "72a12a04f7d5c76375a715b865f640d9a8abdcf7",
+      "updated_at": "2026-12-03T01:16:55Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "jsalzy"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_GPU_DETILE=1, verify GPU-detiled output is byte-identical to CPU detiling for 1, 2, 4, 8, and 16-byte elements on pieces above the min-bytes threshold. Confirm the default-off path is unchanged.",
+      "red_flags": [
+        "1- and 2-byte HLSL path reads one dword per element, so a 2-byte element straddling a dword boundary (s&3==3) appears to be read incorrectly",
+        "Diff is truncated mid-function in compile_shaders and the summary is cut off, so the full shader and dispatch logic cannot be reviewed.",
+        "Shader compilation and PSO creation run off-thread with a static SHADERS/DISPATCHES state; the fallback and ordering guarantees before CopyT"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3078,37 +3111,6 @@
         "Outlining changes DXIL structure for shared heap loads and fmad; subtle numerical or ordering differences are possible across shader types",
         "Lowering routes many paths through new helpers (heap windows, raw word4, fmt decode); broad regression surface across mesh, pixel, and compu",
         "Diff is truncated; full coverage of compute dispatch-piece limit interaction and cache identity tag cannot be fully confirmed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3651,
-      "title": "D3D12.X: opt-in staged GPU compute detiling for swizzled 2D textures",
-      "url": "https://github.com/xcl-dev/xcl/pull/3651",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "72a12a04f7d5c76375a715b865f640d9a8abdcf7",
-      "updated_at": "2026-12-03T01:09:41Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_GPU_DETILE=1, verify GPU-detiled output is byte-identical to CPU detiling for 1, 2, 4, 8, and 16-byte elements on pieces above the min-bytes threshold. Confirm the default-off path is unchanged.",
-      "red_flags": [
-        "1- and 2-byte HLSL path reads one dword per element, so a 2-byte element straddling a dword boundary (s&3==3) appears to be read incorrectly",
-        "Diff is truncated mid-function in compile_shaders and the summary is cut off, so the full shader and dispatch logic cannot be reviewed.",
-        "Shader compilation and PSO creation run off-thread with a static SHADERS/DISPATCHES state; the fallback and ordering guarantees before CopyT"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
