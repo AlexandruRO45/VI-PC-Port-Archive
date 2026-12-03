@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T00:09:12Z",
+  "generated_at": "2026-12-03T00:15:01Z",
   "counts": {
     "total_open_scanned": 890,
     "gate_passing_candidates": 454,
@@ -1380,6 +1380,44 @@
         "Unit test substitutes Arc<Entry> for real COM objects, so it does not exercise the actual D3D12 PSO/root-signature lifetime path",
         "Race fix depends on callers never outliving cache entries; the Rewrite and DeferredWork raw-pointer lifetime assumptions are not changed or ",
         "Summary text is truncated mid-sentence, so the stated fix description is incomplete"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3653,
+      "title": "Memory: cover overflow MEM_GRAPHICS reservations in trailing view windows",
+      "url": "https://github.com/xcl-dev/xcl/pull/3653",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "5c963d8fe94168b1e5ff1855ce09978300c6c9b5",
+      "updated_at": "2026-12-03T00:00:03Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:hle",
+        "area:memory",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "jsalzy"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_UMA_WINDOWS=16, confirm trailing windows are write-watched view windows and overflow MEM_GRAPHICS buffers read back non-zero. Run with the default and XCL_SPARSE_WINDOWS=3, and check the sparse test runs rather ",
+      "red_flags": [
+        "Diff is truncated mid-expression (`views.0.ins`), so the reserve_runtime and view-tracking logic cannot be fully verified from this excerpt.",
+        "New recomp test returns early via skip_test when the coherent window is not 3, which can silently drop coverage on default 16-window runs.",
+        "Shared XCL_MIRROR_MB budget (default 4096 MiB) may be contended by large whole-range asks against multi-GiB overflow reservations, as the PR"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3109,42 +3147,6 @@
         "Outlining changes DXIL structure for shared heap loads and fmad; subtle numerical or ordering differences are possible across shader types",
         "Lowering routes many paths through new helpers (heap windows, raw word4, fmt decode); broad regression surface across mesh, pixel, and compu",
         "Diff is truncated; full coverage of compute dispatch-piece limit interaction and cache identity tag cannot be fully confirmed"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3653,
-      "title": "Memory: cover overflow MEM_GRAPHICS reservations in trailing view windows",
-      "url": "https://github.com/xcl-dev/xcl/pull/3653",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "5c963d8fe94168b1e5ff1855ce09978300c6c9b5",
-      "updated_at": "2026-12-03T00:00:03Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": false,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci",
-        "area:hle",
-        "area:memory",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "With XCL_UMA_WINDOWS=16, confirm trailing windows are write-watched view windows and overflow MEM_GRAPHICS buffers read back non-zero. Run with the default and XCL_SPARSE_WINDOWS=3, and check the sparse test runs rather ",
-      "red_flags": [
-        "Diff is truncated mid-expression (`views.0.ins`), so the reserve_runtime and view-tracking logic cannot be fully verified from this excerpt.",
-        "New recomp test returns early via skip_test when the coherent window is not 3, which can silently drop coverage on default 16-window runs.",
-        "Shared XCL_MIRROR_MB budget (default 4096 MiB) may be contended by large whole-range asks against multi-GiB overflow reservations, as the PR"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
