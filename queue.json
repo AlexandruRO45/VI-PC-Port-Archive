@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T14:44:51Z",
+  "generated_at": "2026-12-03T14:49:31Z",
   "counts": {
     "total_open_scanned": 901,
     "gate_passing_candidates": 441,
@@ -1182,6 +1182,40 @@
       "red_flags": [
         "Index field follows the opcode table M0[9:0] rather than the spec's printed M0[7:0] in table 25; the discrepancy is noted but not resolved.",
         "Behavior change for an RDNA2-specific instruction that no known compiler emits, so real-workload impact is likely minimal and the test cover"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3778,
+      "title": "Recompiler: compile translated HLSL with strict IEEE float rules",
+      "url": "https://github.com/xcl-dev/xcl/pull/3778",
+      "author": "Raul-Paiva",
+      "base": "main",
+      "head_sha": "6010258fb178ae6322517da55eca215c688f11a0",
+      "updated_at": "2026-12-03T14:48:00Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "stijn-boer"
+      ],
+      "disagrees": false,
+      "testing_hint": "On NVIDIA and AMD, check that translated shaders give +0 for 0 - (+0), NaN for inf - inf, and -0 for -0 - (+0), in both wave32 and wave64. Confirm the DXIL cache key changed so old fast-math DXIL is not reused.",
+      "red_flags": [
+        "sub_foldable only inspects the first two sources for zero literals and checks x == y on emitted names, so modifiers or zeros reaching a regi",
+        "sub_ieee is emitted into every translated shader and the DXC args change globally, so rendering output across all translated programs is aff",
+        "Driver-folding fix relies on AMD behavior reported from a single RX 9060 XT run, and the GPU test is gated by gpu_ready"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3114,38 +3148,6 @@
       "red_flags": [
         "Gpu now uses ..Default::default(), but the diff does not show a Default derive on the struct; confirm it exists",
         "Fix text suggests setting d3d12_adapter to \"auto\"; confirm that value is valid in the config parser"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3778,
-      "title": "Recompiler: compile translated HLSL with strict IEEE float rules",
-      "url": "https://github.com/xcl-dev/xcl/pull/3778",
-      "author": "Raul-Paiva",
-      "base": "main",
-      "head_sha": "6010258fb178ae6322517da55eca215c688f11a0",
-      "updated_at": "2026-12-03T14:26:14Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "On NVIDIA and AMD, check that translated shaders give +0 for 0 - (+0), NaN for inf - inf, and -0 for -0 - (+0), in both wave32 and wave64. Confirm the DXIL cache key changed so old fast-math DXIL is not reused.",
-      "red_flags": [
-        "sub_foldable only inspects the first two sources for zero literals and checks x == y on emitted names, so modifiers or zeros reaching a regi",
-        "sub_ieee is emitted into every translated shader and the DXC args change globally, so rendering output across all translated programs is aff",
-        "Driver-folding fix relies on AMD behavior reported from a single RX 9060 XT run, and the GPU test is gated by gpu_ready"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
