@@ -1964,17 +1964,6 @@
       "test_tier": 2,
       "testing_hint": "Run a reserved-texture workload with XCL_LATE_RELEASE=0 and default, confirming tile backing is not freed before the final NULL mapping fence completes. Check that queue-marker retry and the WARP failed-signal case don't"
     },
-    "431:30378b241ece56458ce639e1e3a8bc33ffa03d1a": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Template is silently truncated to MAX_CARRIER_TEMPLATE, so images with larger TLS templates get incomplete blocks with no warning.",
-        "Relies on ntdll filling existing threads' blocks from a dynamically loaded DLL's template; the thread-race test that checks this is cut off ",
-        "fill_existing_threads removal may leave fill_block, tls_block_of, or the NtQueryInformationThread and ThreadBasicInformation imports unused,"
-      ],
-      "test_tier": 2,
-      "testing_hint": "Run cargo test -p xcl --lib with several test threads repeatedly and confirm no 0xC0000005. Check that a thread started before install sees the image template in its own TLS block."
-    },
     "700:95aab05e915c17e3076b7fa329a3f1e4c9cf1721": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
