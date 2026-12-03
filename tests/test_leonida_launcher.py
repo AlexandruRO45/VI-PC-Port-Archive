@@ -2,9 +2,13 @@
 
     python -I tests/test_leonida_launcher.py -v
 """
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -212,11 +216,75 @@ class UpdateTests(unittest.TestCase):
             os.mkdir(os.path.join(tmp, ".git"))
         return tmp
 
-    def test_a_zip_copy_is_told_to_clone(self):
+    def test_a_zip_copy_is_offered_the_update(self):
         with tempfile.TemporaryDirectory() as tmp:
             status = launcher.update_status(self.repo(tmp, git=False), FakeGit({}))
         self.assertEqual(status["kind"], "zip")
-        self.assertIn("git clone", launcher.update_note(status))
+        self.assertIn("Update Mandy", launcher.update_note(status))
+
+    def test_git_is_found_where_git_for_windows_installs_it(self):
+        # A launcher started before Git was installed has a PATH without it.
+        env = {"ProgramFiles": r"C:\Program Files", "LOCALAPPDATA": r"C:\Users\p\AppData\Local"}
+        machine = os.path.join(r"C:\Program Files", "Git", "cmd", "git.exe")
+        user = os.path.join(r"C:\Users\p\AppData\Local", "Programs", "Git", "cmd", "git.exe")
+        none = lambda _name: None
+        self.assertEqual(launcher.find_git(True, which=lambda _n: "C:/x/git.exe", isfile=lambda _p: False, env=env),
+                         "C:/x/git.exe")
+        self.assertEqual(launcher.find_git(True, which=none, isfile=lambda p: p == machine, env=env), machine)
+        self.assertEqual(launcher.find_git(True, which=none, isfile=lambda p: p == user, env=env), user)
+        self.assertIsNone(launcher.find_git(True, which=none, isfile=lambda _p: False, env=env))
+        self.assertIsNone(launcher.find_git(False, which=none, isfile=lambda _p: True, env=env))
+
+    def test_git_is_installed_with_winget_or_the_way_is_said(self):
+        ran, found = [], iter([None, "C:/Git/cmd/git.exe"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            got = launcher.install_git(True, run=lambda c: ran.append(c) or 0, find=lambda: next(found),
+                                       winget=lambda: "C:/winget.exe")
+        self.assertEqual(got, "C:/Git/cmd/git.exe")
+        self.assertEqual(ran, [["C:/winget.exe", *launcher.GIT_WINGET]])
+        self.assertIn("Git.Git", launcher.GIT_WINGET)
+        self.assertIn("--silent", launcher.GIT_WINGET)
+        for windows, winget in ((True, lambda: None), (False, lambda: "C:/winget.exe")):
+            ran.clear()
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                got = launcher.install_git(windows, run=lambda c: ran.append(c) or 0, find=lambda: None, winget=winget)
+            self.assertIsNone(got)
+            self.assertEqual(ran, [])
+            self.assertIn("install", out.getvalue())
+        # winget ran but no git.exe appeared: said, None.
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertIsNone(launcher.install_git(True, run=lambda c: 5, find=lambda: None, winget=lambda: "w"))
+        self.assertIn("code 5", out.getvalue())
+
+    def test_a_zip_copy_without_git_asks_before_installing(self):
+        installs, converted = [], []
+        saved = launcher.zip_to_clone
+        launcher.zip_to_clone = lambda *a, **k: converted.append(a) or (0, False)
+        try:
+            with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+                def update(**kw):
+                    kw.setdefault("get_git", lambda: installs.append(1) or "git")
+                    return launcher.run_update(tmp, FakeGit({}), **kw)
+                # Not allowed and not asked (the window passes --install-git; a pipe cannot be asked), or refused.
+                self.assertEqual(update(find=lambda: None), 1)
+                self.assertEqual(update(find=lambda: None, ask=lambda: False), 1)
+                self.assertEqual((installs, converted), ([], []))
+                # Asked and accepted, or allowed: installed, then converted.
+                self.assertEqual(update(find=lambda: None, ask=lambda: True), 0)
+                self.assertEqual(update(find=lambda: None, install=True), 0)
+                # The install failed: nothing converted.
+                self.assertEqual(update(find=lambda: None, install=True, get_git=lambda: None), 1)
+                # Git there: no install.
+                self.assertEqual(update(find=lambda: "git"), 0)
+        finally:
+            launcher.zip_to_clone = saved
+        self.assertEqual((len(installs), len(converted)), (2, 3))
+
+    def test_the_window_passes_install_git(self):
+        self.assertEqual(launcher.update_command("C:/mandy", install_git=True)[-2:], ["C:/mandy", "--install-git"])
+        self.assertEqual(launcher.update_command("C:/mandy")[-1], "C:/mandy")
 
     def test_the_count_is_one_per_merged_pull_request(self):
         # rev-list answers 9 for every commit, 2 for the first-parent ones: the launcher shows 2.
@@ -293,6 +361,103 @@ class UpdateTests(unittest.TestCase):
     def test_the_check_can_be_turned_off(self):
         self.assertTrue(launcher.DEFAULTS["check_updates"])
         self.assertFalse(launcher.normalise({"check_updates": False})["check_updates"])
+
+
+@unittest.skipIf(shutil.which("git") is None, "git is not installed")
+class ZipToCloneTests(unittest.TestCase):
+    """A zip copy made a clone with the real git: a bare repository as the origin, the "zip" an older version with
+    one file the player edited, one they added and the repository's ignored builds."""
+
+    @staticmethod
+    def run_git(cwd, *args):
+        done = subprocess.run(["git", "-C", cwd, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                               "-c", "commit.gpgsign=false", *args], capture_output=True, text=True, check=False)
+        if done.returncode != 0:
+            raise AssertionError(f"git {args}: {done.stderr}")
+        return done.stdout.strip()
+
+    @staticmethod
+    def write(root, files):
+        for rel, text in files.items():
+            path = os.path.join(root, *rel.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+
+    @staticmethod
+    def read(root, rel):
+        with open(os.path.join(root, *rel.split("/")), encoding="utf-8") as f:
+            return f.read().replace("\r\n", "\n")
+
+    def origin(self, tmp):
+        work = os.path.join(tmp, "work")
+        os.mkdir(work)
+        self.run_git(work, "init", "-q")
+        self.run_git(work, "symbolic-ref", "HEAD", "refs/heads/main")
+        old = {"a.txt": "one\n", "d3d12/x.rs": "old\n", "tools/t.py": "t1\n", ".gitignore": "target/\n"}
+        self.write(work, old)
+        self.run_git(work, "add", "-A")
+        self.run_git(work, "commit", "-q", "-m", "first")
+        self.write(work, {"a.txt": "two\n", "d3d12/x.rs": "new\n", "docs/new.md": "new page\n"})
+        self.run_git(work, "add", "-A")
+        self.run_git(work, "commit", "-q", "-m", "second")
+        bare = os.path.join(tmp, "origin.git")
+        subprocess.run(["git", "clone", "-q", "--bare", work, bare], capture_output=True, check=True)
+        return work, bare, old
+
+    def test_a_zip_copy_becomes_a_clone_and_keeps_what_was_changed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work, bare, old = self.origin(tmp)
+            copy = os.path.join(tmp, "mandy-main")
+            os.mkdir(copy)
+            self.write(copy, dict(old, **{"tools/t.py": "t1 with my edit\n", "game_path.txt": "D:/Games\n",
+                                         "target/build.bin": "built\n", "mine.txt": "my notes\n"}))
+            backup = os.path.join(tmp, "backup")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code, d3d12 = launcher.zip_to_clone(copy, backup=backup, url=bare, branch="main")
+            self.assertEqual(code, 0, out.getvalue())
+            self.assertTrue(d3d12)
+            self.assertEqual(self.run_git(copy, "rev-parse", "HEAD"), self.run_git(work, "rev-parse", "HEAD"))
+            self.assertEqual(self.run_git(copy, "rev-parse", "--abbrev-ref", "@{u}"), "origin/main")
+            self.assertEqual(self.run_git(copy, "status", "--porcelain", "--untracked-files=no"), "")
+            # The repository's version is in place, new files included ...
+            for rel, text in {"a.txt": "two\n", "d3d12/x.rs": "new\n", "tools/t.py": "t1\n",
+                              "docs/new.md": "new page\n"}.items():
+                self.assertEqual(self.read(copy, rel), text, rel)
+            # ... every file that differed was kept first, the player's edit with the zip's old ones ...
+            for rel, text in {"a.txt": "one\n", "d3d12/x.rs": "old\n", "tools/t.py": "t1 with my edit\n"}.items():
+                self.assertEqual(self.read(backup, rel), text, rel)
+            self.assertFalse(os.path.exists(os.path.join(backup, "docs", "new.md")))
+            # ... and what git does not track is untouched.
+            for rel, text in {"game_path.txt": "D:/Games\n", "target/build.bin": "built\n",
+                              "mine.txt": "my notes\n"}.items():
+                self.assertEqual(self.read(copy, rel), text, rel)
+            # Next time it is a clone: the usual update sees a new commit and pulls it.
+            self.assertEqual(launcher.update_status(copy)["kind"], "current")
+            self.write(work, {"a.txt": "three\n"})
+            self.run_git(work, "commit", "-q", "-am", "third")
+            self.run_git(work, "push", "-q", bare, "main")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(launcher.run_update(copy, windows=False), 0)
+            self.assertEqual(self.read(copy, "a.txt"), "three\n")
+
+    def test_a_failed_download_leaves_the_zip_copy_as_it_was(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _work, _bare, old = self.origin(tmp)
+            copy = os.path.join(tmp, "mandy-main")
+            os.mkdir(copy)
+            self.write(copy, old)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code, _ = launcher.zip_to_clone(copy, backup=os.path.join(tmp, "b"),
+                                                url=os.path.join(tmp, "no-such-repository"), branch="main")
+            self.assertNotEqual(code, 0)
+            self.assertIn("zip copy again", out.getvalue())
+            self.assertFalse(os.path.exists(os.path.join(copy, ".git")))
+            self.assertEqual(launcher.update_status(copy)["kind"], "zip")
+            for rel, text in old.items():
+                self.assertEqual(self.read(copy, rel), text, rel)
 
 
 class OutputPumpTests(unittest.TestCase):

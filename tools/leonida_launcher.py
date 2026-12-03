@@ -22,7 +22,9 @@ import json
 import os
 import queue
 import re
+import shutil
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -578,11 +580,46 @@ def state_for_line(state: str, line: str) -> str:
 
 # ---------------------------------------------------------------- updates
 
+REPO_URL = "https://github.com/ProjectLeonida/mandy.git"   # what a zip copy becomes a clone of (README's)
+REPO_BRANCH = "main"
+GIT_WINGET = ["install", "--id", "Git.Git", "-e", "--source", "winget", "--silent", "--accept-package-agreements",
+              "--accept-source-agreements"]
+
+
+def find_git(windows: bool = WINDOWS, which=shutil.which, isfile=os.path.isfile, env=None) -> str | None:
+    """git's program: the one on PATH, else (Windows) where Git for Windows installs it, for the machine or for this
+    user. A launcher started before Git was installed (by Update, below) still has the PATH it started with."""
+    found = which("git")
+    if found:
+        return found
+    if not windows:
+        return None
+    env = os.environ if env is None else env
+    for base in (env.get("ProgramFiles"), env.get("ProgramW6432"), env.get("ProgramFiles(x86)"),
+                 os.path.join(env["LOCALAPPDATA"], "Programs") if env.get("LOCALAPPDATA") else None):
+        if base:
+            path = os.path.join(base, "Git", "cmd", "git.exe")
+            if isfile(path):
+                return path
+    return None
+
+
+def find_winget(which=shutil.which, isfile=os.path.isfile, env=None) -> str | None:
+    found = which("winget")
+    if found:
+        return found
+    env = os.environ if env is None else env
+    if not env.get("LOCALAPPDATA"):
+        return None
+    path = os.path.join(env["LOCALAPPDATA"], "Microsoft", "WindowsApps", "winget.exe")
+    return path if isfile(path) else None
+
+
 def _git(repo: str, *args: str, timeout: float = 60) -> subprocess.CompletedProcess:
     kwargs: dict = {}
     if WINDOWS:
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-    return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, timeout=timeout,
+    return subprocess.run([find_git() or "git", "-C", repo, *args], capture_output=True, text=True, timeout=timeout,
                           stdin=subprocess.DEVNULL, check=False, **kwargs)
 
 
@@ -667,7 +704,7 @@ def update_note(status: dict) -> str:
         return t("Update available: {n} new commit(s): the Update button, or Tools > Update Mandy.",
                  n=status["behind"])
     if kind == "zip":
-        return t("This copy was downloaded as a zip: to update from the launcher, use a git clone (docs/launcher.md).")
+        return t("This copy was downloaded as a zip: Update Mandy turns it into a git copy that updates itself.")
     if kind == "nogit":
         return t("Git is not installed: the launcher cannot check for updates.")
     if kind == "error":
@@ -675,16 +712,170 @@ def update_note(status: dict) -> str:
     return ""
 
 
-def update_command(repo: str = REPO) -> list[str]:
+def update_command(repo: str = REPO, install_git: bool = False) -> list[str]:
     """The Update button's command: this file's own --update (git pull --ff-only, then a rebuild if d3d12/ moved),
-    so its output streams into the launcher like the other tools."""
-    return [sys.executable, "-I", os.path.abspath(__file__), "--update", repo]
+    so its output streams into the launcher like the other tools. `install_git`: the window asked already."""
+    command = [sys.executable, "-I", os.path.abspath(__file__), "--update", repo]
+    return command + ["--install-git"] if install_git else command
 
 
-def run_update(repo: str, git=_git, build=None, windows: bool = WINDOWS) -> int:
+def install_git(windows: bool = WINDOWS, run=None, find=find_git, winget=find_winget) -> str | None:
+    """Installs Git for Windows with winget (Windows may ask for permission) and returns git's program, or prints how
+    to install it and returns None (no winget, Linux, macOS, or the install failed)."""
+    found = find()
+    if found:
+        return found
+    if not windows:
+        print("Git is not installed: install it with your package manager (for example: sudo apt install git), "
+              "then update again.", flush=True)
+        return None
+    program = winget()
+    if program is None:
+        print("Git is not installed and winget is not available: install Git from https://git-scm.com/download/win, "
+              "then update again.", flush=True)
+        return None
+    print("Installing Git with winget (Windows may ask for permission) ...", flush=True)
+    code = (run or subprocess.call)([program, *GIT_WINGET])
+    found = find()
+    if found is None:
+        print(f"Git could not be installed (winget ended with code {code}): install it from "
+              "https://git-scm.com/download/win, then update again.", flush=True)
+        return None
+    print(f"Git is installed: {found}", flush=True)
+    return found
+
+
+def zip_backup_dir(now: float | None = None) -> str:
+    """Where a zip copy's files that differ from the repository are kept before they are replaced."""
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
+    return os.path.join(local_data_dir(), "Leonida", f"zip-copy-backup-{stamp}")
+
+
+def _remove_tree(path: str) -> None:
+    def writable(func, target, _exc):   # git's packs and objects are read-only on Windows
+        os.chmod(target, stat.S_IWRITE)
+        func(target)
+    shutil.rmtree(path, onexc=writable)
+
+
+def zip_to_clone(repo: str, git=_git, backup: str | None = None, url: str = REPO_URL,
+                 branch: str = REPO_BRANCH) -> tuple[int, bool]:
+    """Turns a copy downloaded as a zip into a clone of `url`'s `branch`, in place, and returns (exit code, whether a
+    file under d3d12/ was replaced or added).
+
+    git init, an origin remote, a fetch of the branch, a local branch following it, the index set to it with the files
+    left as they are; then every tracked file that differs (the zip's older version or the player's own edit: they
+    cannot be told apart) is copied to `backup`, and the branch's version is checked out over the tracked files. Files
+    the repository does not track (builds, caches, settings) are not touched. Any failure removes the new .git, so the
+    next start finds a zip copy again (one whose replaced files already match, if it got that far), never half a
+    clone."""
+    git_dir = os.path.join(repo, ".git")
+    backup = backup or zip_backup_dir()
+
+    def give_up(what: str, done: subprocess.CompletedProcess | None = None) -> tuple[int, bool]:
+        detail = (done.stderr or done.stdout or "").strip()[:300] if done is not None else ""
+        print(f"The update stopped: {what}" + (f" ({detail})" if detail else "") + ".", flush=True)
+        try:
+            if os.path.isdir(git_dir):
+                _remove_tree(git_dir)
+            print("This copy is a zip copy again: press Update Mandy to try again.", flush=True)
+        except OSError as exc:
+            print(f"The new .git folder could not be removed ({exc}): delete {git_dir} before trying again.",
+                  flush=True)
+        return ((done.returncode or 1) if done is not None else 1), False
+
+    print("This copy was downloaded as a zip: making it a git copy of the repository, so it can update itself.",
+          flush=True)
+    replaced: list[str] = []
+    try:
+        for args, what in ((("init", "-q"), "git init failed"),
+                           (("symbolic-ref", "HEAD", f"refs/heads/{branch}"), "git could not name the branch"),
+                           (("remote", "add", "origin", url), "git could not add the repository")):
+            done = git(repo, *args)
+            if done.returncode != 0:
+                return give_up(what, done)
+        print(f"Downloading {url} ({branch}): a few minutes the first time ...", flush=True)
+        done = git(repo, "fetch", "--quiet", "origin", branch, timeout=3600)
+        if done.returncode != 0:
+            return give_up("the download failed", done)
+        for args, what in ((("update-ref", f"refs/heads/{branch}", f"refs/remotes/origin/{branch}"),
+                            "git could not make the branch"),
+                           (("branch", "-q", f"--set-upstream-to=origin/{branch}", branch),
+                            "git could not make the branch follow the repository's"),
+                           (("reset", "-q"), "git could not read the files")):
+            done = git(repo, *args, timeout=600)
+            if done.returncode != 0:
+                return give_up(what, done)
+        # Tracked files that differ from the branch: changed (kept first) or missing (new in the repository).
+        changed = git(repo, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=MT", timeout=600)
+        every = git(repo, "diff", "--name-only", "-z", "--no-renames", timeout=600)
+        if changed.returncode != 0 or every.returncode != 0:
+            return give_up("git could not compare the files", changed if changed.returncode else every)
+        kept = [p for p in changed.stdout.split("\0") if p]
+        replaced = [p for p in every.stdout.split("\0") if p]
+        for path in kept:
+            source = os.path.join(repo, *path.split("/"))
+            target = os.path.join(backup, *path.split("/"))
+            try:
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                shutil.copy2(source, target)
+            except OSError as exc:
+                return give_up(f"{path} could not be kept in {backup}: {exc}")
+        if kept:
+            print(f"{len(kept)} file(s) differ from the repository: a copy of each is in {backup}", flush=True)
+        if replaced:
+            done = git(repo, "checkout", "-q", "HEAD", "--", ".", timeout=600)
+            if done.returncode != 0:
+                if kept:
+                    print(f"Your copies of the files are still in {backup}.", flush=True)
+                return give_up("git could not write the new files", done)
+        left = git(repo, "status", "--porcelain", "--untracked-files=no")
+        if left.returncode == 0 and left.stdout.strip():
+            print("Still different after the update (line endings?):\n" + left.stdout.rstrip(), flush=True)
+    except FileNotFoundError:
+        return give_up("git is not installed")
+    except subprocess.TimeoutExpired:
+        return give_up("git took too long")
+    head = git(repo, "rev-parse", "--short", "HEAD").stdout.strip()
+    print(f"This copy is now a git copy of {branch} ({head}): {len(replaced)} file(s) updated. "
+          "Next time, Update Mandy is a git pull.", flush=True)
+    return 0, any(p.startswith("d3d12/") for p in replaced)
+
+
+def rebuild_if_changed(changed: bool, repo: str, build=None, windows: bool = WINDOWS) -> int:
+    """The end of an update: rebuild the runtime when d3d12/ changed (Windows; on Linux only say so)."""
+    if not changed:
+        print("Updated. The runtime did not change: no rebuild needed.", flush=True)
+        return 0
+    if not windows:
+        print("Updated. d3d12/ changed: rebuild the runtime (docs/linux.md).", flush=True)
+        return 0
+    print("Updated. d3d12/ changed: rebuilding the runtime (a few minutes) ...", flush=True)
+    if build is None:
+        build = lambda: subprocess.call(tool_command("build", repo))
+    return build()
+
+
+def run_update(repo: str, git=_git, build=None, windows: bool = WINDOWS, install: bool = False, ask=None,
+               find=find_git, get_git=None, backup: str | None = None) -> int:
     """`--update`: fast-forward the clone to its upstream, then rebuild the runtime when d3d12/ changed. Prints what
-    it does; returns the exit code. `build` runs the build (the tests replace it)."""
+    it does; returns the exit code. `build` runs the build (the tests replace it).
+
+    A zip copy is made a clone first (zip_to_clone). Without Git, Git is installed first (install_git; `get_git` in
+    the tests) when `install` is set (the launcher's window asked already) or `ask()` says yes (a console)."""
     status = update_status(repo, git)
+    if status["kind"] == "zip":
+        if find() is None:
+            if not (install or (ask is not None and ask())):
+                print("A zip copy needs Git to update, and Git is not installed: use the launcher's Update Mandy, "
+                      "or install Git (https://git-scm.com/download/win) and update again.", flush=True)
+                return 1
+            if (get_git or (lambda: install_git(windows)))() is None:
+                return 1
+        code, changed = zip_to_clone(repo, git, backup)
+        if code:
+            return code
+        return rebuild_if_changed(changed, repo, build, windows)
     if status["kind"] not in ("behind", "current"):
         print(update_note(status) or f"Cannot update ({status['kind']}).", flush=True)
         return 1
@@ -700,16 +891,8 @@ def run_update(repo: str, git=_git, build=None, windows: bool = WINDOWS) -> int:
               "Nothing was changed.", flush=True)
         return pulled.returncode
     after = git(repo, "rev-parse", "HEAD").stdout.strip()
-    if git(repo, "diff", "--quiet", before, after, "--", "d3d12").returncode == 0:
-        print("Updated. The runtime did not change: no rebuild needed.", flush=True)
-        return 0
-    if not windows:
-        print("Updated. d3d12/ changed: rebuild the runtime (docs/linux.md).", flush=True)
-        return 0
-    print("Updated. d3d12/ changed: rebuilding the runtime (a few minutes) ...", flush=True)
-    if build is None:
-        build = lambda: subprocess.call(tool_command("build", repo))
-    return build()
+    changed = git(repo, "diff", "--quiet", before, after, "--", "d3d12").returncode != 0
+    return rebuild_if_changed(changed, repo, build, windows)
 
 
 # ---------------------------------------------------------------- folders
@@ -2677,7 +2860,7 @@ def run_gui() -> int:
                     tk.Label(body, text=t("+ {n} more", n=more), bg=PANEL, fg=FAINT, font=("Segoe UI", 8),
                              anchor="w").grid(row=row, column=0, sticky="ew", pady=(px(4), 0))
                     row += 1
-            if kind == "behind":
+            if kind in ("behind", "zip"):
                 holder = tk.Frame(body, bg=PANEL)
                 holder.grid(row=row, column=0, sticky="w", pady=(px(12), 0))
                 PrimaryButton(holder, t("Update Mandy"), self.update, self.k, bg=PANEL).pack(side="left")
@@ -2689,7 +2872,7 @@ def run_gui() -> int:
             kind = (self.update_seen or {}).get("kind")
             if self.checking:
                 return FAINT
-            return {"current": OK, "behind": WARN, "error": DANGER}.get(kind, FAINT)
+            return {"current": OK, "behind": WARN, "zip": WARN, "error": DANGER}.get(kind, FAINT)
 
         def status_dot(self, parent, bg):
             return tk.Label(parent, text="\u25cf", bg=bg, fg=self.dot_colour(), font=("Segoe UI", 9), padx=0, pady=0)
@@ -2705,7 +2888,7 @@ def run_gui() -> int:
             elif kind == "current":
                 text = t("Up to date")
             elif kind == "zip":
-                text = t("Zip copy: no updates")
+                text = t("Zip copy: press Update Mandy")
             elif kind == "nogit":
                 text = t("Git not installed")
             elif kind == "noupstream":
@@ -3035,12 +3218,36 @@ def run_gui() -> int:
             self.render_updates()
 
         def update(self):
+            if not os.path.exists(os.path.join(REPO, ".git")):
+                self.update_zip()
+                return
             if not messagebox.askokcancel(t("Update Mandy"), t(
                     "This runs git pull in the launcher's folder, then rebuilds the runtime if it changed (a few "
                     "minutes).\n\nContinue?")):
                 return
             self.show("Play")
             self.run(update_command(), "update", t("the update"), "Updating")
+
+        def update_zip(self):
+            """Update on a zip copy: one question (Git's install included when it is missing), then --update makes
+            the folder a clone (zip_to_clone)."""
+            missing = find_git() is None
+            if missing and not WINDOWS:
+                messagebox.showinfo(t("Update Mandy"), t("Git is not installed: install it with your package manager, "
+                                                         "then press Update Mandy again."))
+                return
+            text = t("This copy was downloaded as a zip, so it cannot update itself. Update Mandy makes this folder a "
+                     "git copy of the repository: it downloads the repository, keeps a copy of every file that "
+                     "differs in {folder}, puts the current version in their place, then rebuilds the runtime (a few "
+                     "minutes). Your settings, saves and builds are not touched.",
+                     folder=os.path.dirname(zip_backup_dir()))
+            if missing:
+                text += "\n\n" + t("Git is not installed: it is installed first, with winget (Windows may ask for "
+                                    "permission).")
+            if not messagebox.askokcancel(t("Update Mandy"), text + "\n\n" + t("Continue?")):
+                return
+            self.show("Play")
+            self.run(update_command(install_git=missing), "update", t("the update"), "Updating")
 
         def stop(self):
             if self.process is None:
@@ -4091,7 +4298,19 @@ def run_gui() -> int:
 
 def main() -> int:
     if len(sys.argv) >= 2 and sys.argv[1] == "--update":
-        return run_update(sys.argv[2] if len(sys.argv) > 2 else REPO)
+        rest = sys.argv[2:]
+        paths = [a for a in rest if a != "--install-git"]
+
+        def ask() -> bool:
+            """A console asks before installing Git; the launcher's window passes --install-git instead."""
+            if sys.stdin is None or not sys.stdin.isatty():
+                return False
+            try:
+                answer = input("Git is needed and not installed. Install it now with winget? [y/N] ")
+            except EOFError:
+                return False
+            return answer.strip().lower() in ("y", "yes", "o", "oui")
+        return run_update(paths[0] if paths else REPO, install="--install-git" in rest, ask=ask)
     return run_gui()
 
 

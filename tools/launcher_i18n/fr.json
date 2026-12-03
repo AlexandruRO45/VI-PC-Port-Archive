@@ -1,6 +1,5 @@
 {
   "Update available: {n} new commit(s): the Update button, or Tools > Update Mandy.": "Mise à jour disponible : {n} nouveau(x) commit(s) : bouton Mettre à jour, ou Outils > Mettre à jour Mandy.",
-  "This copy was downloaded as a zip: to update from the launcher, use a git clone (docs/launcher.md).": "Cette copie a été téléchargée en zip : pour la mettre à jour depuis le lanceur, utilisez un git clone (docs/launcher.md).",
   "Git is not installed: the launcher cannot check for updates.": "Git n'est pas installé : le lanceur ne peut pas rechercher de mises à jour.",
   "Could not check for updates: {detail}": "Impossible de rechercher les mises à jour : {detail}",
   "{n} mod(s) in {folder}": "{n} mod(s) dans {folder}",
@@ -187,7 +186,6 @@
   "{n} h ago": "il y a {n} h",
   "Options: {switches}": "Options : {switches}",
   "the defaults": "celles par défaut",
-  "Zip copy: no updates": "Copie zip : pas de mises à jour",
   "Git not installed": "Git non installé",
   "No branch to follow": "Aucune branche suivie",
   "Update check failed": "Vérification échouée",
@@ -319,5 +317,11 @@
   "{n} save(s) with the same folder are already on this PC and will be replaced. All your current saves are backed up first.": "{n} sauvegarde(s) du même dossier sont déjà sur ce PC et seront remplacées. Toutes vos sauvegardes actuelles sont d'abord copiées.",
   "These saves do not say which configuration folder they belong to, and this PC has several. Import the whole saves folder or the old data folder instead.": "Ces sauvegardes ne disent pas à quel dossier de configuration elles appartiennent, et ce PC en a plusieurs. Importez plutôt tout le dossier saves ou l'ancien dossier de données.",
   "These saves do not say which configuration folder they belong to, and this PC has none yet. Start the game once and let it save, then import again.": "Ces sauvegardes ne disent pas à quel dossier de configuration elles appartiennent, et ce PC n'en a pas encore. Lancez le jeu une fois et laissez-le sauvegarder, puis importez à nouveau.",
-  "Imported {n} save(s).": "{n} sauvegarde(s) importée(s)."
+  "Imported {n} save(s).": "{n} sauvegarde(s) importée(s).",
+  "This copy was downloaded as a zip: Update Mandy turns it into a git copy that updates itself.": "Cette copie a été téléchargée en zip : Mettre à jour Mandy en fait une copie git qui se met à jour toute seule.",
+  "Zip copy: press Update Mandy": "Copie zip : cliquez sur Mettre à jour Mandy",
+  "Git is not installed: install it with your package manager, then press Update Mandy again.": "Git n'est pas installé : installez-le avec votre gestionnaire de paquets, puis cliquez de nouveau sur Mettre à jour Mandy.",
+  "This copy was downloaded as a zip, so it cannot update itself. Update Mandy makes this folder a git copy of the repository: it downloads the repository, keeps a copy of every file that differs in {folder}, puts the current version in their place, then rebuilds the runtime (a few minutes). Your settings, saves and builds are not touched.": "Cette copie a été téléchargée en zip, elle ne peut donc pas se mettre à jour. Mettre à jour Mandy fait de ce dossier une copie git du dépôt : il télécharge le dépôt, garde une copie de chaque fichier différent dans {folder}, met la version actuelle à leur place, puis recompile le runtime (quelques minutes). Vos réglages, sauvegardes et compilations ne sont pas touchés.",
+  "Git is not installed: it is installed first, with winget (Windows may ask for permission).": "Git n'est pas installé : il est d'abord installé avec winget (Windows peut demander l'autorisation).",
+  "Continue?": "Continuer ?"
 }

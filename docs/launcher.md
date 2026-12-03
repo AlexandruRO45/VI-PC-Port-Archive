@@ -182,9 +182,21 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
   Updates card (`git log --first-parent HEAD..@{u}`) with an **Update Mandy** button. Update runs `git pull --ff-only`
   (it stops, changing nothing, if local changes or another branch are in the way), then, on Windows, rebuilds the
   runtime when `d3d12/` changed; on Linux it only says that `d3d12/` changed, and the rebuild is yours to run
-  ([linux.md](linux.md#the-runtime-under-wine-or-proton)). A copy downloaded as a zip has no `.git`, and updating
-  means a `git clone` of the repository instead. A zip copy, a missing git, a failed check (with git's reason) or a
+  ([linux.md](linux.md#the-runtime-under-wine-or-proton)). A missing git, a failed check (with git's reason) or a
   branch that follows no upstream is shown in the Updates card and the rail instead of an update.
+- **A copy downloaded as a zip** has no `.git`. Its Updates card says so, with **Update Mandy**, which makes the
+  folder a clone in place (`zip_to_clone`): `git init`, `origin` set to `https://github.com/ProjectLeonida/mandy.git`,
+  a fetch of `main`, a local `main` following it, and the index set to it with the files left as they are. Every
+  tracked file that differs (the zip's older version or your own edit: they cannot be told apart) is then copied to
+  `%LOCALAPPDATA%\Leonida\zip-copy-backup-<date>-<time>`, and `main`'s version is checked out over the tracked files.
+  Files git does not track (builds under `d3d12\target`, caches, `game_path.txt`, anything you added) are left
+  alone. Then the runtime is rebuilt when `d3d12/` changed, as above. If a step fails, the new `.git` is removed, so
+  the next start finds a zip copy again, never half a clone. From then on Update is the `git pull` above.
+  Without Git, the question before the update says that Git is installed first: on Windows with
+  `winget install --id Git.Git -e --source winget --silent` (Windows may ask for permission). The launcher then finds
+  `git.exe` where Git for Windows puts it, since its own PATH is older than the install. Without winget, and on Linux
+  or macOS, it says how to install Git and changes nothing. From a console,
+  `python -I tools\leonida_launcher.py --update <folder>` asks before installing; `--install-git` answers yes.
 - **Tools**: update Leonida (as above), fetch NVIDIA's DLSS files (`d3d12\Get-NVIDIA-DLSS.cmd`, after a confirmation: about 70 MB from NVIDIA's
   GitHub), rebuild the runtime (`d3d12\scripts\build-nvidia.ps1`), open the logs folder
   (`%LOCALAPPDATA%\Leonida\logs`) and the screenshots folder. The two scripts are Windows only.
