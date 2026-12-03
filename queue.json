@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T01:40:40Z",
+  "generated_at": "2026-12-03T01:48:15Z",
   "counts": {
     "total_open_scanned": 892,
-    "gate_passing_candidates": 448,
+    "gate_passing_candidates": 447,
     "needing_tests": 176,
     "ready_to_merge": 16,
     "llm_cached": 176,
@@ -1215,6 +1215,39 @@
       "red_flags": [
         "Index field follows the opcode table M0[9:0] rather than the spec's printed M0[7:0] in table 25; the discrepancy is noted but not resolved.",
         "Behavior change for an RDNA2-specific instruction that no known compiler emits, so real-workload impact is likely minimal and the test cover"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3731,
+      "title": "D3D12.X: null and default view descriptions the PC accepts",
+      "url": "https://github.com/xcl-dev/xcl/pull/3731",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "cb4b133553997f9061796a2cf5c6537e0521d424",
+      "updated_at": "2026-12-03T01:39:20Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "jsalzy"
+      ],
+      "disagrees": false,
+      "testing_hint": "Create null SRV/UAV/RTV/DSV descriptors with console-only and typeless formats, plus NULL DSV desc on typeless depth buffers, and confirm no 0x887A0001 errors and clean debug-layer output.",
+      "red_flags": [
+        "Diff is truncated mid-statement in sanitize_null_image_srv (ends at '// St'), so the full change cannot be reviewed.",
+        "Summary bullet on the child-isolated WARP debug-layer test is cut off and does not say what the test checks.",
+        "No test results or added test coverage are described for the new null-view and format-mapping paths."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2694,37 +2727,6 @@
         "Diff is truncated mid-function in drain_known, so the final call site and lock handling cannot be fully verified",
         "Seal/end_seal revision and lock-released signalling logic is intricate; ordering and rollback on failed signals need careful review",
         "Fence value overflow guard changed to reject u64::MAX, which can stall release batches if reached"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3731,
-      "title": "D3D12.X: null and default view descriptions the PC accepts",
-      "url": "https://github.com/xcl-dev/xcl/pull/3731",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "cb4b133553997f9061796a2cf5c6537e0521d424",
-      "updated_at": "2026-12-03T01:39:20Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Create null SRV/UAV/RTV/DSV descriptors with console-only and typeless formats, plus NULL DSV desc on typeless depth buffers, and confirm no 0x887A0001 errors and clean debug-layer output.",
-      "red_flags": [
-        "Diff is truncated mid-statement in sanitize_null_image_srv (ends at '// St'), so the full change cannot be reviewed.",
-        "Summary bullet on the child-isolated WARP debug-layer test is cut off and does not say what the test checks.",
-        "No test results or added test coverage are described for the new null-view and format-mapping paths."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
