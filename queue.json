@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T15:25:56Z",
+  "generated_at": "2026-12-03T15:29:09Z",
   "counts": {
     "total_open_scanned": 901,
-    "gate_passing_candidates": 441,
-    "needing_tests": 169,
+    "gate_passing_candidates": 442,
+    "needing_tests": 170,
     "ready_to_merge": 15,
-    "llm_cached": 169,
-    "llm_calls_this_run": 0
+    "llm_cached": 170,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1192,7 +1192,7 @@
       "author": "Raul-Paiva",
       "base": "main",
       "head_sha": "6010258fb178ae6322517da55eca215c688f11a0",
-      "updated_at": "2026-12-03T15:24:36Z",
+      "updated_at": "2026-12-03T15:24:38Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -2717,7 +2717,7 @@
       "author": "mokkamokacaffe",
       "base": "main",
       "head_sha": "7f108b8d0378be39cfa6b546d87c5fe465743056",
-      "updated_at": "2026-12-03T15:14:27Z",
+      "updated_at": "2026-12-03T15:25:35Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3386,6 +3386,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3681,
+      "title": "D3D12.X: bound scratch for sliced indirect mesh draws",
+      "url": "https://github.com/xcl-dev/xcl/pull/3681",
+      "author": "jeroenhaentjens",
+      "base": "main",
+      "head_sha": "af49d4a815d032002d6cfd9c69b85879ca2f0568",
+      "updated_at": "2026-12-03T15:19:05Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run two-pass mesh ExecuteIndirect with cold and hinted recordings under ample and constrained scratch budgets. Confirm pass counts, group offsets, and that reused sliced argument blocks don't corrupt draws.",
+      "red_flags": [
+        "Diff is truncated mid-function: make_scaled_args_buffer's new signature is shown but its body is not, so the sliced argument path can't be f",
+        "Sliced draws reuse one cached scratch block at offset 0 without the scratch_used accounting, so a block the GPU may still read could be over",
+        "Slice mode is packed into the high bit of the offset field (0x80000000) and extra fields are read from io dwords 40 and 44, which is an impl"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3680,
       "title": "DirectStorage: revalidate virtual destinations after decoding",
       "url": "https://github.com/xcl-dev/xcl/pull/3680",
@@ -3427,7 +3458,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "e2a4128c6166d61a3f256cc0952bb5af51ecac90",
-      "updated_at": "2026-12-03T15:07:01Z",
+      "updated_at": "2026-12-03T15:25:07Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4594,7 +4625,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "6e0a36afda5cdca079b97c01d7a625f31ff497d2",
-      "updated_at": "2026-12-02T19:37:50Z",
+      "updated_at": "2026-12-03T15:25:19Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",

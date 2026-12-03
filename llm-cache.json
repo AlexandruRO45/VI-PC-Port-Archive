@@ -1848,6 +1848,20 @@
       "test_tier": 2,
       "testing_hint": "Verify that decoded bytes reach the current CPU view after a GPU view is remapped during decode, and that revoking or changing write protection before or during the write fails the request with no partial delivery. Check"
     },
+    "3681:af49d4a815d032002d6cfd9c69b85879ca2f0568": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff is truncated mid-function: make_scaled_args_buffer's new signature is shown but its body is not, so the sliced argument path can't be f",
+        "Sliced draws reuse one cached scratch block at offset 0 without the scratch_used accounting, so a block the GPU may still read could be over",
+        "Slice mode is packed into the high bit of the offset field (0x80000000) and extra fields are read from io dwords 40 and 44, which is an impl"
+      ],
+      "test_tier": 3,
+      "testing_hint": "Run two-pass mesh ExecuteIndirect with cold and hinted recordings under ample and constrained scratch budgets. Confirm pass counts, group offsets, and that reused sliced argument blocks don't corrupt draws."
+    },
     "3685:01de8f39e9b36fbd82be093d66820f33ab032185": {
       "gpu_targets": [
         "nvidia",
