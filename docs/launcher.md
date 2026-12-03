@@ -159,6 +159,17 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
   Leonida commit and its date, each graphics card with its driver (NVIDIA's own number, 621.47, from the Windows one,
   32.0.16.2147), Python, Tk and Windows versions, the RAM and Windows' commit limit, the switches and variables PLAY
   passes, and whether the game folder holds the game. No folder names: they can carry the user's name.
+- **Controls**: the keyboard and mouse binds of the D3D12 runtime's stand-in pad, `LEONIDA_KBM_BINDS`
+  ([gameinput.md](gameinput.md#your-own-binds-leonida_kbm_binds); the runtime reads it once #3276 is in). The
+  main default keys in short, then the player's binds as rows: where (Both, On foot, In a vehicle), the key
+  (its button reads "Press a key…" and takes the next key or the left or right mouse button; Esc cancels; F1,
+  F3, F4, F8, F9, Alt, Caps Lock and keys the runtime cannot read are refused with a red line) and the pad input
+  (Cross, Circle, Square, Triangle, the shoulders, triggers, stick clicks and pushes, the d-pad, View, Menu, or
+  Nothing, which frees the key). **Add bind**, a cross to remove a row, **Reset to defaults** after a
+  confirmation. Every change is saved at once as `kbm_binds`, in kbm.rs's syntax (`scope:key=action;...`), and
+  PLAY passes it to `-More` (`extra_variables`); a `LEONIDA_KBM_BINDS` in Settings' advanced options wins, and
+  the page says so. A saved value the page cannot read is kept whole and shown as it is. Copy my info lists it
+  with the other variables.
 - **Mods**: the `mods\*\mod.json` of the mods folder (this repository's `mods` unless changed), with the enabled flag
   written back as the mod manager does it (`tools/leonida_mods.py`); a button opens that manager.
 - **Saves**: the D3D12 runtime's saves under the data folder, `<data>\data\7952987A\saves\<user id>\<configuration>\<Name>~<FNV-1a 64

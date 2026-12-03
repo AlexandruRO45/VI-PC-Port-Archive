@@ -621,6 +621,99 @@ class ClearShaderCacheTests(unittest.TestCase):
         self.assertEqual(launcher.size_text(1536 << 20), "1.5 GB")
 
 
+class ControlsTests(unittest.TestCase):
+    """The Controls page's binds: LEONIDA_KBM_BINDS in kbm.rs's syntax, read back into rows, keys from Tk's events."""
+
+    def test_round_trip(self):
+        text = "both:R=none;both:G=Square;foot:V=RB;vehicle:Up=RT;foot:Numpad0=LeftY+;both:MouseRight=LT"
+        rows = launcher.parse_kbm_binds(text)
+        self.assertEqual(rows[:3], [("both", "R", "none"), ("both", "G", "Square"), ("foot", "V", "RB")])
+        self.assertEqual(launcher.kbm_binds_text(rows), text)
+        # Any case, spaces, kbm.rs's other names: read into the page's spelling.
+        self.assertEqual(launcher.parse_kbm_binds(" Both : g = x ; FOOT:num3=a; vehicle:return=y;foot:escape=b"),
+                         [("both", "G", "Square"), ("foot", "Numpad3", "Cross"), ("vehicle", "Enter", "Triangle"),
+                          ("foot", "Esc", "Circle")])
+        self.assertEqual(launcher.parse_kbm_binds(""), [])
+        self.assertEqual(launcher.kbm_binds_text([("both", "", "Square"), ("foot", "Q", "RB")]), "foot:Q=RB")
+        # Unreadable or reserved: None, so the page keeps the text instead.
+        for bad in ("G=Square", "feet:G=RT", "foot:F13=RT", "foot:G=Jump", "both:F1=A", "both:CapsLock=LT",
+                    "foot:Numpad10=RT", "foot:G"):
+            self.assertIsNone(launcher.parse_kbm_binds(bad), bad)
+
+    def test_keys_of_events(self):
+        cases = {"a": "A", "Z": "Z", "5": "5", "F5": "F5", "F12": "F12", "KP_0": "Numpad0", "KP_9": "Numpad9",
+                 "KP_Up": "Up", "Up": "Up", "Left": "Left", "space": "Space", "Return": "Enter", "KP_Enter": "Enter",
+                 "Escape": "Esc", "Tab": "Tab", "BackSpace": "Backspace", "Shift_L": "LShift", "Shift_R": "RShift",
+                 "Control_L": "LCtrl", "Control_R": "RCtrl", "Prior": "PageUp", "Next": "PageDown",
+                 "Alt_L": "LAlt", "Caps_Lock": "CapsLock", "F1": "F1"}
+        for keysym, name in cases.items():
+            self.assertEqual(launcher.kbm_key_of_event(keysym), name, keysym)
+        self.assertEqual(launcher.kbm_key_of_event("", 1), "MouseLeft")
+        self.assertEqual(launcher.kbm_key_of_event("", 3), "MouseRight")
+        for keysym, button in (("", 2), ("F13", 0), ("eacute", 0), ("XF86AudioPlay", 0), ("semicolon", 0)):
+            self.assertIsNone(launcher.kbm_key_of_event(keysym, button), keysym)
+
+    def test_reserved_keys(self):
+        self.assertEqual(set(launcher.KBM_RESERVED), {"F1", "F3", "F4", "F8", "F9", "LAlt", "RAlt", "CapsLock"})
+        for keysym in ("F1", "F3", "F4", "F8", "F9", "Alt_L", "Alt_R", "Caps_Lock"):
+            self.assertIn(launcher.kbm_key_of_event(keysym), launcher.KBM_RESERVED, keysym)
+        for keysym in ("F2", "F5", "F12", "r"):
+            self.assertNotIn(launcher.kbm_key_of_event(keysym), launcher.KBM_RESERVED, keysym)
+
+    def test_settings_and_play(self):
+        self.assertEqual(launcher.normalise({})["kbm_binds"], "")
+        self.assertEqual(launcher.normalise({"kbm_binds": 5})["kbm_binds"], "")
+        self.assertEqual(launcher.normalise({"kbm_binds": "both:G=Square"})["kbm_binds"], "both:G=Square")
+        s = launcher.normalise({"kbm_binds": "both:R=none;both:G=Square"})
+        self.assertEqual(launcher.extra_variables(s)["LEONIDA_KBM_BINDS"], "both:R=none;both:G=Square")
+        self.assertNotIn("LEONIDA_KBM_BINDS", launcher.extra_variables(launcher.normalise({"kbm_binds": "  "})))
+        # A LEONIDA_KBM_BINDS typed in the advanced options wins.
+        s["advanced"] = "LEONIDA_KBM_BINDS=foot:V=RB"
+        self.assertEqual(launcher.extra_variables(s)["LEONIDA_KBM_BINDS"], "foot:V=RB")
+        # PLAY passes it with -More, and Copy my info lists it.
+        command = launcher.play_command(launcher.normalise({"game_dir": "D:\G", "kbm_binds": "both:G=Square"}),
+                                        repo="R", windows=True)
+        self.assertIn("LEONIDA_KBM_BINDS='both:G=Square'", command[-1])
+        info = launcher.info_text(launcher.normalise({"kbm_binds": "both:G=Square"}), "abc", [], "3.12", "8.6",
+                                  "Windows 11")
+        self.assertIn("LEONIDA_KBM_BINDS=both:G=Square", info)
+
+    def test_every_name_is_the_runtimes(self):
+        """Each scope, key and action the page can write is one kbm.rs reads (its key_named, action_named and the
+        scopes of entry()), and the reserved keys are its RESERVED ones: the names are taken from kbm.rs's text."""
+        import re
+        source = Path(os.environ.get("LEONIDA_KBM_RS") or
+                      ROOT / "d3d12" / "crates" / "leonida-hle" / "src" / "modules" / "gameinput" / "kbm.rs")
+        text = source.read_text(encoding="utf-8") if source.is_file() else ""
+        if "fn key_named" not in text:
+            self.skipTest("kbm.rs has no LEONIDA_KBM_BINDS yet (#3276 not merged): set LEONIDA_KBM_RS to its file")
+
+        def literals(function):
+            body = text[text.index(f"fn {function}("):]
+            body = body[:body.index("\n}\n")]
+            return {w for arm in re.findall(r'^\s*((?:"[^"]+"\s*\|?\s*)+)=>', body, re.M)
+                    for w in re.findall(r'"([^"]+)"', arm)}
+        keys = literals("key_named")
+        actions = literals("action_named")
+        for name in launcher.KBM_NAMED_KEYS + launcher.KBM_RESERVED:
+            if not (name.startswith("F") and name[1:].isdigit()):
+                self.assertIn(name.lower(), keys, name)
+        self.assertIn('strip_prefix("numpad")', text)
+        self.assertIn("(1..=12).contains(&n)", text)
+        for name, _label in launcher.KBM_ACTIONS:
+            if name != "none":
+                self.assertIn(name.lower(), actions, name)
+        self.assertIn('eq_ignore_ascii_case("none")', text)
+        self.assertEqual(set(launcher.KBM_ACTION_ALIASES), {"a", "b", "x", "y"} & actions)
+        for scope in launcher.KBM_SCOPES:
+            self.assertIn(f'"{scope}" => Scope::', text)
+        reserved = text[text.index("const RESERVED"):]
+        reserved = reserved[:reserved.index("];")]
+        for word in ("F1 opens", "F3 shows", "F4 opens", "F8 is", "F9 is", "VK_LMENU", "VK_RMENU", "VK_CAPITAL"):
+            self.assertIn(word, reserved)
+        self.assertEqual(reserved.count("(VK_"), 8)
+
+
 class OutputPumpTests(unittest.TestCase):
     """Issue #3175: with -Log off the runtime's stderr comes through the pipe, and the window's pump drained the whole
     queue in one turn with one insert per line, so the window stopped answering clicks while it caught up."""
@@ -1438,6 +1531,9 @@ class LanguageTests(unittest.TestCase):
         found |= {ast.literal_eval(named["NVIDIA_CACHE_NOTE"]), ast.literal_eval(named["ABOUT"])}
         found |= set(ast.literal_eval(named["STATE_TEXTS"]))
         found |= set(ast.literal_eval(named["MENU_LABELS"]).values())
+        # The Controls page's action labels and its default keys' lines.
+        found |= {label for _name, label in ast.literal_eval(named["KBM_ACTIONS"])}
+        found |= {does for _keys, does in ast.literal_eval(named["KBM_DEFAULTS"])}
         return found
 
     def test_every_language_translates_every_text(self):

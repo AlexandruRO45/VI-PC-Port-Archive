@@ -80,6 +80,7 @@ DEFAULTS: dict = {
     "language": "",          # the window's language, "" = the system's (system_language)
     "dred": False,           # crash tracing: LEONIDA_D3D12_DRED=1 (names what the card was doing when it stopped)
     "advanced": "",          # LEONIDA_* variables for -More, "NAME=value" separated by ; or new lines
+    "kbm_binds": "",         # the Controls page's binds: LEONIDA_KBM_BINDS, "scope:key=action;..." (kbm.rs syntax)
 }
 # The frame limits Settings offers (LEONIDA_FG_LIMIT_FPS); "" leaves the runtime's own, which follows the PC.
 FG_LIMITS = ("", "30", "40", "60", "0")
@@ -280,16 +281,114 @@ def parse_advanced(text: str) -> tuple[dict, list[str]]:
 
 
 def extra_variables(settings: dict, extra: dict | None = None) -> dict:
-    """What PLAY passes to -More: the frame limit when one is chosen, the advanced options over it, crash tracing when
-    it is on, then `extra` (the diagnostic start's) over them."""
+    """What PLAY passes to -More: the frame limit when one is chosen, the Controls page's binds, the advanced options
+    over them (a LEONIDA_KBM_BINDS typed there wins), crash tracing when it is on, then `extra` (the diagnostic start's)
+    over them."""
     values = {}
     if settings.get("fg_limit"):
         values["LEONIDA_FG_LIMIT_FPS"] = settings["fg_limit"]
+    if settings.get("kbm_binds", "").strip():
+        values["LEONIDA_KBM_BINDS"] = settings["kbm_binds"].strip()
     values.update(parse_advanced(settings.get("advanced", ""))[0])
     if settings.get("dred"):
         values["LEONIDA_D3D12_DRED"] = "1"
     values.update(extra or {})
     return values
+
+
+# ---------------------------------------------------------------- the Controls page (LEONIDA_KBM_BINDS)
+
+# The runtime's own words for LEONIDA_KBM_BINDS (d3d12/crates/leonida-hle/src/modules/gameinput/kbm.rs: key_named,
+# action_named, RESERVED; docs/gameinput.md "Your own binds"), as the page writes them. A test checks each against
+# kbm.rs. The scopes, in the page's order.
+KBM_SCOPES = ("both", "foot", "vehicle")
+# Key names other than a letter, a digit, F1 to F12 and Numpad0 to Numpad9.
+KBM_NAMED_KEYS = ("Space", "Enter", "Tab", "Esc", "Backspace", "LShift", "RShift", "LCtrl", "RCtrl", "Up", "Down",
+                  "Left", "Right", "Insert", "Delete", "Home", "End", "PageUp", "PageDown", "MouseLeft", "MouseRight")
+# The runtime's own keys: kbm.rs skips an entry naming one (F1 settings menu, F3 numbers panel, F4 trainer, F8 ped
+# dump, F9 capture, Alt for Windows' shortcuts, Caps Lock the switch to the driving keys).
+KBM_RESERVED = ("F1", "F3", "F4", "F8", "F9", "LAlt", "RAlt", "CapsLock")
+# The pad's inputs, (the runtime's name, the page's label), in the list's order; "none" unbinds.
+KBM_ACTIONS = (("Cross", "Cross (A)"), ("Circle", "Circle (B)"), ("Square", "Square (X)"),
+               ("Triangle", "Triangle (Y)"), ("LB", "LB (L1)"), ("RB", "RB (R1)"), ("LT", "LT (L2)"),
+               ("RT", "RT (R2)"), ("LS", "Left stick click (L3)"), ("RS", "Right stick click (R3)"),
+               ("View", "View (map)"), ("Menu", "Menu (pause)"), ("DpadUp", "D-pad up"),
+               ("DpadDown", "D-pad down"), ("DpadLeft", "D-pad left"), ("DpadRight", "D-pad right"),
+               ("LeftY+", "Left stick up"), ("LeftY-", "Left stick down"), ("LeftX-", "Left stick left"),
+               ("LeftX+", "Left stick right"), ("RightY+", "Right stick up"), ("RightY-", "Right stick down"),
+               ("RightX-", "Right stick left"), ("RightX+", "Right stick right"), ("none", "Nothing"))
+# Other names kbm.rs reads for the same inputs, read back as the page's.
+KBM_ACTION_ALIASES = {"a": "Cross", "b": "Circle", "x": "Square", "y": "Triangle"}
+# Tk's keysyms whose runtime name is not the keysym itself (letters, digits and F keys are).
+KBM_KEYSYMS = {"space": "Space", "Return": "Enter", "KP_Enter": "Enter", "Tab": "Tab", "Escape": "Esc",
+               "BackSpace": "Backspace", "Shift_L": "LShift", "Shift_R": "RShift", "Control_L": "LCtrl",
+               "Control_R": "RCtrl", "Alt_L": "LAlt", "Alt_R": "RAlt", "Caps_Lock": "CapsLock", "Up": "Up",
+               "Down": "Down", "Left": "Left", "Right": "Right", "Insert": "Insert", "Delete": "Delete",
+               "Home": "Home", "End": "End", "Prior": "PageUp", "Next": "PageDown",
+               # The keypad with Num Lock off is the arrows and the block above them, as Windows reports it.
+               "KP_Up": "Up", "KP_Down": "Down", "KP_Left": "Left", "KP_Right": "Right", "KP_Home": "Home",
+               "KP_End": "End", "KP_Prior": "PageUp", "KP_Next": "PageDown", "KP_Insert": "Insert",
+               "KP_Delete": "Delete"}
+
+
+def kbm_key_name(name: str) -> str | None:
+    """A key's name as kbm.rs reads it, in the page's spelling: a letter or digit upper case, F1 to F12, Numpad0 to
+    Numpad9 (Num0 too), the KBM_NAMED_KEYS and the reserved ones (any case); None when kbm.rs knows no such key."""
+    low = name.strip().lower()
+    if len(low) == 1 and low.isascii() and low.isalnum():
+        return low.upper()
+    for prefix in ("numpad", "num"):
+        rest = low[len(prefix):]
+        if low.startswith(prefix) and rest.isdigit() and int(rest) <= 9 and rest.isascii():
+            return f"Numpad{int(rest)}"
+    if low.startswith("f") and low[1:].isdigit() and low[1:].isascii() and 1 <= int(low[1:]) <= 12:
+        return f"F{int(low[1:])}"
+    aliases = {"return": "Enter", "escape": "Esc"}
+    if low in aliases:
+        return aliases[low]
+    return next((k for k in KBM_NAMED_KEYS + KBM_RESERVED if k.lower() == low), None)
+
+
+def kbm_key_of_event(keysym: str, button: int = 0) -> str | None:
+    """The runtime's name of the key Tk reports (`keysym`) or of a mouse button (1 left, 3 right); None for one the
+    runtime cannot bind (the wheel, a media key...)."""
+    if button:
+        return {1: "MouseLeft", 3: "MouseRight"}.get(button)
+    if keysym in KBM_KEYSYMS:
+        return KBM_KEYSYMS[keysym]
+    if keysym.startswith("KP_") and keysym[3:].isdigit():
+        return kbm_key_name("Numpad" + keysym[3:])
+    return kbm_key_name(keysym) if keysym.isascii() and (len(keysym) == 1 or keysym[:1] in "Ff") else None
+
+
+def kbm_action_name(name: str) -> str | None:
+    """An action's name in the page's spelling (KBM_ACTIONS), any case and kbm.rs's other names; None if unknown."""
+    low = name.strip().lower()
+    if low in KBM_ACTION_ALIASES:
+        return KBM_ACTION_ALIASES[low]
+    return next((n for n, _label in KBM_ACTIONS if n.lower() == low), None)
+
+
+def parse_kbm_binds(text: str) -> list[tuple[str, str, str]] | None:
+    """The rows of a LEONIDA_KBM_BINDS value, (scope, key, action) in the page's spelling; None when an entry does not
+    read or names a reserved key (the page then keeps the text as it is rather than lose it)."""
+    rows = []
+    for part in (text or "").split(";"):
+        part = part.strip()
+        if not part:
+            continue
+        scope, sep, rest = part.partition(":")
+        key, sep2, action = rest.partition("=")
+        scope, key, action = scope.strip().lower(), kbm_key_name(key), kbm_action_name(action)
+        if not sep or not sep2 or scope not in KBM_SCOPES or key is None or key in KBM_RESERVED or action is None:
+            return None
+        rows.append((scope, key, action))
+    return rows
+
+
+def kbm_binds_text(rows) -> str:
+    """The LEONIDA_KBM_BINDS value of the rows: `scope:key=action` joined by `;`; rows without a key are left out."""
+    return ";".join(f"{scope}:{key}={action}" for scope, key, action in rows if key and action)
 
 
 # ---------------------------------------------------------------- the runtime's variables (Advanced mode)
@@ -2535,7 +2634,7 @@ def run_gui() -> int:
                 self.tip_window = None
 
     class Launcher:
-        PAGES = ("Play", "Settings", "Mods", "Saves", "Tools", "About")
+        PAGES = ("Play", "Settings", "Controls", "Mods", "Saves", "Tools", "About")
 
         def __init__(self, root, settings):
             self.root = root
@@ -2614,6 +2713,7 @@ def run_gui() -> int:
                 frame.grid(row=0, column=0, sticky="nsew")
             self.build_play()
             self.build_settings()
+            self.build_controls()
             self.build_mods()
             self.build_saves()
             self.build_tools()
@@ -2670,8 +2770,8 @@ def run_gui() -> int:
                      padx=0, pady=0).pack(fill="x", padx=px(16), pady=(px(16), 0))
             tk.Label(nav, text=t("Launcher"), bg=NAV, fg=MUTED, font=("Segoe UI", 9),
                      anchor="w").pack(fill="x", padx=px(16), pady=(0, px(16)))
-            names = {"Play": t("Play"), "Settings": t("Settings"), "Mods": t("Mods"), "Saves": t("Saves"),
-                     "Tools": t("Tools"), "About": t("About")}
+            names = {"Play": t("Play"), "Settings": t("Settings"), "Controls": t("Controls"), "Mods": t("Mods"),
+                     "Saves": t("Saves"), "Tools": t("Tools"), "About": t("About")}
             for name in self.PAGES:
                 row = tk.Frame(nav, bg=NAV, cursor="hand2")
                 row.pack(fill="x", pady=(0, px(2)))
@@ -2738,6 +2838,8 @@ def run_gui() -> int:
                 self.refresh_mods()
             if name == "Saves":
                 self.refresh_saves()
+            if name == "Controls":
+                self.refresh_controls_note()
 
         def title(self, parent, text, row=0, note=None):
             ttk.Label(parent, text=text, font=("Segoe UI Semibold", 20)).grid(row=row, column=0, columnspan=3,
@@ -4369,6 +4471,206 @@ def run_gui() -> int:
 
         def save_open_backups(self):
             self.open(self.saves_paths()[2])
+
+        # ---- Controls
+        KBM_DEFAULTS = (("W A S D", "Move (left stick); in a vehicle W and S are RT and LT"),
+                        ("Mouse, left / right button", "Camera; shoot (RT) / aim (LT)"),
+                        ("Space / Left Ctrl / R / F", "Cross (jump) / Circle (crouch) / Square (reload, melee) / "
+                                                      "Triangle (enter and leave a vehicle)"),
+                        ("E", "Triangle (interact); horn in a vehicle"),
+                        ("Q / Tab", "RB (cover) / LB (loadout wheel)"),
+                        ("Left Shift / C", "Run (L3) / look behind (R3)"),
+                        ("M / Esc", "Map (View) / pause (Menu)"),
+                        ("Arrows, Enter, Backspace", "Phone and menus (d-pad, Cross, Circle)"))
+
+        def build_controls(self):
+            """The Controls page: the default keys in short, then the player's own binds as rows (scope, the key, the
+            pad input), written to settings["kbm_binds"] as LEONIDA_KBM_BINDS at every change and saved at once."""
+            px = self.px
+            page = self.pages["Controls"]
+            page.columnconfigure(0, weight=1)
+            page.rowconfigure(0, weight=1)
+            inner = self.scrolled(page)
+            inner.columnconfigure(0, weight=1)
+            head = tk.Frame(inner, bg=BG)
+            head.grid(row=0, column=0, sticky="ew", padx=px(24), pady=(px(24), px(16)))
+            tk.Label(head, text=t("Controls"), bg=BG, fg=TEXT, font=("Segoe UI Semibold", 16), anchor="w",
+                     padx=0).pack(fill="x")
+            tk.Label(head, text=t("Your own keyboard and mouse binds, on top of the default keys; they apply at the "
+                                  "next PLAY"), bg=BG, fg=MUTED, font=("Segoe UI", 9), anchor="w",
+                     padx=0).pack(fill="x")
+            defaults = self.card(inner, 1, 0, t("Default keys"),
+                                 t("The main ones; the full list is in docs/gameinput.md"), wide=True)
+            for keys, does in self.KBM_DEFAULTS:
+                row = tk.Frame(defaults, bg=PANEL)
+                row.grid(row=defaults.next_row, column=0, columnspan=2, sticky="ew", padx=px(16), pady=(0, px(4)))
+                defaults.next_row += 1
+                tk.Label(row, text=keys, bg=PANEL, fg=TEXT, font=("Segoe UI", 9), width=26, anchor="w",
+                         padx=0).pack(side="left")
+                tk.Label(row, text=t(does), bg=PANEL, fg=MUTED, font=("Segoe UI", 9), anchor="w",
+                         padx=0).pack(side="left", fill="x", expand=True)
+            self.card_end(defaults)
+
+            mine = self.card(inner, 2, 0, t("Your binds"),
+                             t("A bind replaces every default of its key there: R set to Nothing frees R. "
+                               "F1, F3, F4, F8, F9, Alt and Caps Lock are the runtime's own."), wide=True)
+            self.kbm_note = tk.Label(mine, text="", bg=PANEL, fg=MUTED, anchor="w", justify="left",
+                                     font=("Segoe UI", 8), padx=0)
+            self.kbm_note.grid(row=mine.next_row, column=0, columnspan=2, sticky="ew", padx=px(16), pady=(0, px(6)))
+            mine.next_row += 1
+            self.kbm_rows_frame = tk.Frame(mine, bg=PANEL)
+            self.kbm_rows_frame.grid(row=mine.next_row, column=0, columnspan=2, sticky="ew", padx=px(16))
+            self.kbm_rows_frame.columnconfigure(3, weight=1)
+            mine.next_row += 1
+            self.kbm_error = tk.Label(mine, text="", bg=PANEL, fg=DANGER, anchor="w", font=("Segoe UI", 8), padx=0)
+            self.kbm_error.grid(row=mine.next_row, column=0, columnspan=2, sticky="ew", padx=px(16), pady=(px(4), 0))
+            mine.next_row += 1
+            buttons = tk.Frame(mine, bg=PANEL)
+            buttons.grid(row=mine.next_row, column=0, columnspan=2, sticky="w", padx=px(16), pady=(px(10), 0))
+            mine.next_row += 1
+            PrimaryButton(buttons, t("Add bind"), self.kbm_add, self.k, bg=PANEL).pack(side="left")
+            ttk.Button(buttons, text=t("Reset to defaults"), command=self.kbm_reset).pack(side="left",
+                                                                                      padx=(px(8), 0))
+            self.card_end(mine)
+            if "kbm_binds" not in self.vars:
+                self.vars["kbm_binds"] = tk.StringVar(value=self.settings.get("kbm_binds", ""))
+            rows = parse_kbm_binds(self.vars["kbm_binds"].get())
+            # A saved value the page cannot read (typed by hand, or by a newer launcher) is kept and shown whole.
+            self.kbm_raw = None if rows is not None else self.vars["kbm_binds"].get()
+            self.kbm_rows = [list(r) for r in (rows or [])]
+            self.kbm_capturing = None
+            self.render_kbm()
+
+        def render_kbm(self):
+            px = self.px
+            frame = self.kbm_rows_frame
+            for child in frame.winfo_children():
+                child.destroy()
+            if self.kbm_raw is not None:
+                tk.Label(frame, text=t("Kept as saved (the page cannot read it): {text}", text=self.kbm_raw),
+                         bg=PANEL, fg=WARN, font=("Segoe UI", 9), anchor="w", justify="left",
+                         wraplength=px(560), padx=0).grid(row=0, column=0, columnspan=5, sticky="ew")
+            elif not self.kbm_rows:
+                tk.Label(frame, text=t("No binds of your own: the default keys."), bg=PANEL, fg=FAINT,
+                         font=("Segoe UI", 9), anchor="w", padx=0).grid(row=0, column=0, columnspan=5, sticky="ew")
+            labels = [t(label) for _name, label in KBM_ACTIONS]
+            scopes = [("both", t("Both")), ("foot", t("On foot")), ("vehicle", t("In a vehicle"))]
+            for index, row in enumerate(self.kbm_rows):
+                scope = tk.StringVar(value=row[0])
+                scope.trace_add("write", lambda *_a, i=index, v=scope: self.kbm_set(i, 0, v.get()))
+                Segmented(frame, scope, scopes, self.k).grid(row=index + 1, column=0, sticky="w", pady=px(4))
+                key = ttk.Button(frame, text=row[1] or t("Choose a key"), width=14,
+                                 command=lambda i=index: self.kbm_capture(i))
+                key.grid(row=index + 1, column=1, sticky="w", padx=(px(12), 0), pady=px(4))
+                action = ttk.Combobox(frame, values=labels, state="readonly", width=24)
+                names = [n for n, _label in KBM_ACTIONS]
+                action.current(names.index(row[2]) if row[2] in names else 0)
+                action.bind("<<ComboboxSelected>>",
+                            lambda _e, i=index, c=action: self.kbm_set(i, 2, KBM_ACTIONS[c.current()][0]))
+                action.grid(row=index + 1, column=2, sticky="w", padx=(px(12), 0), pady=px(4))
+                remove = tk.Label(frame, text="\u2715", bg=PANEL, fg=MUTED, font=("Segoe UI", 10), cursor="hand2",
+                                  padx=px(6))
+                remove.bind("<Button-1>", lambda _e, i=index: self.kbm_remove(i))
+                remove.bind("<Enter>", lambda e: e.widget.configure(fg=DANGER))
+                remove.bind("<Leave>", lambda e: e.widget.configure(fg=MUTED))
+                remove.grid(row=index + 1, column=3, sticky="w", padx=(px(8), 0))
+                Tip([remove], t("Remove this bind"), self.k)
+                row.append(key)   # the key's button, for the capture
+            self.refresh_controls_note()
+
+        def kbm_store(self):
+            """Writes the rows to kbm_binds and saves the settings (the page has no Save button)."""
+            if self.kbm_raw is None:
+                self.vars["kbm_binds"].set(kbm_binds_text(r[:3] for r in self.kbm_rows))
+            self.collect_settings()
+            try:
+                save_settings(self.settings)
+            except OSError as exc:
+                self.kbm_error.configure(text=t("Could not save: {error}", error=exc))
+            self.refresh_hint()
+            self.refresh_controls_note()
+
+        def kbm_set(self, index, field, value):
+            self.kbm_rows[index][field] = value
+            self.kbm_store()
+
+        def kbm_add(self):
+            self.kbm_raw = None
+            self.kbm_rows = [r[:3] for r in self.kbm_rows] + [["both", "", "Square"]]
+            self.render_kbm()
+            self.kbm_capture(len(self.kbm_rows) - 1)
+
+        def kbm_remove(self, index):
+            del self.kbm_rows[index]
+            self.kbm_rows = [r[:3] for r in self.kbm_rows]
+            self.render_kbm()
+            self.kbm_store()
+
+        def kbm_reset(self):
+            if (self.kbm_rows or self.kbm_raw) and not messagebox.askokcancel(
+                    t("Reset to defaults"), t("Remove all your binds? The default keys stay.")):
+                return
+            self.kbm_raw, self.kbm_rows = None, []
+            self.render_kbm()
+            self.kbm_store()
+
+        def kbm_capture(self, index):
+            """The key's button reads "Press a key…" and the next key or mouse button (left, right) pressed in the
+            window becomes the row's key; Esc cancels, a key of the runtime's own or one it cannot bind is refused."""
+            self.kbm_stop_capture()
+            button = self.kbm_rows[index][3] if len(self.kbm_rows[index]) > 3 else None
+            if button is None:
+                return
+            button.configure(text=t("Press a key\u2026"))
+            self.kbm_error.configure(text="")
+            self.kbm_capturing = index
+            # After this click's own release, so the click that started it is not taken as the left button.
+            self.root.after(150, lambda: self.kbm_listen(index))
+
+        def kbm_listen(self, index):
+            if self.kbm_capturing != index:
+                return
+            self.root.bind_all("<KeyPress>", lambda e: self.kbm_caught(e.keysym, 0), add=False)
+            self.root.bind_all("<ButtonPress-1>", lambda e: self.kbm_caught("", 1), add=False)
+            self.root.bind_all("<ButtonPress-3>", lambda e: self.kbm_caught("", 3), add=False)
+
+        def kbm_stop_capture(self):
+            self.kbm_capturing = None
+            for sequence in ("<KeyPress>", "<ButtonPress-1>", "<ButtonPress-3>"):
+                self.root.unbind_all(sequence)
+
+        def kbm_caught(self, keysym, button):
+            index = self.kbm_capturing
+            if index is None or index >= len(self.kbm_rows):
+                self.kbm_stop_capture()
+                return "break"
+            if keysym == "Escape" and not button and self.kbm_rows[index][1]:
+                self.kbm_stop_capture()
+                self.render_kbm()
+                return "break"
+            name = kbm_key_of_event(keysym, button)
+            if name is None or name in KBM_RESERVED:
+                self.kbm_error.configure(text=t("{key} cannot be bound: it is the runtime's own key or one it "
+                                                "cannot read. Press another.", key=name or keysym or "?"))
+                return "break"
+            self.kbm_stop_capture()
+            self.kbm_rows[index][1] = name
+            self.kbm_rows = [r[:3] for r in self.kbm_rows]
+            self.render_kbm()
+            self.kbm_store()
+            return "break"
+
+        def refresh_controls_note(self):
+            note = getattr(self, "kbm_note", None)
+            if note is None:
+                return
+            typed = "LEONIDA_KBM_BINDS" in parse_advanced(self.settings.get("advanced", ""))[0]
+            note.configure(text=t("LEONIDA_KBM_BINDS is also in Settings' advanced options: that one wins at PLAY.")
+                           if typed else "", fg=WARN if typed else MUTED)
+            if typed:
+                note.grid()
+            else:
+                note.grid_remove()
 
         # ---- Tools
         def build_tools(self):
