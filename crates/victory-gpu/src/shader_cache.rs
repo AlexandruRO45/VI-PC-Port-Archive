@@ -207,7 +207,7 @@ impl ShaderPack {
         // records appended after EOF are fine or wait — on single-process open
         // we only truncate when we hold no mapped view past `valid_end`).
         let eof = file_len.max(valid_end);
-        tracing::info!(
+        tracing::debug!(
             entries = index.len(),
             bytes = file_len,
             "packed shader cache ready"
