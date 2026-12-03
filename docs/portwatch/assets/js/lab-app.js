@@ -171,6 +171,7 @@ function renderBuilds() {
   // testers). Nominations: closest to opening first. Newest first breaks ties (the API's own order).
   const scoreOf = (b) => c[b.id]?.lab?.score ?? -1;
   const trusted = Boolean(state.me?.signedIn && state.me.user.level.level >= 2);
+  // Nominations only: a grey flag on every build card read as "this build is flagged" (owner, 2026-12-03: removed).
   const flagButton = (b) => ((state.me?.flagged || []).includes(b.id)
     ? `<span class="btn icon flagged" title="You flagged this" aria-label="You flagged this">${ICON.flag}</span>`
     : `<button class="btn icon" type="button" data-flag="${esc(b.id)}" data-name="${esc(b.name)}" title="Flag this build" aria-label="Flag ${esc(b.name)}">${ICON.flag}</button>`);
@@ -279,7 +280,7 @@ function renderBuilds() {
         <div class="chips">${chips}</div>
         <div class="b-actions">
           <a class="btn primary" href="#report/${esc(b.id)}">Report a test <span class="earn${short ? ' hot' : ''}" title="${esc(ptsTip)}">+${shown}</span></a>
-          <a class="btn" href="#stats/${esc(b.id)}">${ICON.chart}Stats</a>${trusted ? flagButton(b) : ''}
+          <a class="btn" href="#stats/${esc(b.id)}">${ICON.chart}Stats</a>
         </div>
       </div>
     </article>`;

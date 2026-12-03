@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-03T20:10:38.044Z",
+  "updated": "2026-12-03T22:53:01.535Z",
   "site": {
     "title": "PortWatch VI",
     "heroImage": "assets/img/hero-miami.jpg"
@@ -2547,7 +2547,7 @@
         "openIssues": 13,
         "createdAt": "2026-11-20T00:25:27Z",
         "pushedAt": "2026-11-30T01:52:28Z",
-        "commits7d": 53,
+        "commits7d": 49,
         "archived": false,
         "missing": false
       },
@@ -2809,7 +2809,7 @@
       "stats": {
         "stars": 55,
         "forks": 5,
-        "openIssues": 1,
+        "openIssues": 2,
         "createdAt": "2026-11-21T16:49:38Z",
         "pushedAt": "2026-11-29T15:28:54Z",
         "commits7d": 4,
@@ -3569,7 +3569,7 @@
       "kind": "Asset extractor",
       "desc": "CLI and desktop app: models to glTF, textures and map data from your own install.",
       "stats": {
-        "stars": 159,
+        "stars": 160,
         "pushedAt": "2026-12-03T18:23:03Z"
       }
     },
@@ -3599,7 +3599,7 @@
       "kind": "Texture codec",
       "desc": "Clean-room decoder for Xbox BCPack textures. BC1 works; BC7 in progress.",
       "stats": {
-        "stars": 24,
+        "stars": 25,
         "pushedAt": "2026-11-29T04:42:47Z"
       }
     },
@@ -3640,8 +3640,8 @@
       "kind": "Curated list",
       "desc": "Running list of open-source GTA VI reverse-engineering tools and layers.",
       "stats": {
-        "stars": 1023,
-        "pushedAt": "2026-12-02T23:40:09Z"
+        "stars": 1029,
+        "pushedAt": "2026-12-03T22:51:46Z"
       }
     },
     {
@@ -3680,7 +3680,7 @@
       "kind": "Audio extractor",
       "desc": "Pulls music streams (AWC) out of RPF9 archives.",
       "stats": {
-        "stars": 19,
+        "stars": 20,
         "pushedAt": "2026-11-30T18:54:02Z"
       }
     },
@@ -3946,7 +3946,7 @@
       "name": "vesper",
       "description": "AMD Radeon (RDNA 2+) Windows x64 DirectX 12 compatibility and renderer-porting runtime for Xbox Series titles, written in Rust. Native 1440p first.",
       "language": "Rust",
-      "stars": 161,
+      "stars": 164,
       "createdAt": "2026-11-27T22:14:32Z",
       "pushedAt": "2026-12-02T21:07:21Z",
       "defaultBranch": "main",
@@ -4112,31 +4112,6 @@
         "status table",
         "tests",
         "100+ commits/7d"
-      ],
-      "kind": "effort",
-      "status": "new"
-    },
-    {
-      "repo": "HyperExtendedReality/strata",
-      "name": "strata",
-      "description": "Clean-room Rust compatibility layer for unpacked x86-64 console software on Windows using No-API Vulkan 1.3+, direct RDNA2→SPIR-V 1.6 & Slang.",
-      "language": "Rust",
-      "stars": 28,
-      "createdAt": "2026-11-26T17:36:59Z",
-      "pushedAt": "2026-11-29T22:00:06Z",
-      "defaultBranch": "master",
-      "sources": [
-        "GitHub search"
-      ],
-      "links": [],
-      "foundAt": "2026-11-29T21:59:39.484Z",
-      "substance": 98,
-      "signals": [
-        "Rust",
-        "29 technical terms",
-        "status table",
-        "tests",
-        "17 commits/7d"
       ],
       "kind": "effort",
       "status": "new"
@@ -4326,9 +4301,9 @@
       "name": "ink",
       "description": "Ink",
       "language": "C++",
-      "stars": 0,
+      "stars": 1,
       "createdAt": "2026-11-28T19:14:45Z",
-      "pushedAt": "2026-12-01T20:16:17Z",
+      "pushedAt": "2026-12-02T21:28:38Z",
       "defaultBranch": "main",
       "sources": [
         "GitHub search"
@@ -4372,13 +4347,38 @@
       "status": "new"
     },
     {
+      "repo": "EternaPeptix/ink-box",
+      "name": "ink-box",
+      "description": "Ink",
+      "language": "C++",
+      "stars": 1,
+      "createdAt": "2026-11-28T19:14:45Z",
+      "pushedAt": "2026-12-02T21:28:38Z",
+      "defaultBranch": "main",
+      "sources": [
+        "GitHub search"
+      ],
+      "links": [],
+      "foundAt": "2026-12-03T22:53:01.535Z",
+      "substance": 98,
+      "signals": [
+        "C++",
+        "17 technical terms",
+        "status table",
+        "tests",
+        "100+ commits/7d"
+      ],
+      "kind": "effort",
+      "status": "new"
+    },
+    {
       "repo": "RedLightDOWN/VIvidia",
       "name": "VIvidia",
       "description": "",
       "language": "Rust",
-      "stars": 7,
+      "stars": 8,
       "createdAt": "2026-11-28T11:15:29Z",
-      "pushedAt": "2026-12-01T22:57:16Z",
+      "pushedAt": "2026-12-02T16:57:45Z",
       "defaultBranch": "main",
       "sources": [
         "GitHub search"
@@ -10559,14 +10559,92 @@
       "pushedAt": "2026-12-03T18:57:11Z"
     },
     {
+      "repo": "HyperExtendedReality/strata",
+      "reason": "no real README",
+      "auto": true,
+      "seenAt": "2026-12-03",
+      "pushedAt": "2026-11-29T22:00:06Z"
+    },
+    {
+      "repo": "wildgatto/starfield-nexus-dlc-fix",
+      "reason": "thin (substance 15)",
+      "auto": true,
+      "seenAt": "2026-12-03",
+      "pushedAt": "2026-12-03T22:13:59Z"
+    },
+    {
+      "repo": "LuckyHead11/ViceLauncher",
+      "reason": "thin (substance 22)",
+      "auto": true,
+      "seenAt": "2026-12-03",
+      "pushedAt": "2026-12-03T05:04:30Z"
+    },
+    {
       "repo": "DinosaurPlanetRecomp/dino-recomp",
       "reason": "off-topic (not about GTA VI or Xbox Series)",
       "auto": true,
       "seenAt": "2026-12-03",
       "pushedAt": "2026-11-25T08:54:44Z"
+    },
+    {
+      "repo": "gitlab.com/jakkayaka118/gta368",
+      "reason": "off-topic (not about GTA VI or Xbox Series)",
+      "auto": true,
+      "seenAt": "2026-12-03",
+      "pushedAt": "2026-12-03T22:44:56.306Z"
     }
   ],
   "changes": [
+    {
+      "date": "2026-12-03",
+      "kind": "new",
+      "text": "Scout spotted amedevteam/AME (possible effort, substance 75)."
+    },
+    {
+      "date": "2026-12-03",
+      "kind": "new",
+      "text": "Scout spotted atomicnuke373-stack/Coastline-Emulator (possible effort, substance 62)."
+    },
+    {
+      "date": "2026-12-03",
+      "kind": "new",
+      "text": "Scout spotted vi-rdna4/VIctory-9070XT (possible effort, substance 60)."
+    },
+    {
+      "date": "2026-12-03",
+      "kind": "new",
+      "text": "Scout spotted iFrosty-tech/VIctory16r16vr (possible effort, substance 88)."
+    },
+    {
+      "date": "2026-12-03",
+      "kind": "new",
+      "text": "Scout spotted anonyguyidk/Y (possible effort, substance 51)."
+    },
+    {
+      "date": "2026-12-03",
+      "kind": "new",
+      "text": "Scout spotted IvyNotFound/FloridaNeXT (possible effort, substance 71)."
+    },
+    {
+      "date": "2026-12-03",
+      "kind": "new",
+      "text": "Scout spotted adamirshad/sable (possible effort, substance 57)."
+    },
+    {
+      "date": "2026-12-03",
+      "kind": "new",
+      "text": "Scout spotted Bebrik229/VIctory-NVIDIA-Hybrid (possible effort, substance 83)."
+    },
+    {
+      "date": "2026-12-03",
+      "kind": "new",
+      "text": "Scout spotted 3cvil/M1LK (possible effort, substance 90)."
+    },
+    {
+      "date": "2026-12-03",
+      "kind": "new",
+      "text": "Scout spotted ge9x0/gta6-linux (possible effort, substance 46)."
+    },
     {
       "date": "2026-12-03",
       "kind": "new",
@@ -10585,12 +10663,12 @@
     {
       "date": "2026-12-03",
       "kind": "new",
-      "text": "Scout spotted NotHGM/save-garage (possible effort, substance 39)."
+      "text": "Scout spotted re-obscura/wine-city (possible effort, substance 57)."
     },
     {
       "date": "2026-12-03",
       "kind": "new",
-      "text": "Scout spotted re-obscura/wine-city (possible effort, substance 54)."
+      "text": "Scout spotted NotHGM/save-garage (possible effort, substance 39)."
     },
     {
       "date": "2026-12-03",
@@ -10655,12 +10733,7 @@
     {
       "date": "2026-12-03",
       "kind": "new",
-      "text": "Scout spotted kalinizer/victory-polaris (possible effort, substance 70)."
-    },
-    {
-      "date": "2026-12-03",
-      "kind": "new",
-      "text": "Scout spotted lukinhasnojento/gta6-port-knowledge (possible effort, substance 61)."
+      "text": "Scout spotted imyatesy-cmd/gta6-pc-tracker (possible effort, substance 41)."
     },
     {
       "date": "2026-12-03",
@@ -10670,7 +10743,7 @@
     {
       "date": "2026-12-03",
       "kind": "new",
-      "text": "Scout spotted imyatesy-cmd/gta6-pc-tracker (possible effort, substance 41)."
+      "text": "Scout spotted lukinhasnojento/gta6-port-knowledge (possible effort, substance 61)."
     },
     {
       "date": "2026-12-03",
@@ -10691,6 +10764,11 @@
       "date": "2026-12-03",
       "kind": "new",
       "text": "Scout spotted 0xjohnnydev/macbox-gdk (possible effort, substance 90)."
+    },
+    {
+      "date": "2026-12-03",
+      "kind": "new",
+      "text": "Scout spotted Lunossm/AmericasLauncher (possible effort, substance 69)."
     },
     {
       "date": "2026-12-03",
@@ -10720,12 +10798,22 @@
     {
       "date": "2026-12-03",
       "kind": "new",
-      "text": "Scout spotted PlayGreg6Web/playGreg6web (possible effort, substance 77)."
+      "text": "Scout spotted lazamanus13-bit/VIcki (possible effort, substance 55)."
+    },
+    {
+      "date": "2026-12-03",
+      "kind": "new",
+      "text": "Scout spotted MacAttack1/Lockhart-Nvidia (possible effort, substance 79)."
     },
     {
       "date": "2026-12-03",
       "kind": "new",
       "text": "Scout spotted Utkar5hM/iron-biscuit (possible effort, substance 90)."
+    },
+    {
+      "date": "2026-12-03",
+      "kind": "new",
+      "text": "Scout spotted PlayGreg6Web/playGreg6web (possible effort, substance 77)."
     },
     {
       "date": "2026-12-03",
@@ -10746,11 +10834,6 @@
       "date": "2026-12-03",
       "kind": "new",
       "text": "Scout spotted viper-community/viper (possible effort, substance 70)."
-    },
-    {
-      "date": "2026-12-03",
-      "kind": "new",
-      "text": "Scout spotted MacAttack1/Lockhart-Nvidia (possible effort, substance 79)."
     },
     {
       "date": "2026-12-03",
@@ -10780,12 +10863,17 @@
     {
       "date": "2026-12-03",
       "kind": "new",
+      "text": "Scout spotted EternaPeptix/ink-box (possible effort, substance 98)."
+    },
+    {
+      "date": "2026-12-03",
+      "kind": "new",
       "text": "Scout spotted dudenudem/xcl-research (possible effort, substance 71)."
     },
     {
       "date": "2026-12-03",
       "kind": "new",
-      "text": "Scout spotted Sc4rosAlt/HalyardPublic (possible effort, substance 84)."
+      "text": "Scout spotted Sc4rosAlt/HalyardPublic (possible effort, substance 85)."
     },
     {
       "date": "2026-12-03",
@@ -10805,7 +10893,7 @@
     {
       "date": "2026-12-03",
       "kind": "new",
-      "text": "Scout spotted Ihavebeenpwnd/PROJECT-LEONIDA-TEST (possible effort, substance 45)."
+      "text": "Scout spotted isaac-btw/AmericasLauncher-linux (possible effort, substance 82)."
     },
     {
       "date": "2026-12-03",
@@ -10830,7 +10918,7 @@
     {
       "date": "2026-12-03",
       "kind": "new",
-      "text": "Scout spotted cyberpulse2077/OpenSix (tool, substance 64)."
+      "text": "Scout spotted cyberpulse2077/OpenSix (tool, substance 65)."
     },
     {
       "date": "2026-12-03",
@@ -10840,7 +10928,7 @@
     {
       "date": "2026-12-03",
       "kind": "new",
-      "text": "Scout spotted ToufikBenJaa/ViceKit (possible effort, substance 41)."
+      "text": "Scout spotted ToufikBenJaa/ViceKit (possible effort, substance 40)."
     },
     {
       "date": "2026-12-03",
@@ -10850,7 +10938,7 @@
     {
       "date": "2026-12-03",
       "kind": "new",
-      "text": "Scout spotted Wjesuah28/rpf9-forge (possible effort, substance 52)."
+      "text": "Scout spotted Wjesuah28/rpf9-forge (possible effort, substance 44)."
     },
     {
       "date": "2026-12-03",
@@ -10906,66 +10994,6 @@
       "date": "2026-12-03",
       "kind": "new",
       "text": "Scout spotted gitlab.com/Ahmet-Dedeler/Percy6Stars (substance 44)."
-    },
-    {
-      "date": "2026-12-03",
-      "kind": "flag",
-      "text": "OpenScarlett is named in a new DMCA notice (2026-12-03)."
-    },
-    {
-      "date": "2026-12-03",
-      "kind": "flag",
-      "text": "New Take-Two DMCA notice on GitHub (1 repos, mentions GTA VI)."
-    },
-    {
-      "date": "2026-12-03",
-      "kind": "flag",
-      "text": "TuxBox is named in a new DMCA notice (2026-12-03)."
-    },
-    {
-      "date": "2026-12-03",
-      "kind": "flag",
-      "text": "New Take-Two DMCA notice on GitHub (1 repos, mentions GTA VI)."
-    },
-    {
-      "date": "2026-12-03",
-      "kind": "flag",
-      "text": "Xbox2Windows is named in a new DMCA notice (2026-12-03)."
-    },
-    {
-      "date": "2026-12-03",
-      "kind": "flag",
-      "text": "New Take-Two DMCA notice on GitHub (1 repos, mentions GTA VI)."
-    },
-    {
-      "date": "2026-12-03",
-      "kind": "flag",
-      "text": "New Take-Two DMCA notice on GitHub (1 repos, mentions GTA VI)."
-    },
-    {
-      "date": "2026-12-03",
-      "kind": "flag",
-      "text": "XCL is named in a new DMCA notice (2026-12-03)."
-    },
-    {
-      "date": "2026-12-03",
-      "kind": "flag",
-      "text": "New Take-Two DMCA notice on GitHub (1 repos, mentions GTA VI)."
-    },
-    {
-      "date": "2026-12-03",
-      "kind": "flag",
-      "text": "New Take-Two DMCA notice on GitHub (2 repos, mentions GTA VI)."
-    },
-    {
-      "date": "2026-12-03",
-      "kind": "flag",
-      "text": "Kelvaroq is named in a new DMCA notice (2026-12-03)."
-    },
-    {
-      "date": "2026-12-03",
-      "kind": "flag",
-      "text": "New Take-Two DMCA notice on GitHub (1 repos, mentions GTA VI)."
     }
   ],
   "history": [
@@ -11113,73 +11141,31 @@
       "xbox series emulator"
     ],
     "x": "(\"gta 6\" OR \"gta vi\" OR gta6) (recomp OR emulator OR \"pc port\" OR scarlett) github.com -is:retweet",
-    "lastRun": "2026-12-03T20:10:38.044Z",
+    "lastRun": "2026-12-03T22:53:01.535Z",
     "lastSummary": "17 refreshed, 0 READMEs changed, 130 new candidates, 0 flagged.",
-    "lastDmcaCheck": "2026-12-03T20:10:38.044Z",
+    "lastDmcaCheck": "2026-12-03T22:53:01.535Z",
     "lastEditorRun": "2026-11-26T09:13:40.493Z"
   },
   "headlines": [
     {
-      "title": "New Take-Two DMCA notice filed on GitHub (1 repositories)",
-      "outlet": "GitHub DMCA log",
-      "link": "https://github.com/github/dmca/blob/master/2026/12/2026-12-03-take-two.md",
-      "date": "2026-12-03T12:00:00.000Z",
-      "via": "DMCA watch"
-    },
-    {
-      "title": "New Take-Two DMCA notice filed on GitHub (2 repositories)",
-      "outlet": "GitHub DMCA log",
-      "link": "https://github.com/github/dmca/blob/master/2026/12/2026-12-03-take-two-2.md",
-      "date": "2026-12-03T12:00:00.000Z",
-      "via": "DMCA watch"
-    },
-    {
-      "title": "New Take-Two DMCA notice filed on GitHub (1 repositories)",
-      "outlet": "GitHub DMCA log",
-      "link": "https://github.com/github/dmca/blob/master/2026/12/2026-12-03-take-two-3.md",
-      "date": "2026-12-03T12:00:00.000Z",
-      "via": "DMCA watch"
-    },
-    {
-      "title": "New Take-Two DMCA notice filed on GitHub (1 repositories)",
-      "outlet": "GitHub DMCA log",
-      "link": "https://github.com/github/dmca/blob/master/2026/12/2026-12-03-take-two-4.md",
-      "date": "2026-12-03T12:00:00.000Z",
-      "via": "DMCA watch"
-    },
-    {
-      "title": "New Take-Two DMCA notice filed on GitHub (1 repositories)",
-      "outlet": "GitHub DMCA log",
-      "link": "https://github.com/github/dmca/blob/master/2026/12/2026-12-03-take-two-5.md",
-      "date": "2026-12-03T12:00:00.000Z",
-      "via": "DMCA watch"
-    },
-    {
-      "title": "New Take-Two DMCA notice filed on GitHub (1 repositories)",
-      "outlet": "GitHub DMCA log",
-      "link": "https://github.com/github/dmca/blob/master/2026/12/2026-12-03-take-two-7.md",
-      "date": "2026-12-03T12:00:00.000Z",
-      "via": "DMCA watch"
-    },
-    {
-      "title": "New Take-Two DMCA notice filed on GitHub (1 repositories)",
-      "outlet": "GitHub DMCA log",
-      "link": "https://github.com/github/dmca/blob/master/2026/12/2026-12-03-take-two-8.md",
-      "date": "2026-12-03T12:00:00.000Z",
-      "via": "DMCA watch"
-    },
-    {
-      "title": "GTA 6 soundtrack cost revealed as 17 leaked songs were cut",
-      "outlet": "Dexerto",
-      "link": "https://news.google.com/rss/articles/CBMimwFBVV95cUxNNThiNGwxVUlpdXI4Tk11M0VrdmZjU1pxNjZ4RDNCYlotaW5vb0Y4anNKaXB4b0xTbXYwdjhrcVJHdWY1dWRTZWlMRU1MdjZrd041cHEtbzB1a05teWVfYmxvd2g1S3VpakVnN2hDbEI2NWFVSFpVUlRBOEZrak9lbFFzVUdwU3BUM2hCSG1NUm9wOVE0dWlzUEN4cw?oc=5",
-      "date": "2026-12-03T19:59:30.000Z",
+      "title": "“I know this isn't confirmed to be true” — the Reddit post behind a GTA 6 PC port arrest story casts doubt on its own $600,000 claim",
+      "outlet": "MIXED News",
+      "link": "https://news.google.com/rss/articles/CBMikAFBVV95cUxPOHptVTZGemhUZ3JWNU45b1NFeTFib2FCVFFUWWV1NHJOaXlQSnpQX3poSExlOHFHSHh4Zm85RkZDakNEWl9TUXdOVzVCYU43T3B4WWZQbU1CZ3BpWExza1JIWTRtbm1RcTZ1ZkpNa1RVWFp1MTVNVnotcGNweFdQMXR0UXFkY1B1ZTRVZ2x6cmk?oc=5",
+      "date": "2026-12-03T22:02:53.000Z",
       "via": "Google News"
     },
     {
       "title": "Dev behind unofficial GTA 6 PC port allegedly arrested over $600,000 Claude AI exploit",
       "outlet": "Dexerto",
       "link": "https://news.google.com/rss/articles/CBMivgFBVV95cUxOem1HTWJ2TWE5V0M2UnJFclV2SU1ITU4tZFVHc2xpTWw2SmtNbTlFRUtWRzREcFh2U0xRcmIySFpWeVRGZGFSXzFxbnRUMkh0NG5KTFZva2xOYk5YbHVrbjcxaDN1Rmo1NnpBZzZUZnA2Ym5Da0RQTElMT2ozZWJSMF9vdXE3Y3RwWHJONElSa0Y1dWZ2NzB6MTM1TV9PeS1CV21JZHJfekVaRUNxRDlaTzBiZ2d3Rm1wMGZrSzB3?oc=5",
-      "date": "2026-12-03T19:54:42.000Z",
+      "date": "2026-12-03T20:58:01.000Z",
+      "via": "Google News"
+    },
+    {
+      "title": "GTA 6 soundtrack cost revealed as 17 leaked songs were cut",
+      "outlet": "Dexerto",
+      "link": "https://news.google.com/rss/articles/CBMimwFBVV95cUxNNThiNGwxVUlpdXI4Tk11M0VrdmZjU1pxNjZ4RDNCYlotaW5vb0Y4anNKaXB4b0xTbXYwdjhrcVJHdWY1dWRTZWlMRU1MdjZrd041cHEtbzB1a05teWVfYmxvd2g1S3VpakVnN2hDbEI2NWFVSFpVUlRBOEZrak9lbFFzVUdwU3BUM2hCSG1NUm9wOVE0dWlzUEN4cw?oc=5",
+      "date": "2026-12-03T19:59:30.000Z",
       "via": "Google News"
     },
     {
@@ -11254,7 +11240,7 @@
     },
     {
       "title": "Creator of a Pirated Version of Grand Theft Auto 6 for PC Is Arrested and Could Face a Lawsuit Worth Up to $600,000 USD",
-      "outlet": "levelup.com",
+      "outlet": "LevelUp",
       "link": "https://news.google.com/rss/articles/CBMi5AFBVV95cUxPdjY0cFlKa0l1Rm0wMVN6bm5sUlFkandtTTM1UTJvaWFLZ1o4UlI5Q1BWTW9mR2JRemEzVllWaDY3RTduQnNydk1ZaFczUUFteWVVbkVQZjRMTTFPMVdLQlJpa3ItVnZ1Mi0tRUQtNzV0QjBscW9YVWQ1d0ZNT1NRZjZmZFpMZ1Y4SFNUT2hfY24yNXY3WURVRW1zdi1vd2lLbF9JbnJ5M3VSSlMweW53TDQxX0paMHFZNWdrZEFWWVVqakhBbTFVQVkyTGp1dWk2Tk9JSS1yWVcwc2V2NGVsS3JCUUs?oc=5",
       "date": "2026-12-03T16:47:46.000Z",
       "via": "Google News"
@@ -11316,6 +11302,13 @@
       "via": "Google News"
     },
     {
+      "title": "Take-Two Targets GitHub Pirates While PlayStation Drives Bulk of GTA VI Revenue",
+      "outlet": "Ad Hoc News",
+      "link": "https://www.ad-hoc-news.de/boerse/news/unternehmensnachrichten/take-two-targets-github-pirates-while-playstation-drives-bulk-of-gta-vi-revenue/70615172",
+      "date": "2026-12-03T13:12:00.000Z",
+      "via": "Bing News"
+    },
+    {
       "title": "GTA 6 PC Confirmed? Take-Two DMCA Filing Hints at Release",
       "outlet": "DLCompare.com",
       "link": "https://news.google.com/rss/articles/CBMiogFBVV95cUxOdU1BUVY3SnN3SUY2V2wwQmRoQW1mY1N6ZFI5b2lnZDVjRGxqR3ppM0NScktac0YtbDUzZ3J3VEV2aWRvTVVUNDR1MkFZOUNMZDhBSWZyM1BVWE10enZzQ0U4LWVSRkhkR0x0UFIwVFMzcFJxX2NTWkpISGpSMFlFdHRiVnB5WmVBR0xUN0I5ZHhYVHNFQ3RlNjdnSEZCYnNsOVE?oc=5",
@@ -11327,6 +11320,41 @@
       "outlet": "Notebookcheck",
       "link": "https://news.google.com/rss/articles/CBMivgFBVV95cUxNVmQ1TjNxSmxSc1ljX3VfQ3NuMlU2ellOWkVPZFBDSlZybWl5d0JQM0NLcUhfOVVDcjB2eWZXSVhwSU96RV92S0tPaXZWLXFiVjl1NER6dVJNbnlyY3BQeTRfeUlUQngyRkkwUTUyelRhM1QtR0xyZk5CeTNDVmlEb0ZJQUZMaU14a2xMR1VkYUR0RXJIaU93bGR6ZzJxT1VLTmlMNGJVblRBRktXUlJMYmoyOU5CVmlwX1ktQmFn?oc=5",
       "date": "2026-12-03T12:10:00.000Z",
+      "via": "Google News"
+    },
+    {
+      "title": "New Take-Two DMCA notice filed on GitHub (1 repositories)",
+      "outlet": "GitHub DMCA log",
+      "link": "https://github.com/github/dmca/blob/master/2026/12/2026-12-03-take-two.md",
+      "date": "2026-12-03T12:00:00.000Z",
+      "via": "DMCA watch"
+    },
+    {
+      "title": "New Take-Two DMCA notice filed on GitHub (2 repositories)",
+      "outlet": "GitHub DMCA log",
+      "link": "https://github.com/github/dmca/blob/master/2026/12/2026-12-03-take-two-2.md",
+      "date": "2026-12-03T12:00:00.000Z",
+      "via": "DMCA watch"
+    },
+    {
+      "title": "GTA 6 is just as controversial as it's always been, but Rockstar had to find new subjects to mine: 'Showing people in love became the most subversive thing we could do'",
+      "outlet": "PC Gamer",
+      "link": "https://news.google.com/rss/articles/CBMitgJBVV95cUxOYkJhZlVuRjF5bHJiN1JOZjZydGNsY1lhWENCaG15ak5taXdkd3lXLXRpc3o4N2xBZFVtSnRmTTZucXJZZUFmX05SY1lES2owSWcwbzVDMmRhVzVzdWFRRTRDdy0wcmQ5OXhaLU5fQ2Z1WUlsMnlOQmt5V1dxeUhBZ29lNG52RURRRUN5YnJZMUlpVTJ6ZzJzWElHdjBzSzY5cjVMVWpXRllnQWVMSDVSbXJ6QUlyZ3VQVmRzcHhrMnpUYkI2QWp3cW53RGhXcnpadWJXUzVIRFN6NHQ3UVMzM3BzRl9HOHk3R2ZxRTktSXhrNjN6SERIVlJuY19VLW05aTF0M0wyQ09mOEppQ3JDaUozZi13TVpPSUtvSDU0OFJMSWxxMHJGcl9SMkE1ZV9zZ0pKSm93?oc=5",
+      "date": "2026-12-03T11:57:51.000Z",
+      "via": "Google News"
+    },
+    {
+      "title": "Concern over GTA 6 bonuses reportedly factored into Rockstar staff voting against union recognition, as did scepticism over the IWGB's abilities and messaging",
+      "outlet": "Rock Paper Shotgun",
+      "link": "https://news.google.com/rss/articles/CBMimAJBVV95cUxQTDJ1MGtPOHU3WkxUOWQ4UG5sV2lIUC15NEtUMG8yQWZVc1NDNjNfelhUZnhxVWxPTHNTaGFFQXppSFljSnlUMjdYdzBUZzhEVGlaMGp3MjdQVFRqbU1WY0RCVktsUTNwenNsbWdtZFhrMk5qejczcGcxemtsVGFOSGthNm1TUUlDQkl3LTVSSF9Vb1h2VkZHWjZLT056TkQ3cUVaNTdteXlYQjJZNF9La2R6WVJxaVc5WndLclBUOS1MSUFlZWEzbWJkdGtZeHptWDFVdF9uY2gxTHROeThZaU9nVUFWRGE4b19BR0JqSTk0QlcyQ1NVVXF3T2pBS2F3RjhobzB2YzB3dVJibVV5VFVJeEhEc1dX?oc=5",
+      "date": "2026-12-03T11:27:30.000Z",
+      "via": "Google News"
+    },
+    {
+      "title": "Xbox GDK Leak: 3 GPU Vendors, 0 Verified GTA 6 PC Builds",
+      "outlet": "shattered.io",
+      "link": "https://news.google.com/rss/articles/CBMimwFBVV95cUxNeEZtbklZcGJ4V3pkWUZ3VnN6MUtPOTlCZ0dYYUlxd2tCcTdVbUxjeklnc1d0bkpDaXpXaGNlRjQ1dGNfdHNJUnJVMXFJRFcxOC15dXlGbXdiQk1ET0JCMGFSQUoyT3VvMnpUeEZNczdkeG1sRDczSHFCYTFFSjc2Wm9DU2FRUHM3M1J0bWpxaDZ6Mm5fVW9TYldlQQ?oc=5",
+      "date": "2026-12-03T10:45:25.000Z",
       "via": "Google News"
     }
   ],
