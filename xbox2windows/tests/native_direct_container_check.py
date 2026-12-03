@@ -925,7 +925,9 @@ def main():
         overwritten = vertex_arms.copy()
         overwritten[7] = 0xbe880380
         check("vertex-mask-clobber", "gfx1013-container-vs", vertex(program=overwritten),
-              "masked vertex arm overwrites its saved EXEC")
+              # The census needs the instruction and both ranges to tell a real overwrite from a
+              # pair that is dead after the restore (#3898).
+              "masked vertex arm overwrites its saved EXEC: s_mov_b32 writes s8, saved EXEC is s8-9")
         escaping_scalar = vertex_arms.copy()
         escaping_scalar[7] = 0xbe9a0381  # THEN writes s26; ELSE must not see a per-lane surrogate.
         escaping_scalar[12] = 0x7e08021a

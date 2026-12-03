@@ -661,10 +661,34 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
     std::map<unsigned,SaveExecShape> saveexec_shapes;
     // CMPX address -> address of the EXEC copy that opens its region.
     std::map<unsigned,unsigned> cmpx_children;
+    // SGPRs, M0, null, inline and literal constants, and SCC; not VCC, EXEC, VCCZ or EXECZ.
+    const auto lane_free=[](unsigned s) { return s<106 || s==124 || s==125 || (s>=128 && s<=250) || s==253 || s==255; };
+    // 32-bit scalar ALU only: no 64-bit mask forms, calls, register writes or relative moves.
+    static const std::set<Name> scalar_alu32{
+        "s_mov_b32","s_not_b32","s_brev_b32","s_movk_i32","s_addk_i32","s_mulk_i32",
+        "s_add_u32","s_sub_u32","s_add_i32","s_sub_i32","s_addc_u32","s_subb_u32","s_mul_i32",
+        "s_mul_hi_u32","s_mul_hi_i32","s_min_i32","s_min_u32","s_max_i32","s_max_u32","s_absdiff_i32",
+        "s_cselect_b32","s_and_b32","s_or_b32","s_xor_b32","s_andn2_b32","s_orn2_b32","s_nand_b32",
+        "s_nor_b32","s_xnor_b32","s_lshl_b32","s_lshr_b32","s_ashr_i32","s_bfm_b32","s_bfe_u32",
+        "s_bfe_i32","s_lshl1_add_u32","s_lshl2_add_u32","s_lshl3_add_u32","s_lshl4_add_u32",
+        "s_pack_ll_b32_b16","s_pack_lh_b32_b16","s_pack_hh_b32_b16"};
+    auto saveexec_wait=[](const Inst &op) {
+        return op.name=="s_waitcnt" || op.name=="s_clause" || op.name=="s_nop";
+    };
+    auto saveexec_scalar_tail=[&](const Inst &op) {
+        if (op.enc==Encoding::Smem)
+            return (op.op<=4 || (op.op>=8 && op.op<=12)) && op.dst+memory_count(op)<=106;
+        if (op.enc==Encoding::Sopp) return saveexec_wait(op);
+        if (op.enc==Encoding::Sopc)
+            return (op.name.rfind("s_cmp",0)==0 || op.name.rfind("s_bitcmp",0)==0) &&
+                lane_free(op.src[0]) && lane_free(op.src[1]);
+        return (op.enc==Encoding::Sop1 || op.enc==Encoding::Sop2 || op.enc==Encoding::Sopk) &&
+            scalar_alu32.count(op.name) && op.dst<106 && lane_free(op.src[0]) &&
+            (op.enc==Encoding::Sopk || lane_free(op.src[1]));
+    };
     // Inside a SAVEEXEC then arm: s_mov_b64 sX, exec, straight-line work that leaves EXEC, sX and control
-    // flow alone, one CMPX, s_cbranch_execz L and s_mov_b64 exec, sX at L. Each lane runs the work, then the
-    // instructions up to L only if the compare holds: the same if-only region s_and_saveexec_b64 sX, cmp
-    // would open, except that a CMPX leaves SCC alone.
+    // flow alone, one CMPX, and s_cbranch_execz L. The instructions up to L run only for the
+    // compare lanes. At L, both paths execute any scheduled scalar tail before s_mov_b64 exec, sX.
     // The EXECZ may instead skip to the end of an if-only enclosing arm (chain_ok), leaving the copy unrestored:
     // the rest of the arm is then the region, and the enclosing restore ends both. With an else arm the inverse
     // would read the narrowed EXEC, so that form needs the enclosing arm to have none.
@@ -693,13 +717,25 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                     shape.cmpx=at;
                     return shape;
                 }
-                const auto reset=decode(code,skip.target(),true,true);
-                if (reset.name!="s_mov_b64" || reset.dst!=126 || reset.src[0]!=saved || reset.next>boundary) return {};
                 SaveExecShape shape{saved,skip.next,skip.target()};
-                shape.join=shape.reset=skip.target();
-                shape.end=reset.next;
+                shape.join=skip.target();
                 shape.cmpx=at;
-                return shape;
+                // The diamond restores its logical parent EXEC at the join. Until the guest
+                // restore, admit only instructions that cannot observe that difference.
+                for (unsigned pos=shape.join;pos<boundary;) {
+                    const auto tail=decode(code,pos,true,true);
+                    if (tail.next<=pos || tail.next>boundary) return {};
+                    if (tail.name=="s_mov_b64" && tail.dst==126 && tail.src[0]==saved) {
+                        shape.reset=pos;
+                        shape.end=tail.next;
+                        return shape;
+                    }
+                    if (tail.enc==Encoding::Smem || !saveexec_scalar_tail(tail)) return {};
+                    if (tail.enc==Encoding::Sop1 || tail.enc==Encoding::Sop2 || tail.enc==Encoding::Sopk)
+                        shape.gap_writes.insert(tail.dst);
+                    pos=tail.next;
+                }
+                return {};
             }
             if (op.branch() || op.dst==126 || op.dst==127 || name.find("exec")!=string::npos || writes_saved(op) ||
                 std::any_of(op.src.begin(),op.src.end(),[](unsigned s) { return s==126 || s==127 || s==252; }))
@@ -707,31 +743,6 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             at=op.next;
         }
         return {};
-    };
-    // SGPRs, M0, null, inline and literal constants, and SCC; not VCC, EXEC, VCCZ or EXECZ.
-    const auto lane_free=[](unsigned s) { return s<106 || s==124 || s==125 || (s>=128 && s<=250) || s==253 || s==255; };
-    // 32-bit scalar ALU only: no 64-bit mask forms, calls, register writes or relative moves.
-    static const std::set<Name> scalar_alu32{
-        "s_mov_b32","s_not_b32","s_brev_b32","s_movk_i32","s_addk_i32","s_mulk_i32",
-        "s_add_u32","s_sub_u32","s_add_i32","s_sub_i32","s_addc_u32","s_subb_u32","s_mul_i32",
-        "s_mul_hi_u32","s_mul_hi_i32","s_min_i32","s_min_u32","s_max_i32","s_max_u32","s_absdiff_i32",
-        "s_cselect_b32","s_and_b32","s_or_b32","s_xor_b32","s_andn2_b32","s_orn2_b32","s_nand_b32",
-        "s_nor_b32","s_xnor_b32","s_lshl_b32","s_lshr_b32","s_ashr_i32","s_bfm_b32","s_bfe_u32",
-        "s_bfe_i32","s_lshl1_add_u32","s_lshl2_add_u32","s_lshl3_add_u32","s_lshl4_add_u32",
-        "s_pack_ll_b32_b16","s_pack_lh_b32_b16","s_pack_hh_b32_b16"};
-    auto saveexec_wait=[](const Inst &op) {
-        return op.name=="s_waitcnt" || op.name=="s_clause" || op.name=="s_nop";
-    };
-    auto saveexec_scalar_tail=[&](const Inst &op) {
-        if (op.enc==Encoding::Smem)
-            return (op.op<=4 || (op.op>=8 && op.op<=12)) && op.dst+memory_count(op)<=106;
-        if (op.enc==Encoding::Sopp) return saveexec_wait(op);
-        if (op.enc==Encoding::Sopc)
-            return (op.name.rfind("s_cmp",0)==0 || op.name.rfind("s_bitcmp",0)==0) &&
-                lane_free(op.src[0]) && lane_free(op.src[1]);
-        return (op.enc==Encoding::Sop1 || op.enc==Encoding::Sop2 || op.enc==Encoding::Sopk) &&
-            scalar_alu32.count(op.name) && op.dst<106 && lane_free(op.src[0]) &&
-            (op.enc==Encoding::Sopk || lane_free(op.src[1]));
     };
     // The AND sets SCC at its own PC. A later VCC branch can still use the
     // captured nonempty predicate after intervening 32-bit ALU rewrites SCC.
@@ -3204,12 +3215,14 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             }
             alu.write(i.dst,result);
             if (!full_exec) partial_writes.insert(i.dst);
-        } else if ((i.name=="v_min_f32" || i.name=="v_bfi_b32") &&
+        } else if ((i.name=="v_min_f32" || i.name=="v_bfi_b32" || i.name=="v_med3_f32" || i.name=="v_exp_f32") &&
                    (i.dpp_control || i.subword || (i.wide && (i.a&0x7800)) || i.clamp || i.scale)) {
             // Only the plain e32/e64 forms: DPP, SDWA, op_sel, clamp and omod stay refused.
             // v_min_f32 abs/neg are sign-bit operations in the shared float ALU; v_bfi_b32
             // takes no float modifiers there.
             refuse(pc,"unsupported mesh "+iname+" operand modifiers");
+        } else if (i.name=="v_exp_f32" && i.wide && (i.src[1] || i.src[2] || ((i.abs|i.neg)&6))) {
+            refuse(pc,"unsupported mesh v_exp_f32 unused operands");
         } else if (vector_exec && (i.name=="v_trunc_f32" || i.name=="v_floor_f32" ||
                     i.name=="v_ceil_f32" || i.name=="v_rndne_f32" || i.name=="v_fract_f32" ||
                     i.name=="v_cvt_u32_f32" || i.name=="v_cvt_i32_f32" || i.name=="v_mul_u32_u24" || i.name=="v_lshl_or_b32" ||
@@ -3219,9 +3232,9 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                     i.name=="v_subrev_f32" || i.name=="v_fmac_f32" || i.name=="v_fmamk_f32" || i.name=="v_fmaak_f32" ||
                     i.name=="v_rsq_f32" || i.name=="v_rcp_f32" || i.name=="v_rcp_iflag_f32" || i.name=="v_sqrt_f32" ||
                     i.name=="v_ashrrev_i32" || i.name=="v_fma_mixlo_f16" || i.name=="v_fma_mixhi_f16" || i.name=="v_fma_mix_f32" || i.name=="v_pack_b32_f16" ||
-                    i.name=="v_log_f32" || i.name=="v_sin_f32" || i.name=="v_cos_f32" ||
+                    i.name=="v_exp_f32" || i.name=="v_log_f32" || i.name=="v_sin_f32" || i.name=="v_cos_f32" ||
                     i.name.substr(0,15)=="v_cvt_f32_ubyte" || i.name=="v_min_u32" || i.name=="v_max_f32" ||
-                    i.name=="v_min_f32" || i.name=="v_bfi_b32" ||
+                    i.name=="v_min_f32" || i.name=="v_med3_f32" || i.name=="v_bfi_b32" ||
                     i.name=="v_mad_u32_u24" || i.name=="v_add3_u32" || i.name=="v_xad_u32" || i.name=="v_bfe_u32" || i.name=="v_mov_b32" || i.name=="v_add_nc_u32" || i.name=="v_sub_nc_u32" || i.name=="v_subrev_nc_u32" || i.name=="v_add_co_ci_u32" || i.name=="v_lshlrev_b32" ||
                     i.name=="v_sub_co_u32" || i.name=="v_subrev_co_u32" ||
                     i.name=="v_lshrrev_b32" || i.name=="v_or_b32" || i.name=="v_or3_b32" || i.name=="v_and_or_b32" ||

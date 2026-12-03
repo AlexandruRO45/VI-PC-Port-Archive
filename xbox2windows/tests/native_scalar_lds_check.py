@@ -60,7 +60,7 @@ def reference(group):
             0, 0x80000000, 1, 3, 4, 1, 2, 1, 0, 127 << 3]
 
 
-def built_root_readback(work, gpu, sdk):
+def built_root_readback(work, replay, sdk):
     source, root = work / "built.hlsl", work / "built.root"
     source.write_text('#define SIG "SRV(t0),DescriptorTable(UAV(u0,numDescriptors=8))"')
     subprocess.run([Path(sdk) / "dxc.exe", "-T", "rootsig_1_1", "-E", "SIG", "-Fo", root, source], check=True)
@@ -77,7 +77,7 @@ def built_root_readback(work, gpu, sdk):
             words += [vmove(9, 32 + j), 0xe0701000 | 4 * j, 0x800a0908]
         marker = write_request(work, words + [0xbf810000], root.read_bytes(), sa)
         dest = work / "built-readback.bin"
-        subprocess.run([gpu, sdk, marker, work / "cache", "0", dest, "--direct"], check=True)
+        replay(marker, dest)
         expected = [0x69696969] * 2064
         for group in range(2):
             for j in range(8):
@@ -100,7 +100,7 @@ def built_root_readback(work, gpu, sdk):
     for j in range(3):
         words.extend([0xe0701000 | 4*j, 0x800a000b | (8+j) << 8])
     marker = write_request(work, words + [0xbf810000], root.read_bytes(), sa)
-    subprocess.run([gpu, sdk, marker, work / "cache", "0", dest, "--direct"], check=True)
+    replay(marker, dest)
     expected = [0x69696969] * 2064
     for group in range(2):
         for j in range(3):
@@ -110,7 +110,7 @@ def built_root_readback(work, gpu, sdk):
     print("Root descriptor with byte stride one: x3 load matches both source windows and all guards.")
 
 
-def vector_carry_readback(work, gpu, sdk):
+def vector_carry_readback(work, replay):
     def vop2(op, dst, a, b):
         return op << 25 | dst << 17 | b << 9 | a
 
@@ -153,13 +153,13 @@ def vector_carry_readback(work, gpu, sdk):
     sa = struct.pack("<7I", 0, 0, 0, 32 | 1 << 16, 1 | (1 << 20), 0, 0x80 | 5 << 1)
     marker = write_request(work, words + [0xbf810000], (work / "root.bin").read_bytes(), sa)
     dest = work / "carry-readback.bin"
-    subprocess.run([gpu, sdk, marker, work / "cache", "0", dest, "--direct"], check=True)
+    replay(marker, dest)
     actual = struct.unpack("<2064I", dest.read_bytes())
     assert list(actual) == expected, [(i, a, b) for i, (a, b) in enumerate(zip(actual, expected)) if a != b][:10]
     print("Nine carry/borrow encodings matched 1152 result and ballot words plus all guards.")
 
 
-def half_mad_readback(work, gpu, sdk):
+def half_mad_readback(work, replay):
     words = [sop1(3, 20, 4), sop1(3, 21, 128), 0xf408080a, 0xfa000020,
              scalar(0x1e, 7, 5, 136), vmove(8, 7), sop1(3, 126, 129)]
     a, b = 0x80007fff, 0xfffe0003
@@ -189,7 +189,7 @@ def half_mad_readback(work, gpu, sdk):
     sa = struct.pack("<7I", 0, 0, 0, 32 | 1 << 16, 1 | (1 << 20), 0, 0x80 | 5 << 1)
     marker = write_request(work, words + [0xbf810000], (work / "root.bin").read_bytes(), sa)
     dest = work / "half-mad-readback.bin"
-    subprocess.run([gpu, sdk, marker, work / "cache", "0", dest, "--direct"], check=True)
+    replay(marker, dest)
     expected = [0x69696969] * 2064
     for group in range(2):
         start = 8 + group * 64
@@ -199,7 +199,7 @@ def half_mad_readback(work, gpu, sdk):
     print("Halfword MAD matched 96 signed/unsigned results across half-selects, wrap, saturation and aliasing.")
 
 
-def descriptor_scc_readback(work, gpu, sdk):
+def descriptor_scc_readback(work, replay):
     # Use the table only as provenance for s[16:19]. Its guest address bits
     # are unavailable in the shader. OOB_SELECT=3 always sets SCC, whereas
     # the masked address's SCC must be dead at SAVEEXEC.
@@ -220,7 +220,7 @@ def descriptor_scc_readback(work, gpu, sdk):
     marker = write_request(work, words, (work / "root.bin").read_bytes(),
                            struct.pack("<7I", 0, 0, 0, 32 | 1 << 16, 1 | (1 << 20), 0, 0x80 | 5 << 1))
     dest = work / "descriptor-scc.bin"
-    subprocess.run([gpu, sdk, marker, work / "cache", "0", dest, "--direct"], check=True)
+    replay(marker, dest)
     expected = [0x69696969] * 2064
     expected[8:12] = [1, 0, 0, 1]
     expected[12:16] = [1, 1, 1, 1]
@@ -229,9 +229,48 @@ def descriptor_scc_readback(work, gpu, sdk):
     print("Descriptor OOB OR / SAVEEXEC SCC and both -0 SDWA class-mask selections matched eight words and all guards.")
 
 
-def main(gpu, sdk):
+def contended_subtract_readback(work, replay, root, sa):
+    # One LDS word per group. Each lane writes its old value to a distinct
+    # slot. LDS does not specify which lane wins, so compare the sorted values.
+    words = [sop1(3, 20, 4), sop1(3, 21, 128), 0xf408080a, 0xfa000020,
+             scalar(0x1e, 7, 5, 136),               # group * 256 bytes
+             0x34100083, 0x4a101007,               # v8 = group base + lane * 8
+             vmove(10, 128), vmove(11, 128),
+             sop1(3, 126, 129), *ds(0x0d, 10, 11), 0xbf8cc07f, 0xbf8a0000,
+             sop1(3, 126, 193),
+             scalar(0x00, 9, 5, 129), vmove(11, 9), # subtract group.x + 1
+             *ds(0x21, 10, 11, dst=11),             # returned old value aliases data
+             0xe0701000, 0x80080b08, 0xbf8cc07f, 0xbf8a0000,
+             vmove(11, 129), *ds(0x01, 10, 11),     # subtract one, no return
+             0xbf8cc07f, 0xbf8a0000, sop1(3, 126, 129),
+             *ds(0x36, 10, dst=12), 0xbf8cc07f,
+             0xe0701004, 0x80080c08, 0xbf810000]
+    marker = write_request(work, words, root, sa)
+    dest = work / "contended-subtract.bin"
+    replay(marker, dest)
+    actual = list(struct.unpack("<2064I", dest.read_bytes()))
+    expected = [0x69696969] * 2064
+    for group in range(2):
+        start = 8 + 64 * group
+        end = start + 64
+        actual[start:end:2] = sorted(actual[start:end:2])
+        expected[start:end:2] = sorted((-lane * (group + 1)) & 0xffffffff for lane in range(32))
+        expected[start + 1] = (-32 * (group + 2)) & 0xffffffff
+    assert actual == expected, [(i, a, b) for i, (a, b) in enumerate(zip(actual, expected)) if a != b][:10]
+    print("Contended LDS subtract matched 64 returned old values, 2 final words and all guards.")
+
+
+def main(gpu, sdk, adapter="hardware"):
+    mode = {"hardware": "--direct", "warp": "--direct-warp"}[adapter]
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp)
+
+        def replay(marker, dest):
+            result = subprocess.run([gpu, sdk, marker, work / "cache", "0", dest, mode])
+            if result.returncode == 77:
+                sys.exit(77)
+            result.check_returncode()
+
         src, root = work / "root.hlsl", work / "root.bin"
         src.write_text('#define SIG "DescriptorTable(UAV(u0,numDescriptors=8))"')
         subprocess.run([Path(sdk) / "dxc.exe", "-T", "rootsig_1_1", "-E", "SIG", "-Fo", root, src], check=True)
@@ -243,18 +282,16 @@ def main(gpu, sdk):
         for mutant in (False, True):
             marker = write_request(work, program(mutant), root.read_bytes(), sa)
             dest = work / "result.bin"
-            result = subprocess.run([gpu, sdk, marker, work / "cache", "0", dest, "--direct"])
-            if result.returncode == 77:
-                sys.exit(77)
-            result.check_returncode()
+            replay(marker, dest)
             actual = struct.unpack("<2064I", dest.read_bytes())
             mismatches = [i for i, (a, b) in enumerate(zip(actual, expected)) if a != b]
             assert mismatches == ([8, 24] if mutant else []), [(i, actual[i], expected[i]) for i in mismatches[:10]]
         print("Two direct-DXIL workgroups matched 30 result words and all guards; the signed-multiply control differed twice.")
-        built_root_readback(work, gpu, sdk)
-        vector_carry_readback(work, gpu, sdk)
-        half_mad_readback(work, gpu, sdk)
-        descriptor_scc_readback(work, gpu, sdk)
+        contended_subtract_readback(work, replay, root.read_bytes(), sa)
+        built_root_readback(work, replay, sdk)
+        vector_carry_readback(work, replay)
+        half_mad_readback(work, replay)
+        descriptor_scc_readback(work, replay)
 
 
 if __name__ == "__main__":

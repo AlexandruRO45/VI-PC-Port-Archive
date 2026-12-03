@@ -15798,6 +15798,70 @@ def cvt_f32_f64_wrongs(bits, mask):
     return [(kind, words) for kind, words in wrongs if words != right]
 
 
+# The five VOP3 (_e64) binary64 conversions this fixture adds: the two exact 32-bit integer widenings, the two
+# truncating narrowings and the rounding narrowings. LLVM 15 prints the VOP3 spelling with the _e64 suffix. The
+# translator accepts each only for a statically known pair (the integer widenings also take a runtime 32-bit source)
+# and refuses NaN, infinity, an out-of-range integer, a nonzero binary32 subnormal and every modifier; the controls
+# are in check_cvt_int_f64_lowering and check_cvt_f32_f64_lowering.
+CVT_F64_E64_OPS = ("v_cvt_f64_i32_e64", "v_cvt_f64_u32_e64", "v_cvt_i32_f64_e64", "v_cvt_u32_f64_e64",
+                   "v_cvt_f32_f64_e64")
+
+
+def cvt_f64_e64_words(value):
+    """(low, high) binary64 words of a Python float, independent of the lowering."""
+    return struct.unpack("<II", struct.pack("<d", value))
+
+
+def cvt_f64_e64_f32_ref(value):
+    """binary32 bits of the binary64 value, from Python's own round-to-nearest-even packing."""
+    try:
+        return struct.unpack("<I", struct.pack("<f", value))[0]
+    except OverflowError:
+        return (0x80000000 if value < 0 else 0) | 0x7F800000
+
+
+_CVT_F64_E64_OVERFLOW_MIDPOINT = 2.0 ** 128 - 2.0 ** 103
+_CVT_F64_E64_SMALLEST_NORMAL_MIDPOINT = 2.0 ** -126 - 2.0 ** -150
+_CVT_F64_E64_MAX_F32 = struct.unpack("<f", struct.pack("<I", 0x7F7FFFFF))[0]
+# Static f64 -> integer rows, each in range for the named destination. The last three are just below the upper bound
+# (truncation keeps them in range) and 2^31 as an unsigned value; the values above 2^31 only fit u32.
+CVT_F64_E64_TRUNC_ROWS = (
+    (0.0, "i32"), (0.0, "u32"), (-0.0, "i32"), (-0.0, "u32"),
+    (1.0, "i32"), (1.0, "u32"), (-1.0, "i32"),
+    (1.5, "i32"), (-1.5, "i32"), (1.9, "i32"), (-1.9, "i32"), (1.9, "u32"), (-0.9, "u32"),
+    (2147483647.0, "i32"), (2147483647.9, "i32"), (-2147483648.0, "i32"), (-2147483648.9, "i32"),
+    (4294967295.0, "u32"), (4294967295.9, "u32"), (2147483648.0, "u32"),
+)
+# Static f64 -> binary32 rows: zeros, both signs, exact values, both tie directions, 2^53, the smallest normal and
+# the midpoint that rounds up to it, the largest binary32, the overflow midpoint (and the double one ULP below it),
+# a double far above the range, and the two values around half the smallest subnormal (both underflow to zero).
+CVT_F64_E64_F32_ROWS = (
+    0.0, -0.0, 1.0, -1.0, 1.5, -1.5, 0.1, -0.1,
+    1.0 + 2.0 ** -24, 1.0 + 3.0 * 2.0 ** -24, 2.0 ** 24 + 1.0, 2.0 ** 24 + 3.0,
+    2.0 ** 53, 2.0 ** -126, _CVT_F64_E64_SMALLEST_NORMAL_MIDPOINT,
+    _CVT_F64_E64_MAX_F32, -_CVT_F64_E64_MAX_F32,
+    2147483647.0, -2147483648.0, 4294967295.0,
+    math.nextafter(_CVT_F64_E64_OVERFLOW_MIDPOINT, 0.0), _CVT_F64_E64_OVERFLOW_MIDPOINT, 2.0 ** 128,
+    1e300, -1e300, 2.0 ** -150, math.nextafter(2.0 ** -150, 0.0),
+)
+
+
+def cvt_f64_e64_mask(words):
+    """A mask M with every word normal or zero after the xor and distinct from the sentinels."""
+    for exponent in range(1, 255):
+        mask = exponent << 23
+        if all(binary32_normal_or_zero(word ^ mask) for word in words) and not set(CVT_INT_F64_SENTINELS) & {
+                word ^ mask for word in words}:
+            return mask
+    raise AssertionError([hex(word) for word in words])
+
+
+def cvt_f64_e64_exported(mask, first, second=None):
+    """The four exported words: sentinel, v13 ^ M, v14 ^ M, sentinel; second defaults to first."""
+    second = first if second is None else second
+    return (CVT_INT_F64_SENTINELS[0], first ^ mask, second ^ mask, CVT_INT_F64_SENTINELS[1])
+
+
 # v_add_co_ci_u32, v_sub_co_ci_u32 and v_subrev_co_ci_u32: the carry-out add and subtracts above, plus the carry or
 # borrow of each lane read from a lane mask. Bodies for uncompressed_export(): A, B, C and D are the constants in
 # s44 to s47, v18 = B and v19 = D. The carry-out form of the same operation leaves the carry of op(A, B) in vcc_lo
@@ -16824,15 +16888,16 @@ def check_cvt_f64_int_lowering():
     for good in ("v_cvt_f64_i32 v[12:13], v18", "v_cvt_f64_u32_e32 v[12:13], s44", "v_cvt_f64_i32_e32 v[254:255], v18",
                  "v_cvt_f64_u32 v[12:13], 0x12345678", "v_cvt_f64_i32 v[12:13], -1", "v_cvt_f64_u32 v[12:13], 64",
                  "v_cvt_f64_i32 v[12:13], 1.0", "v_cvt_f64_u32 v[0:1], v18", "v_cvt_f64_i32 v[17:18], v18",
-                 "v_cvt_f64_i32 v[12:13], v20"):
+                 "v_cvt_f64_i32 v[12:13], v20", "v_cvt_f64_i32_e64 v[12:13], v20",
+                 "v_cvt_f64_u32_e64 v[12:13], s44", "v_cvt_f64_i32_e64 v[254:255], 0x12345678"):
         translate_int(program(good))
     # A word of the pair is an ordinary numeric register to a later integer or float reader.
     translate_int(program("v_cvt_f64_i32 v[12:13], v18", "v_add_f32_e32 v14, v12, v13"))
-    # Only the unmodified VOP1 spellings are lowered: an _e64 suffix, clamp, omod and the source modifiers (which LLVM 15
-    # does not assemble for an integer source), DPP and SDWA, a destination that is not a two-register VGPR range,
-    # an untracked source or a source that is not one dword, and any f64 consumer of the pair.
+    # The unmodified VOP1 and VOP3 spellings are lowered: clamp, omod and the source modifiers (which LLVM 15 does not
+    # assemble for an integer source), DPP and SDWA, a destination that is not a two-register VGPR range, an untracked
+    # source or a source that is not one dword are refused.
     for op in ("i32", "u32"):
-        for bad in (f"v_cvt_f64_{op}_e64 v[12:13], v18", f"v_cvt_f64_{op}_e64 v[12:13], v18 clamp",
+        for bad in (f"v_cvt_f64_{op}_e64 v[12:13], v18 clamp",
                     f"v_cvt_f64_{op} v[12:13], v18 clamp", f"v_cvt_f64_{op}_e64 v[12:13], v18 mul:2",
                     f"v_cvt_f64_{op} v[12:13], v18 div:2", f"v_cvt_f64_{op}_e64 v[12:13], -v18",
                     f"v_cvt_f64_{op}_e64 v[12:13], |v18|", f"v_cvt_f64_{op} v[12:13], -v18", f"v_cvt_f64_{op} v[12:13], |v18|",
@@ -16984,7 +17049,7 @@ def check_cvt_f64_f32_lowering():
 
 def check_cvt_int_f64_lowering():
     """Static checks for v_cvt_i32_f64 and v_cvt_u32_f64: the accepted round trips and static truncations, and the
-    controls that must be refused (cross-signedness, a clobbered word, divergent joins, raw constants, special and
+    controls that must be refused (cross-signedness, a clobbered word, divergent joins, unproven pairs, special and
     out-of-range values, modifiers and every other spelling)."""
     assert set(CVT_INT_F64_RT_BODIES) == {"i32", "u32"}
 
@@ -16994,6 +17059,9 @@ def check_cvt_int_f64_lowering():
     def result_expressions(source):
         """The expressions assigned to the float temporaries by 'asfloat(<uint variable or constant>)', in order."""
         return re.findall(r"precise float alu\d+ = asfloat\((c\d+x|\d+u)\);", source.split("uint4 main")[1])
+
+    def words(value):
+        return struct.unpack("<II", struct.pack("<d", value))
 
     # Round trips: the result is the uint source variable of the matching v_cvt_f64_* itself, with no double and no
     # runtime conversion in the result.
@@ -17005,6 +17073,8 @@ def check_cvt_int_f64_lowering():
         assert "double" not in source and "asdouble" not in source, kind
         translate_int(program(f"v_cvt_f64_{kind} v[24:25], v18", f"v_cvt_{kind}_f64 v13, v[24:25]"))
         translate_int(program(f"v_cvt_f64_{kind} v[24:25], v18", f"v_cvt_{kind}_f64_e32 v13, v[24:25]"))
+        translate_int(program(f"v_cvt_f64_{kind} v[24:25], v18", f"v_cvt_{kind}_f64_e64 v13, v[24:25]"))
+        translate_int(program(f"v_cvt_f64_{kind}_e64 v[24:25], v18", f"v_cvt_{kind}_f64_e64 v13, v[24:25]"))
     # A copy of both words, in either order, into any other pair keeps the provenance; so does a copy of a copy.
     translate_int(program("v_cvt_f64_i32 v[24:25], s44", "v_mov_b32_e32 v27, v25", "v_mov_b32_e32 v26, v24",
                           "v_cvt_i32_f64 v13, v[26:27]"))
@@ -17063,9 +17133,41 @@ def check_cvt_int_f64_lowering():
     expect_value_error(translate_int, program("v_cvt_f64_i32 v[24:25], s44", "v_cvt_f64_i32 v[28:29], s44",
                                               "v_mov_b32_e32 v26, v24", "v_mov_b32_e32 v27, v29",
                                               "v_cvt_i32_f64 v13, v[26:27]"), "Unproven binary64 source")
-    # Raw words, constants and registers carry no provenance, even when they spell the binary64 of an integer.
-    for raw in (("v_mov_b32_e32 v24, 0", "v_mov_b32_e32 v25, 0x3ff00000"),
-                ("v_mov_b32_e32 v24, 0", "v_mov_b32_e32 v25, 0"),
+    # Two statically known words are the binary64 value they spell, whatever their origin: the conversion truncates
+    # toward zero here in Python, like the pair of a v_cvt_f64_f32, and the e64 spelling reads the same words.
+    for value, kind, word in ((0.0, "i32", 0), (0.0, "u32", 0), (-0.0, "i32", 0), (-0.0, "u32", 0),
+                              (1.0, "i32", 1), (1.0, "u32", 1), (-1.0, "i32", 0xFFFFFFFF),
+                              (1.9, "i32", 1), (-1.9, "i32", 0xFFFFFFFF), (1.9, "u32", 1),
+                              (-0.9, "u32", 0), (-0.5, "u32", 0),
+                              (2147483647.0, "i32", 0x7FFFFFFF), (math.nextafter(2.0 ** 31, 0.0), "i32", 0x7FFFFFFF),
+                              (-(2.0 ** 31), "i32", 0x80000000), (math.nextafter(-(2.0 ** 31), -math.inf), "i32", 0x80000000),
+                              (4294967295.0, "u32", 0xFFFFFFFF), (math.nextafter(2.0 ** 32, 0.0), "u32", 0xFFFFFFFF),
+                              (4294967294.5, "u32", 0xFFFFFFFE)):
+        low, high = words(value)
+        expected = f"{word}u"
+        for encoding in ("", "_e32", "_e64"):
+            source = translate_int(program(f"v_mov_b32_e32 v24, 0x{low:08x}", f"v_mov_b32_e32 v25, 0x{high:08x}",
+                                           f"v_cvt_{kind}_f64{encoding} v13, v[24:25]"))
+            assert result_expressions(source)[-1] == expected, (kind, hex(high), hex(low), result_expressions(source))
+    # The same value from an aligned SGPR pair of tracked words, which only the VOP3 spelling encodes.
+    for kind, value, word in (("i32", 1.5, 1), ("u32", 4294967295.0, 0xFFFFFFFF)):
+        low, high = words(value)
+        source = translate_int(program(f"s_mov_b32 s60, 0x{low:08x}", f"s_mov_b32 s61, 0x{high:08x}",
+                                       f"v_cvt_{kind}_f64_e64 v13, s[60:61]"))
+        assert result_expressions(source)[-1] == f"{word}u", (kind, result_expressions(source))
+    # A non-finite or out-of-range static value is refused, for a VOP1 pair and for a VOP3 one.
+    for value, kind, message in ((2.0 ** 31, "i32", "out of range"), (-(2.0 ** 31) - 1.0, "i32", "out of range"),
+                                 (2.0 ** 32, "u32", "out of range"), (-1.0, "u32", "out of range"),
+                                 (2.0 ** 53, "i32", "out of range"), (2.0 ** 53, "u32", "out of range"),
+                                 (math.inf, "i32", "not finite"), (-math.inf, "u32", "not finite"),
+                                 (math.nan, "i32", "not finite"), (math.nan, "u32", "not finite")):
+        low, high = words(value)
+        for encoding in ("", "_e32", "_e64"):
+            expect_value_error(translate_int, program(f"v_mov_b32_e32 v24, 0x{low:08x}",
+                                                      f"v_mov_b32_e32 v25, 0x{high:08x}",
+                                                      f"v_cvt_{kind}_f64{encoding} v13, v[24:25]"), message)
+    # A pair with one unknown word, an interpolant and a pair never written carry no provenance.
+    for raw in (("v_mov_b32_e32 v24, 0", "v_mov_b32_e32 v25, s47"),
                 ("v_mov_b32_e32 v24, s46", "v_mov_b32_e32 v25, s47"),
                 ("v_mov_b32_e32 v24, v18", "v_mov_b32_e32 v25, v21"), ()):
         for op in ("i32", "u32"):
@@ -17092,10 +17194,11 @@ def check_cvt_int_f64_lowering():
     expect_value_error(translate_int, program("v_cvt_f64_f32 v[24:25], 0x7fc00000", "v_cvt_i32_f64 v13, v[24:25]"), "is a NaN")
     expect_value_error(translate_int, program("v_cvt_f64_f32 v[24:25], v18", "v_cvt_i32_f64 v13, v[24:25]"),
                        "Unproven runtime input")
-    # Modifiers and spellings: the _e64 form with and without a modifier, clamp, omod, the source modifiers, DPP and SDWA.
+    # Modifiers and spellings: the plain _e64 form is accepted above; clamp, omod, the source modifiers, DPP and SDWA
+    # stay refused.
     for op in ("i32", "u32"):
         for pair_text in ("v_cvt_f64_i32 v[24:25], s44", "v_cvt_f64_u32 v[24:25], s44", "v_cvt_f64_f32 v[24:25], 1.0"):
-            for bad in (f"v_cvt_{op}_f64_e64 v13, v[24:25]", f"v_cvt_{op}_f64_e64 v13, v[24:25] clamp",
+            for bad in (f"v_cvt_{op}_f64_e64 v13, v[24:25] clamp",
                         f"v_cvt_{op}_f64 v13, v[24:25] clamp", f"v_cvt_{op}_f64_e64 v13, -v[24:25]",
                         f"v_cvt_{op}_f64_e64 v13, |v[24:25]|", f"v_cvt_{op}_f64_e64 v13, -|v[24:25]|",
                         f"v_cvt_{op}_f64_e64 v13, v[24:25] mul:2", f"v_cvt_{op}_f64_e64 v13, v[24:25] div:2",
@@ -17113,6 +17216,23 @@ def check_cvt_int_f64_lowering():
                 "v_cvt_i32_f64 v13, v[24:25], v[24:25]", "v_cvt_i32_f64 v13", "v_cvt_i32_f64 vcc_lo, v[24:25]"):
         must_reject(translate_int, program("v_cvt_f64_i32 v[24:25], s44", bad))
         must_reject(translate_int, program("v_cvt_f64_u32 v[24:25], s44", bad.replace("i32_f64", "u32_f64")))
+    # The VOP3 spelling has the same operand-shape refusals, and the integer widening destination must be one VGPR
+    # pair. These are the controls for the misaligned and malformed destination pairs of the new forms.
+    for bad in ("v_cvt_i32_f64_e64 v13, v24", "v_cvt_i32_f64_e64 v13, v[25:24]",
+                "v_cvt_i32_f64_e64 v13, v[24:26]", "v_cvt_i32_f64_e64 v13, v[24:24]",
+                "v_cvt_i32_f64_e64 v13, v[255:256]", "v_cvt_i32_f64_e64 v13, v[256:257]",
+                "v_cvt_i32_f64_e64 v256, v[24:25]", "v_cvt_i32_f64_e64 v[13:14], v[24:25]",
+                "v_cvt_i32_f64_e64 s13, v[24:25]", "v_cvt_i32_f64_e64 v13, s44",
+                "v_cvt_i32_f64_e64 v13, 1.0", "v_cvt_i32_f64_e64 v13, v[024:25]",
+                "v_cvt_i32_f64_e64 v13, v[24:25], v[24:25]", "v_cvt_i32_f64_e64 v13",
+                "v_cvt_i32_f64_e64 vcc_lo, v[24:25]"):
+        must_reject(translate_int, program("v_cvt_f64_i32_e64 v[24:25], s44", bad))
+        must_reject(translate_int, program("v_cvt_f64_u32_e64 v[24:25], s44", bad.replace("i32_f64", "u32_f64")))
+    for bad in ("v_cvt_f64_i32_e64 v13, v18", "v_cvt_f64_i32_e64 v[13:15], v18",
+                "v_cvt_f64_i32_e64 v[14:13], v18", "v_cvt_f64_i32_e64 v[255:256], v18",
+                "v_cvt_f64_i32_e64 v[024:25], v18", "v_cvt_f64_i32_e64 v[24:25], s[44:45]",
+                "v_cvt_f64_i32_e64 v[24:25], 1.0.0", "v_cvt_f64_i32_e64 s[24:25], v18"):
+        must_reject(translate_int, program(bad))
     # Not inside a masked region, like the other conversions.
     must_reject(translate_int, uncompressed_export([
         *MAD64_PREFIX, "v_cvt_f64_i32 v[24:25], s44", "v_cmp_lt_f32_e64 vcc_lo, v12, s44",
@@ -17181,14 +17301,18 @@ def check_cvt_int_f64_lowering():
 
 
 def check_cvt_f32_f64_lowering():
-    """Static checks for v_cvt_f32_f64: the accepted static pairs (a normal binary32 or a signed zero) and the controls
-    that must be refused (infinities, NaN, subnormals, unknown and integer-origin pairs, clobbers, unequal joins,
-    values needing rounding at the helper level, modifiers and every other spelling)."""
+    """Static checks for v_cvt_f32_f64: the accepted static pairs (a normal binary32, a signed zero or a rounded finite
+    value, with overflow to infinity and underflow to zero) and the controls that must be refused (infinite and NaN
+    pairs, a nonzero subnormal result, unknown and integer-origin pairs, clobbers, unequal joins, modifiers and every
+    other spelling)."""
     def program(*lines):
         return uncompressed_export([*MAD64_PREFIX, *lines])
 
     def results(source):
         return re.findall(r"precise float alu\d+ = asfloat\((\d+)u\);", source.split("uint4 main")[1])
+
+    def words(value):
+        return struct.unpack("<II", struct.pack("<d", value))
 
     # Accepted: the result is the original binary32 word, as a constant, with no double and no runtime conversion.
     for bits in CVT_F32_F64_ROWS:
@@ -17198,9 +17322,10 @@ def check_cvt_f32_f64_lowering():
         mask = cvt_f32_f64_mask(bits)
         assert binary32_normal_or_zero(bits ^ mask) and cvt_f32_f64_wrongs(bits, mask), hex(bits)
     translate_int(cvt_f32_f64_binary_program())
-    # Both spellings of the unmodified form, the highest pair, an unaligned pair, a destination equal to a pair word and
-    # a pair read twice; the result is a numeric register to later readers.
-    for good in ("v_cvt_f32_f64 v13, v[24:25]", "v_cvt_f32_f64_e32 v13, v[24:25]", "v_cvt_f32_f64 v24, v[24:25]"):
+    # Both unmodified encodings, the highest pair, an unaligned pair, a destination equal to a pair word and a pair read
+    # twice; the result is a numeric register to later readers.
+    for good in ("v_cvt_f32_f64 v13, v[24:25]", "v_cvt_f32_f64_e32 v13, v[24:25]", "v_cvt_f32_f64_e64 v13, v[24:25]",
+                 "v_cvt_f32_f64 v24, v[24:25]"):
         translate_int(program("v_cvt_f64_f32 v[24:25], 1.0", good))
     translate_int(program("v_cvt_f64_f32 v[254:255], 1.0", "v_cvt_f32_f64 v255, v[254:255]"))
     translate_int(program("v_cvt_f64_f32 v[25:26], 0x3f800001", "v_cvt_f32_f64 v13, v[25:26]", "v_cvt_f32_f64 v14, v[25:26]"))
@@ -17219,13 +17344,76 @@ def check_cvt_f32_f64_lowering():
     assert pixel_aot.cvt_f32_f64_exact_bits(0, 0xB8100000) == 0x80800000
     assert pixel_aot.cvt_f32_f64_exact_bits(0, 0) == 0 and pixel_aot.cvt_f32_f64_exact_bits(0, 0x80000000) == 0x80000000
     assert pixel_aot.cvt_f32_f64_exact_bits(0x20000000, 0x3FF00000) == 0x3F800001
+    # The lowering's helper rounds to nearest even in integer arithmetic. 1 + 2^-24 and 1 + 3 * 2^-24 are the two
+    # neighbours of a tie (they round down and up to an even mantissa), 2^24 + 1 and 2^24 + 3 are the same tie at a
+    # larger exponent, and 1 + 7 * 2^-24 rounds up to an even mantissa.
+    assert pixel_aot.cvt_f32_f64_rne_bits(0x10000000, 0x3FF00000) == 0x3F800000
+    assert pixel_aot.cvt_f32_f64_rne_bits(0x30000000, 0x3FF00000) == 0x3F800002
+    assert pixel_aot.cvt_f32_f64_rne_bits(0x70000000, 0x3FF00000) == 0x3F800004
+    assert pixel_aot.cvt_f32_f64_rne_bits(0x10000000, 0xBFF00000) == 0xBF800000
+    assert pixel_aot.cvt_f32_f64_rne_bits(0x10000000, 0x41700000) == 0x4B800000
+    assert pixel_aot.cvt_f32_f64_rne_bits(0x30000000, 0x41700000) == 0x4B800002
+    assert pixel_aot.cvt_f32_f64_rne_bits(0, 0x43400000) == 0x5A000000  # 2^53 is exact in binary32
+    assert pixel_aot.cvt_f32_f64_rne_bits(0xE0000000, 0x47EFFFFF) == 0x7F7FFFFF  # the largest binary32
+    # The overflow midpoint between the largest binary32 and 2^128 is 2^128 - 2^103: the double one ULP below it
+    # rounds to the largest binary32, the midpoint itself and the largest double below 2^128 round to +inf.
+    overflow_midpoint = 2.0 ** 128 - 2.0 ** 103
+    assert pixel_aot.cvt_f32_f64_rne_bits(*words(math.nextafter(overflow_midpoint, 0.0))) == 0x7F7FFFFF
+    assert pixel_aot.cvt_f32_f64_rne_bits(*words(overflow_midpoint)) == 0x7F800000
+    assert pixel_aot.cvt_f32_f64_rne_bits(0xFFFFFFFF, 0x47EFFFFF) == 0x7F800000
+    assert pixel_aot.cvt_f32_f64_rne_bits(*words(-math.nextafter(overflow_midpoint, 0.0))) == 0xFF7FFFFF
+    assert pixel_aot.cvt_f32_f64_rne_bits(*words(-overflow_midpoint)) == 0xFF800000
+    assert pixel_aot.cvt_f32_f64_rne_bits(0, 0x47F00000) == 0x7F800000  # 2^128 overflows to +inf
+    assert pixel_aot.cvt_f32_f64_rne_bits(0, 0xC7F00000) == 0xFF800000  # -2^128 overflows to -inf
+    assert pixel_aot.cvt_f32_f64_rne_bits(0, 0x38100000) == 0x00800000  # the smallest normal
+    assert pixel_aot.cvt_f32_f64_rne_bits(0, 0x36900000) == 0  # half the smallest subnormal, a tie to even zero
+    # Just below the smallest normal the tie rounds up to it; one double ULP below that rounds to the largest
+    # subnormal and is refused, as is any value above half the smallest subnormal.
+    smallest_normal_midpoint = 2.0 ** -126 - 2.0 ** -150
+    assert pixel_aot.cvt_f32_f64_rne_bits(*words(smallest_normal_midpoint)) == 0x00800000
+    try:
+        pixel_aot.cvt_f32_f64_rne_bits(*words(math.nextafter(smallest_normal_midpoint, 0.0)))
+    except ValueError as error:
+        assert "is a subnormal binary32" in str(error), error
+    else:
+        raise AssertionError("accepted a value that rounds to the largest subnormal")
+    assert pixel_aot.cvt_f32_f64_rne_bits(0, 0x80000000) == 0x80000000 and pixel_aot.cvt_f32_f64_rne_bits(0, 0) == 0
+    for low, high, message in ((0, 0x36A00000, "is a subnormal binary32"), (0xFFFFFFFF, 0x36900000, "is a subnormal binary32"),
+                               (1, 0x80000000 + 0x36900000, "is a subnormal binary32"),
+                               (0, 0x7FF00000, "is not finite"), (1, 0x7FF00000, "is not finite"),
+                               (0xFFFFFFFF, 0xFFFFFFFF, "is not finite")):
+        try:
+            pixel_aot.cvt_f32_f64_rne_bits(low, high)
+        except ValueError as error:
+            assert message in str(error), (hex(high), hex(low), str(error))
+        else:
+            raise AssertionError(f"accepted {hex(high)} {hex(low)}")
+    # The helper agrees with Python's own correctly rounded binary32 packing on a seeded sample of every class it
+    # accepts (a nonzero subnormal result is refused, a finite overflow is a signed infinity).
+    random.seed(0x5B)
+    checked = 0
+    for _ in range(1000):
+        low, high = random.getrandbits(32), random.getrandbits(32)
+        if (high >> 20) & 0x7FF == 0x7FF:
+            continue
+        value, = struct.unpack("<d", struct.pack("<II", low, high))
+        try:
+            expected, = struct.unpack("<I", struct.pack("<f", value))
+        except OverflowError:
+            expected = (high & 0x80000000) | 0x7F800000
+        subnormal = expected & 0x7F800000 == 0 and expected & 0x007FFFFF != 0
+        try:
+            actual = pixel_aot.cvt_f32_f64_rne_bits(low, high)
+        except ValueError as error:
+            assert subnormal and "is a subnormal binary32" in str(error), (hex(high), hex(low), expected, str(error))
+        else:
+            assert not subnormal and actual == expected, (hex(high), hex(low), hex(actual), hex(expected))
+        checked += 1
+    assert checked > 900, checked
     # Helper-level refusals of the translator, whatever the origin of the words: a binary64 value that is not exactly a
     # normal binary32 requires rounding (1 + 2^-24, 2^24 + 1, 0.1, a value beyond the largest binary32, one that rounds
     # to the largest binary32, one far below the smallest and one just below it), the infinities and NaNs are not
     # finite, and an exact subnormal binary32 (2^-140) is a subnormal.
-    def words(value):
-        return struct.unpack("<II", struct.pack("<d", value))
-
     flt_max = struct.unpack("<f", struct.pack("<I", 0x7F7FFFFF))[0]
     for value in (1.0 + 2.0 ** -24, 16777217.0, 0.1, -0.1, 1e300, flt_max * 2.0, flt_max + 2.0 ** 102, flt_max + 2.0 ** 103,
                   1e-50, 2.0 ** -126 - 2.0 ** -150, 2.0 ** -126 * (1.0 + 2.0 ** -30)):
@@ -17284,20 +17472,39 @@ def check_cvt_f32_f64_lowering():
             expect_value_error(translate_int, program(f"v_cvt_f64_{kind} v[24:25], {source_text}", "v_mov_b32_e32 v26, v24",
                                                       "v_mov_b32_e32 v27, v25", "v_cvt_f32_f64_e32 v13, v[26:27]"),
                                "integer origin")
-    # Unknown pairs: raw constants, SGPR and VGPR words, an interpolant, a pair never written.
-    for raw in (("v_mov_b32_e32 v24, 0", "v_mov_b32_e32 v25, 0x3ff00000"), ("v_mov_b32_e32 v24, 0", "v_mov_b32_e32 v25, 0"),
-                ("v_mov_b32_e32 v24, s46", "v_mov_b32_e32 v25, s47"), ("v_mov_b32_e32 v24, v18", "v_mov_b32_e32 v25, v21"), ()):
+    # A pair whose two words are both statically known is the binary64 value they spell, whatever its origin: the
+    # narrowing rounds it, overflows to infinity or underflows to a signed zero. A pair with one known and one
+    # unknown word, an interpolant, a loaded pair and a pair never written stay unproven.
+    for low, high, expected in ((0, 0x3FF00000, 0x3F800000), (0x10000000, 0x3FF00000, 0x3F800000),
+                                (0x30000000, 0x3FF00000, 0x3F800002), (0x10000000, 0xBFF00000, 0xBF800000),
+                                (0, 0x43400000, 0x5A000000), (0, 0x47F00000, 0x7F800000),
+                                (0, 0xC7F00000, 0xFF800000), (0, 0x36900000, 0)):
+        source = translate_int(program(f"v_mov_b32_e32 v24, 0x{low:08x}", f"v_mov_b32_e32 v25, 0x{high:08x}",
+                                       "v_cvt_f32_f64_e64 v13, v[24:25]"))
+        assert results(source)[-1] == str(expected), (hex(high), hex(low), results(source))
+    # The e64 spelling takes an aligned SGPR pair of tracked integers with the same value.
+    source = translate_int(program("s_mov_b32 s60, 0x10000000", "s_mov_b32 s61, 0x3ff00000",
+                                   "v_cvt_f32_f64_e64 v13, s[60:61]"))
+    assert results(source)[-1] == str(0x3F800000), results(source)
+    expect_value_error(translate_int, program("v_mov_b32_e32 v24, 0x00800000", "v_mov_b32_e32 v25, 0x36a00000",
+                                              "v_cvt_f32_f64_e64 v13, v[24:25]"), "is a subnormal binary32")
+    for raw in (("v_mov_b32_e32 v24, 0", "v_mov_b32_e32 v25, s47"),
+                ("v_mov_b32_e32 v24, s46", "v_mov_b32_e32 v25, s47"),
+                ("v_mov_b32_e32 v24, v18", "v_mov_b32_e32 v25, v21"), ()):
         expect_value_error(translate_int, program(*raw, "v_cvt_f32_f64 v13, v[24:25]"), "Unproven binary64 source")
     expect_value_error(translate_int, program("v_cvt_f32_f64 v13, v[0:1]"), "Unproven binary64 source")
     expect_value_error(translate_int, program("v_cvt_f32_f64 v13, v[12:13]"), "Unproven binary64 source")
-    # One overwritten word ends the provenance, whichever word and whatever writes it, and so does a clobber of both.
+    # One overwritten word ends the provenance, whichever word and whatever writes it. Overwriting both words with
+    # known words is a new static pair, not a clobber, and is checked separately below.
     for clobber in (("v_mov_b32_e32 v24, s46",), ("v_mov_b32_e32 v25, s46",), ("v_mov_b32_e32 v24, 0",),
                     ("v_mov_b32_e32 v25, 0x3ff00000",), ("v_add_f32_e32 v24, v24, v24",), ("v_add_f32_e32 v25, v25, v25",),
                     ("v_mov_b32_e32 v25, v24",), ("v_mov_b32_e32 v24, v25",), ("v_swap_b32 v24, v25",), ("v_swap_b32 v25, v20",),
-                    ("v_swap_b32 v24, v20",), ("v_mov_b32_e32 v24, s46", "v_mov_b32_e32 v25, s47"),
-                    ("v_mov_b32_e32 v24, 0", "v_mov_b32_e32 v25, 0x3ff00000")):
+                    ("v_swap_b32 v24, v20",), ("v_mov_b32_e32 v24, s46", "v_mov_b32_e32 v25, s47")):
         expect_value_error(translate_int, program("v_cvt_f64_f32 v[24:25], 1.0", *clobber, "v_cvt_f32_f64 v13, v[24:25]"),
                            "Unproven binary64 source")
+    source = translate_int(program("v_cvt_f64_f32 v[24:25], 1.0", "v_mov_b32_e32 v24, 0x10000000",
+                                   "v_mov_b32_e32 v25, 0x3ff00000", "v_cvt_f32_f64 v13, v[24:25]"))
+    assert results(source)[-1] == str(0x3F800000), results(source)
     # A word rewritten by a conversion is not the pair of the conversion.
     expect_value_error(translate_int, program("v_cvt_f64_f32_e32 v[24:25], 1.0", "v_cvt_f32_i32_e32 v24, v18",
                                               "v_cvt_f32_f64 v13, v[24:25]"), "Unproven binary64 source")
@@ -17358,8 +17565,9 @@ def check_cvt_f32_f64_lowering():
     # The same programs without the region are the plain cases above: a join is what loses the provenance.
     assert results(translate_int(program(*pre, *copy_p, *post)))[-1] == str(0x3FC00000)
     expect_value_error(translate_int, program(*pre, *copy_r, *post), "integer origin")
-    # Modifiers and spellings: the _e64 form with and without a modifier, clamp, omod, the source modifiers, DPP, SDWA.
-    for bad in ("v_cvt_f32_f64_e64 v13, v[24:25]", "v_cvt_f32_f64_e64 v13, v[24:25] clamp", "v_cvt_f32_f64 v13, v[24:25] clamp",
+    # Modifiers and spellings: the plain _e64 form is accepted above; clamp, omod, the source modifiers, DPP and SDWA
+    # stay refused.
+    for bad in ("v_cvt_f32_f64_e64 v13, v[24:25] clamp", "v_cvt_f32_f64 v13, v[24:25] clamp",
                 "v_cvt_f32_f64_e64 v13, -v[24:25]", "v_cvt_f32_f64_e64 v13, |v[24:25]|", "v_cvt_f32_f64_e64 v13, -|v[24:25]|",
                 "v_cvt_f32_f64_e64 v13, v[24:25] mul:2", "v_cvt_f32_f64_e64 v13, v[24:25] div:2",
                 "v_cvt_f32_f64 v13, v[24:25] mul:2", "v_cvt_f32_f64 v13, -v[24:25]", "v_cvt_f32_f64 v13, |v[24:25]|",
@@ -17375,6 +17583,12 @@ def check_cvt_f32_f64_lowering():
                 "v_cvt_f32_f64 v13, s[44:45]", "v_cvt_f32_f64 v13, 1.0", "v_cvt_f32_f64 v13, v[024:25]",
                 "v_cvt_f32_f64 v13, v[24:25], v[24:25]", "v_cvt_f32_f64 v13", "v_cvt_f32_f64 vcc_lo, v[24:25]"):
         must_reject(translate_int, program("v_cvt_f64_f32 v[24:25], 1.0", bad))
+    # The VOP3 destination is one VGPR; a pair, an SGPR, an out-of-range register or an extra operand is refused.
+    for bad in ("v_cvt_f32_f64_e64 v[13:14], v[24:25]", "v_cvt_f32_f64_e64 s13, v[24:25]",
+                "v_cvt_f32_f64_e64 v256, v[24:25]", "v_cvt_f32_f64_e64 v13, v[25:24]",
+                "v_cvt_f32_f64_e64 v13, v[24:26]", "v_cvt_f32_f64_e64 v13, v24",
+                "v_cvt_f32_f64_e64 v13, s44", "v_cvt_f32_f64_e64 v13, v[24:25], v[24:25]"):
+        must_reject(translate_int, program("v_mov_b32_e32 v24, 0x10000000", "v_mov_b32_e32 v25, 0x3ff00000", bad))
     # The binary64 arithmetic and a plain move of a pair stay refused.
     for consumer in ("v_add_f64 v[14:15], v[24:25], v[24:25]", "v_mul_f64 v[14:15], v[24:25], v[24:25]",
                      "v_mov_b32_e32 v14, v[24:25]"):
@@ -24593,6 +24807,46 @@ def _check_controls_inline(directory):
     ):
         must_reject(translate, with_constants([bad]))
 
+    # v_div_fixup_f32 is a plain VOP3A form. The helper works on the three raw words, so only
+    # VGPR/SGPR sources are modelled; literals, inline constants, abs/neg, clamp, omod, op_sel,
+    # DPP, SDWA and non-VGPR destinations are refused. A write in a masked region or over an
+    # outstanding sample is refused before any helper is emitted.
+    div_fixup_source = translate(with_constants(["v_div_fixup_f32 v12, s44, s45, s46"]))
+    assert "uint div_fixup32(" in div_fixup_source
+    assert "asfloat(div_fixup32(" in div_fixup_source
+    assert "div_fixup32" not in translate(assembly(False))
+    translate(with_constants(["v_div_fixup_f32_e64 v12, s44, s45, s46"]))
+    for bad in (
+        "v_div_fixup_f32 v12, s44, s45, s46 clamp",
+        "v_div_fixup_f32 v12, s44, s45, s46 mul:2",
+        "v_div_fixup_f32 v12, s44, s45, s46 mul:4",
+        "v_div_fixup_f32 v12, s44, s45, s46 div:2",
+        "v_div_fixup_f32 v12, s44, s45, s46 op_sel:[1,0,0]",
+        "v_div_fixup_f32 v12, |s44|, s45, s46",
+        "v_div_fixup_f32 v12, -s44, s45, s46",
+        "v_div_fixup_f32 v12, 1.0, s45, s46",
+        "v_div_fixup_f32 v12, 0x3f800000, s45, s46",
+        "v_div_fixup_f32 v12, s44, s45",
+        "v_div_fixup_f32 s12, s44, s45, s46",
+        "v_div_fixup_f32 v256, s44, s45, s46",
+        "v_div_fixup_f32 v12, s44, s45, s106",
+        "v_div_fixup_f32_dpp v12, s44, s45, s46 quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf",
+        "v_div_fixup_f32_sdwa v12, s44, s45, s46 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:DWORD src1_sel:DWORD src2_sel:DWORD",
+    ):
+        must_reject(translate, with_constants([bad]))
+    masked_fixup = uncompressed_export([
+        "v_cmp_lt_f32_e64 vcc_lo, v12, s44",
+        "s_and_saveexec_b64 s[60:61], vcc",
+        "v_div_fixup_f32 v13, s44, s45, s46",
+        "s_or_b64 exec, exec, s[60:61]",
+    ])
+    expect_value_error(translate, masked_fixup, "Instruction cannot run in a masked region")
+    overlap = assembly(False)
+    sample = next(i for i, line in enumerate(overlap) if line.startswith("image_sample"))
+    overlap[sample:sample] = ["s_mov_b32 s44, 1", "s_mov_b32 s45, 2", "s_mov_b32 s46, 3"]
+    overlap.insert(sample + 4, "v_div_fixup_f32 v12, s44, s45, s46")
+    expect_value_error(translate, overlap, "Write overlaps an outstanding sample")
+
     # 64-bit scalar ALU and BFE controls.
     for op in SCALAR_BFE64_OPS:
         bfe = scalar_bfe64(op)
@@ -25825,9 +26079,11 @@ def check_cvt_int_f64_binary(directory, assembler, objcopy, library):
             pass
         else:
             raise AssertionError(f"LLVM 15 assembled {line}")
-    # The decoded spellings that are not lowered are refused behind a pair that is lowered.
+    # The plain _e64 spelling is lowered now; its clamp and modifier forms stay refused.
     for kind in ("i32", "u32"):
-        for text in (f"v_cvt_{kind}_f64_e64 v13, v[20:21]", f"v_cvt_{kind}_f64_e64 v13, v[20:21] clamp",
+        translate_int(uncompressed_export([*MAD64_PREFIX, f"v_cvt_f64_{kind} v[20:21], s44",
+                                           f"v_cvt_{kind}_f64_e64 v13, v[20:21]"]))
+        for text in (f"v_cvt_{kind}_f64_e64 v13, v[20:21] clamp",
                      f"v_cvt_{kind}_f64_e64 v13, -v[20:21]", f"v_cvt_{kind}_f64_e64 v13, |v[20:21]|",
                      f"v_cvt_{kind}_f64_e64 v13, v[20:21] mul:2"):
             must_reject(translate_int, uncompressed_export([*MAD64_PREFIX, f"v_cvt_f64_{kind} v[20:21], s44", text]))
@@ -25866,8 +26122,10 @@ def check_cvt_f32_f64_binary(directory, assembler, objcopy, library):
             pass
         else:
             raise AssertionError(f"LLVM 15 assembled {line}")
-    # The decoded spellings that are not lowered are refused behind a pair that is lowered.
-    for text in ("v_cvt_f32_f64_e64 v13, v[20:21]", "v_cvt_f32_f64_e64 v13, v[20:21] clamp",
+    # The plain _e64 spelling is lowered now; its clamp and modifier forms stay refused.
+    translate_int(uncompressed_export([*MAD64_PREFIX, "v_cvt_f64_f32 v[20:21], 1.0",
+                                       "v_cvt_f32_f64_e64 v13, v[20:21]"]))
+    for text in ("v_cvt_f32_f64_e64 v13, v[20:21] clamp",
                  "v_cvt_f32_f64_e64 v13, -v[20:21]", "v_cvt_f32_f64_e64 v13, |v[20:21]|",
                  "v_cvt_f32_f64_e64 v13, v[20:21] mul:2"):
         must_reject(translate_int, uncompressed_export([*MAD64_PREFIX, "v_cvt_f64_f32 v[20:21], 1.0", text]))
@@ -28699,6 +28957,153 @@ def check_f64_fma_draw(directory, compiler, renderer, backend):
     mismatch("nan-not-quiet",
              "if (cexp == 0x7ffu && (cfrac | clo) != 0u) return uint2(clo, chi | 0x00080000u);",
              "if (cexp == 0x7ffu && (cfrac | clo) != 0u) return uint2(clo, chi);", "nan-c")
+
+def check_cvt_f64_e64_draws(directory, compiler, renderer, backend):
+    """Draw the five binary64 VOP3 conversions through the integer readback target, bit for bit.
+
+    The integer widenings take a runtime word from the constant buffer in v_cvt_f64_i32_e64 and v_cvt_f64_u32_e64
+    and export the pair between sentinels; the rows are 0, INT_MIN, INT_MAX, -1, UINT_MAX, the 2^24 neighbours and
+    their negative counterparts. The three narrowing forms take a statically known pair moved as two literals and
+    export v13 and v14: the integer rows cover 0, +-1, both fractional signs, INT_MIN/MAX, UINT_MAX and the values
+    just inside those bounds; the binary32 rows cover both signed zeros, +-1, a fraction, both rounding-tie
+    directions, 2^53, the smallest normal and the midpoint that rounds up to it, the largest binary32, the overflow
+    midpoint and the double one ULP below it, a double far above the range, and the two values around half the
+    smallest subnormal, which underflow to a signed zero. A nonzero binary32 subnormal result, NaN, infinity and a
+    value out of range are refused at translation time and cannot be drawn; check_cvt_int_f64_lowering and
+    check_cvt_f32_f64_lowering pin those refusals. The wrong references must report pixel_mismatch: the two pair
+    words swapped (where they differ), the other integer signedness, a sentinel replaced by a pair word, the exponent
+    one too high, one mantissa bit flipped, rounded instead of truncated, floor instead of truncation, the sign lost,
+    a fraction bit flipped, a rounding tie taken the other way, a finite overflow as the largest binary32 instead of
+    infinity, and an underflow as the smallest subnormal instead of zero. The shader uses no double and reads neither
+    MODE field, so the draws need no capability. On a desktop GPU the draws establish that the translated shader
+    computes the stated operation, not what the console does. The words are exported as word ^ M, and the test
+    asserts every expected word is a normal binary32 or zero.
+    """
+    source = directory / "cvt_f64_e64.hlsl"
+    shader = directory / "cvt_f64_e64.cso"
+    drawn = {"swapped words": 0, "other signedness": 0, "sentinel": 0, "exponent": 0, "mantissa": 0,
+             "rounding": 0, "floor": 0, "sign lost": 0, "fraction": 0, "overflow": 0, "underflow": 0,
+             "word": 0, "copy slot": 0}
+
+    def add_case(cases, x, mask, words, status):
+        constants = bytearray(256)
+        struct.pack_into("<4I", constants, 12, x, mask, *CVT_INT_F64_SENTINELS)
+        case = directory / f"cvt_f64_e64-{len(cases)}.case"
+        case.write_bytes(bytes(constants) + struct.pack("<4I", *words) * 64)
+        cases.append((case, status))
+
+    def draw(cases):
+        try:
+            run_pixel_batch(renderer, backend, shader, cases)
+        except subprocess.CalledProcessError as error:
+            if error.returncode == 77:
+                return 77
+            raise
+        return 0
+
+    def mutation(cases, x, mask, right, words, kind):
+        assert words != right, kind
+        add_case(cases, x, mask, words, "mismatch")
+        drawn[kind] += 1
+
+    # The two runtime integer widenings in their VOP3 spelling, one program each and one batch of rows.
+    for kind in ("i32", "u32"):
+        source.write_text(translate_int(uncompressed_export([
+            *CVT_F64_INT_HEAD, f"v_cvt_f64_{kind}_e64 v[13:14], s44", *CVT_F64_INT_TAIL])), encoding="ascii")
+        compile_shader(compiler, source, shader)
+        cases = []
+        for x in CVT_F64_INT_ROWS:
+            mask = cvt_f64_int_mask(x)
+            right = cvt_f64_int_exported(kind == "i32", x, mask)
+            add_case(cases, x, mask, right, "pass")
+            first, low, high, last = right
+            if low != high:
+                mutation(cases, x, mask, right, (first, high, low, last), "swapped words")
+            other = cvt_f64_int_exported(kind != "i32", x, mask)
+            if other != right:
+                mutation(cases, x, mask, right, other, "other signedness")
+            mutation(cases, x, mask, right, (low, low, high, last), "sentinel")
+            mutation(cases, x, mask, right, (first, low, high, high), "sentinel")
+            if x:
+                mutation(cases, x, mask, right,
+                         (first, low, ((high ^ mask) + 0x00100000 & 0xFFFFFFFF) ^ mask, last), "exponent")
+                mutation(cases, x, mask, right, (first, low ^ 1, high, last), "mantissa")
+        if draw(cases) == 77:
+            return 77
+    # The two truncating integer narrowings: the same static pair converted twice, into v13 and v14.
+    for kind in ("i32", "u32"):
+        for value in [value for value, row_kind in CVT_F64_E64_TRUNC_ROWS if row_kind == kind]:
+            low, high = cvt_f64_e64_words(value)
+            source.write_text(translate_int(uncompressed_export([
+                "v_mov_b32_e32 v12, s46", f"v_mov_b32_e32 v24, 0x{low:08x}", f"v_mov_b32_e32 v25, 0x{high:08x}",
+                f"v_cvt_{kind}_f64_e64 v13, v[24:25]", f"v_cvt_{kind}_f64_e64 v14, v[24:25]",
+                "v_xor_b32_e32 v13, s45, v13", "v_xor_b32_e32 v14, s45, v14", "v_mov_b32_e32 v15, s47"])),
+                encoding="ascii")
+            compile_shader(compiler, source, shader)
+            word = math.trunc(value) & 0xFFFFFFFF
+            bounds = (-0x80000000, 0x7FFFFFFF) if kind == "i32" else (0, 0xFFFFFFFF)
+            assert bounds[0] <= math.trunc(value) <= bounds[1], (kind, value)
+            mask = cvt_f64_e64_mask([word])
+            right = cvt_f64_e64_exported(mask, word)
+            assert all(binary32_normal_or_zero(item) for item in right), (kind, value, right)
+            cases = []
+            add_case(cases, 0, mask, right, "pass")
+            rounded = round(value) & 0xFFFFFFFF
+            if rounded != word:
+                mutation(cases, 0, mask, right, cvt_f64_e64_exported(mask, rounded), "rounding")
+            floor = math.floor(value) & 0xFFFFFFFF
+            if floor != word:
+                mutation(cases, 0, mask, right, cvt_f64_e64_exported(mask, floor), "floor")
+            for pair_word in (low, high):
+                if pair_word != word:
+                    mutation(cases, 0, mask, right, cvt_f64_e64_exported(mask, pair_word, word), "word")
+            mutation(cases, 0, mask, right, cvt_f64_e64_exported(mask, word, word ^ 1), "copy slot")
+            mutation(cases, 0, mask, right, (low ^ mask, *right[1:]), "sentinel")
+            if draw(cases) == 77:
+                return 77
+    # The rounding binary32 narrowing: one static pair program per row.
+    for value in CVT_F64_E64_F32_ROWS:
+        low, high = cvt_f64_e64_words(value)
+        source.write_text(translate_int(uncompressed_export([
+            "v_mov_b32_e32 v12, s46", f"v_mov_b32_e32 v24, 0x{low:08x}", f"v_mov_b32_e32 v25, 0x{high:08x}",
+            "v_cvt_f32_f64_e64 v13, v[24:25]", "v_cvt_f32_f64_e64 v14, v[24:25]",
+            "v_xor_b32_e32 v13, s45, v13", "v_xor_b32_e32 v14, s45, v14", "v_mov_b32_e32 v15, s47"])),
+            encoding="ascii")
+        compile_shader(compiler, source, shader)
+        bits = cvt_f64_e64_f32_ref(value)
+        mask = cvt_f32_f64_mask(bits)
+        right = cvt_f64_e64_exported(mask, bits)
+        assert all(binary32_normal_or_zero(item) for item in right), (value, right)
+        cases = []
+        add_case(cases, 0, mask, right, "pass")
+        if bits & 0x80000000:
+            mutation(cases, 0, mask, right, cvt_f64_e64_exported(mask, bits & 0x7FFFFFFF), "sign lost")
+        mutation(cases, 0, mask, right, cvt_f64_e64_exported(mask, bits ^ 1), "fraction")
+        represented = struct.unpack("<f", struct.pack("<I", bits))[0]
+        rounded_away = (math.isfinite(value) and math.isfinite(represented) and abs(value) < abs(represented)
+                        and bits != 0)
+        if rounded_away:
+            mutation(cases, 0, mask, right, cvt_f64_e64_exported(mask, bits - 1), "rounding")
+        if bits & 0x7F800000 == 0x7F800000:
+            mutation(cases, 0, mask, right, cvt_f64_e64_exported(mask, (bits & 0x80000000) | 0x7F7FFFFF), "overflow")
+        if bits & 0x7FFFFFFF == 0:
+            mutation(cases, 0, mask, right, cvt_f64_e64_exported(mask, (bits & 0x80000000) | 1), "underflow")
+        if bits & 0x7FFFFFFF == 0x00800000 and not rounded_away:
+            mutation(cases, 0, mask, right, cvt_f64_e64_exported(mask, 0x007FFFFF), "rounding")
+        for pair_word in (low, high):
+            if pair_word != bits:
+                mutation(cases, 0, mask, right, cvt_f64_e64_exported(mask, pair_word), "word")
+        mutation(cases, 0, mask, right, cvt_f64_e64_exported(mask, bits, bits ^ 1), "copy slot")
+        mutation(cases, 0, mask, right, (low ^ mask, *right[1:]), "sentinel")
+        if draw(cases) == 77:
+            return 77
+    # The controls are not vacuous, and every value the task names is drawn.
+    assert all(drawn.values()), drawn
+    trunc_values = {value for value, _ in CVT_F64_E64_TRUNC_ROWS}
+    assert {0.0, 1.0, -1.0, 2147483647.0, -2147483648.0, 4294967295.0, 1.5, -1.5, 1.9, -1.9} <= trunc_values
+    assert {0.0, -0.0, 1.0, -1.0, 1.5, -1.5, 0.1, 2.0 ** 53, 2.0 ** -126, 1.0 + 2.0 ** -24,
+            1.0 + 3.0 * 2.0 ** -24, _CVT_F64_E64_MAX_F32, _CVT_F64_E64_OVERFLOW_MIDPOINT,
+            _CVT_F64_E64_SMALLEST_NORMAL_MIDPOINT, 2.0 ** -150} <= set(CVT_F64_E64_F32_ROWS)
     return 0
 
 
@@ -29875,6 +30280,129 @@ def check_valu_div_fmas_draw(directory, compiler, renderer, backend):
                             capture_output=True, text=True)
     if wrong4.returncode != 1 or "pixel_mismatch" not in wrong4.stderr:
         raise AssertionError("Flushing intermediate subnormal before scale escaped detection")
+
+
+# (name, S0 for v12/v14, S1=denominator, S2=numerator, S0 for v13/v15). The four instructions in
+# div_fixup_program() evaluate f(a,b,c), f(d,b,c), f(a,c,b) and f(d,c,b) on each row.
+DIV_FIXUP_ROWS = (
+    ("finite", 0x3f000000, 0xc0000000, 0x3f800000, 0xc0400000),
+    ("zero-positive-default", 0x00000000, 0x40000000, 0x3f800000, 0x80000000),
+    ("zero-negative-default", 0x00000000, 0xc0000000, 0x3f800000, 0x80000000),
+    ("s1-zero-positive", 0x3f800000, 0x00000000, 0x3f800000, 0xbf800000),
+    ("s1-zero-negative", 0x3f800000, 0x80000000, 0x3f800000, 0xbf800000),
+    ("s2-inf-positive", 0x3f800000, 0x3f800000, 0x7f800000, 0xbf800000),
+    ("s2-inf-negative", 0x3f800000, 0x3f800000, 0xff800000, 0xbf800000),
+    ("s1-inf-positive", 0x3f800000, 0x7f800000, 0x3f800000, 0xbf800000),
+    ("s1-inf-negative", 0x3f800000, 0xff800000, 0x3f800000, 0xbf800000),
+    ("s2-zero-positive", 0x3f800000, 0x3f800000, 0x00000000, 0xbf800000),
+    ("s2-zero-negative", 0x3f800000, 0x3f800000, 0x80000000, 0xbf800000),
+    ("zero-zero", 0x3f800000, 0x00000000, 0x00000000, 0xbf800000),
+    ("inf-inf", 0x3f800000, 0x7f800000, 0xff800000, 0xbf800000),
+    ("nan-s1-snan", 0x3f800000, 0x7f800001, 0x3f800000, 0xbf800000),
+    ("nan-s2-snan", 0x3f800000, 0x3f800000, 0x7f800002, 0xbf800000),
+    ("nan-both-snan", 0x3f800000, 0x7f800003, 0x7f800004, 0xbf800000),
+    ("nan-s2-qnan", 0x3f800000, 0x7fc00005, 0xffc00006, 0xbf800000),
+    ("nan-s0", 0x7fc00007, 0x40000000, 0x3f800000, 0xffc00008),
+    ("underflow", 0x3f800000, 0x64800000, 0x19000000, 0xbf800000),
+    ("underflow-boundary", 0x3f800000, 0x64000000, 0x19000000, 0xbf800000),
+    ("sign-same", 0x40400000, 0xbf800000, 0xbf800000, 0xc0400000),
+    ("sign-different", 0x40400000, 0xbf800000, 0x3f800000, 0xc0400000),
+)
+
+
+def div_fixup_program():
+    """Four plain VOP3A v_div_fixup_f32 results on the constants loaded into s44 to s47."""
+    return uncompressed_export([
+        "v_div_fixup_f32 v12, s44, s45, s46",
+        "v_div_fixup_f32 v13, s47, s45, s46",
+        "v_div_fixup_f32 v14, s44, s46, s45",
+        "v_div_fixup_f32 v15, s47, s46, s45",
+    ])
+
+
+def check_div_fixup_draw(directory, compiler, renderer, backend):
+    """v_div_fixup_f32 against the ISA case table, through the lossless R32G32B32A32_UINT readback.
+
+    Each row exercises the default sign/magnitude path, both signed-zero forms, S1 zero, S2 infinity,
+    S1 infinity, S2 zero, 0/0, Inf/Inf, quiet and signaling NaNs with payloads in S1 and S2 (S2 wins),
+    an S0 NaN copied by magnitude, the -150/-151 exponent boundary, and mixed signs. The Python
+    reference is native_div_fixup_f32_check.div_fixup_f32, which is already pinned by the direct-compute
+    test. Five one-line mutations must each mismatch: inverted sign XOR, reversed NaN priority,
+    non-canonical 0/0, lost signed zero, and the S1/S2 special cases swapped. Invalid modifiers,
+    literals, inline constants and non-VGPR destinations are refused at translation in check_controls.
+    """
+    from native_div_fixup_f32_check import div_fixup_f32 as isa_div_fixup
+
+    source = directory / "div_fixup.hlsl"
+    shader = directory / "div_fixup.cso"
+    source.write_text(translate_int(div_fixup_program()), encoding="ascii")
+    compile_shader(compiler, source, shader)
+
+    cases = []
+    for name, s0a, s1, s2, s0d in DIV_FIXUP_ROWS:
+        words = (isa_div_fixup(s0a, s1, s2), isa_div_fixup(s0d, s1, s2),
+                 isa_div_fixup(s0a, s2, s1), isa_div_fixup(s0d, s2, s1))
+        if name == "finite":
+            assert words[0] == 0xbf000000 and words[1] == 0xc0400000, words
+        elif name in ("zero-zero", "inf-inf"):
+            assert words == (0xffc00000,) * 4, (name, words)
+        elif name == "s1-zero-positive":
+            assert words[0] == 0x7f800000 and words[2] == 0, words
+        elif name == "s1-inf-positive":
+            assert words[0] == 0 and words[2] == 0x7f800000, words
+        elif name == "zero-negative-default":
+            assert words == (0x80000000,) * 4, words
+        elif name == "nan-both-snan":
+            assert words[0] == 0x7fc00004 and words[2] == 0x7fc00003, words
+        elif name == "underflow":
+            assert words[0] == 0 and words[2] == 0x3f800000, words
+        elif name == "underflow-boundary":
+            assert words[0] == 0x3f800000 and words[2] == 0x3f800000, words
+        elif name == "sign-different":
+            assert words == (0xc0400000,) * 4, words
+        constants = bytearray(256)
+        struct.pack_into("<4I", constants, 12, s0a, s1, s2, s0d)
+        path = directory / f"div-fixup-{name}.case"
+        cases.append((write_uint_case(path, constants, words), "pass"))
+    run_pixel_batch(renderer, backend, shader, cases)
+
+    hlsl = source.read_text(encoding="ascii")
+    mutations = (
+        ("sign-xor", "uint sign_out = (s1 ^ s2) & 0x80000000u;",
+         "uint sign_out = (s1 ^ s2 ^ 0x80000000u) & 0x80000000u;", "finite"),
+        ("nan-priority",
+         "    if (m2 > 0x7f800000u) return s2 | 0x00400000u;           // Quiet(S2)\n"
+         "    if (m1 > 0x7f800000u) return s1 | 0x00400000u;           // Quiet(S1)",
+         "    if (m1 > 0x7f800000u) return s1 | 0x00400000u;           // Quiet(S1)\n"
+         "    if (m2 > 0x7f800000u) return s2 | 0x00400000u;           // Quiet(S2)",
+         "nan-both-snan"),
+        ("zero-zero-canonical", "return 0xffc00000u;            // 0/0",
+         "return 0x7fc00000u;            // 0/0", "zero-zero"),
+        ("signed-zero-lost", "if (m1 == 0x7f800000u || m2 == 0u) return sign_out;",
+         "if (m1 == 0x7f800000u || m2 == 0u) return 0u;", "s2-zero-negative"),
+        ("s1-s2-swapped",
+         "    // S1 is the denominator and S2 the numerator: x/0 and inf/y are infinite.\n"
+         "    if (m1 == 0u || m2 == 0x7f800000u) return sign_out | 0x7f800000u;\n"
+         "    // x/inf and 0/y are signed zero.\n"
+         "    if (m1 == 0x7f800000u || m2 == 0u) return sign_out;",
+         "    // S1 is the denominator and S2 the numerator: x/0 and inf/y are infinite.\n"
+         "    if (m1 == 0x7f800000u || m2 == 0u) return sign_out | 0x7f800000u;\n"
+         "    // x/inf and 0/y are signed zero.\n"
+         "    if (m1 == 0u || m2 == 0x7f800000u) return sign_out;",
+         "s1-zero-positive"),
+    )
+    for tag, old, new, row in mutations:
+        mutated = hlsl.replace(old, new)
+        assert mutated != hlsl, tag
+        mut_source = directory / f"div_fixup_mut_{tag}.hlsl"
+        mut_shader = directory / f"div_fixup_mut_{tag}.cso"
+        mut_source.write_text(mutated, encoding="ascii")
+        compile_shader(compiler, mut_source, mut_shader)
+        case = directory / f"div-fixup-{row}.case"
+        statuses, _ = run_pixel_batch_statuses(renderer, backend, mut_shader, [case])
+        print(f"div_fixup mutation {tag}: row {row} statuses {statuses}")
+        if "mismatch" not in statuses:
+            raise AssertionError(f"Mutating {tag} escaped detection")
 
 
 # v_cvt_f32_u32_e32 and v_cvt_f32_i32_e32 convert one 32-bit word to binary32, reading it unsigned
@@ -34726,6 +35254,7 @@ def main():
         if mode in ("draw-blend-scalar", "draw-predicate-rounding", "draw-integer-nc",
                     "draw-e64-integer", "draw-bfm", "draw-brev", "draw-align",
                     "draw-sdwa-integer", "draw-sdwa-int-compare", "draw-plain-bitscan", "draw-vop3-ternary-int", "draw-swap",
+                    "draw-mac-legacy", "draw-carry-out", "draw-carry-in", "draw-mad64", "draw-cvt-f64-int", "draw-cvt-f64-f32", "draw-cvt-int-f64", "draw-cvt-f32-f64", "draw-cvt-f64-e64", "draw-pack-int16", "draw-pack-b32",
                     "draw-mac-legacy", "draw-carry-out", "draw-carry-in", "draw-mad64", "draw-cvt-f64-int", "draw-cvt-f64-f32", "draw-cvt-int-f64", "draw-cvt-f32-f64", "draw-f64-minmax-ldexp", "draw-pack-int16", "draw-pack-b32",
                     "draw-mac-legacy", "draw-carry-out", "draw-carry-in", "draw-mad64", "draw-cvt-f64-int", "draw-cvt-f64-f32", "draw-cvt-int-f64", "draw-cvt-f32-f64", "draw-f64-round", "draw-f64-arith", "draw-f64-fma", "draw-pack-int16", "draw-pack-b32",
                     "draw-sad",
@@ -34734,7 +35263,7 @@ def main():
                     "draw-int16-vop3", "draw-int16-ternary", "draw-compressed-export", "draw-uncompressed-export",
                     "draw-uncompressed-integer-export",
                     "draw-title-loads", "draw-ds-swizzle", "draw-exec-regions", "draw-saveexec-family", "draw-cmpx-regions", "draw-cmpx-e64", "draw-cmpx-sdwa", "draw-scc-skip", "draw-s-call", "draw-subvector-loops",
-                    "draw-region-body", "draw-region-waits", "draw-region-scalar-alu", "draw-region-scalar-load", "draw-div-fmas",
+                    "draw-region-body", "draw-region-waits", "draw-region-scalar-alu", "draw-region-scalar-load", "draw-div-fmas", "draw-div-fixup",
                     "draw-cmp64", "draw-cmp-f64", "draw-shift64",
                     "draw-f16-arith", "draw-f16-round", "draw-f16-rcp-sqrt", "draw-f16-dpp-unary", "draw-f16-dpp-unary-rest", "draw-f16-rsq-exp", "draw-f16-log-trig", "draw-f16-minmax3", "draw-f16-fmac-ldexp", "draw-f16-cvt-int16", "draw-f16-to-int16", "draw-flat-scratch", "draw-smem-pointers", "draw-sopk-hwreg", "draw-sopp-round-mode", "draw-sopp-terminals", "draw-sopp-denorm-mode", "draw-f16-vop2-vop3-arith",
 
@@ -34759,6 +35288,7 @@ def main():
                         "draw-cvt-f64-f32": check_cvt_f64_f32_draws,
                         "draw-cvt-int-f64": check_cvt_int_f64_draws,
                         "draw-cvt-f32-f64": check_cvt_f32_f64_draws,
+                        "draw-cvt-f64-e64": check_cvt_f64_e64_draws,
                         "draw-f64-minmax-ldexp": check_f64_minmax_ldexp_draw,
                         "draw-f64-round": check_f64_round_draw,
                         "draw-f64-arith": check_f64_arith_draw,
@@ -34808,6 +35338,7 @@ def main():
                         "draw-region-scalar-alu": check_region_scalar_alu_draw,
                         "draw-region-scalar-load": check_region_scalar_load_draw,
                         "draw-div-fmas": check_valu_div_fmas_draw,
+                        "draw-div-fixup": check_div_fixup_draw,
                         "draw-cmp64": check_cmp64_draw,
                         "draw-cmp-f64": check_cmpf64_draw,
                         "draw-shift64": check_shift64_draw,

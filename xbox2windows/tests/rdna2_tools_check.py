@@ -4445,6 +4445,78 @@ class TestRdna2Scanner(unittest.TestCase):
             self.assertEqual(missing[opcode]["occurrences"], 2)
 
 
+    def test_f64_conversion_e64_scanner_translator_agreement(self):
+        """The five binary64 VOP3 conversions have the same spelling in the scanner and the translator."""
+        shader = [
+            "s_mov_b64 s[50:51], exec",
+            "s_wqm_b64 exec, exec",
+            "s_mov_b32 m0, s24",
+            "v_interp_p1_f32_e32 v8, v0, attr0.x",
+            "v_interp_p1_f32_e32 v9, v0, attr0.y",
+            "v_interp_p2_f32_e32 v9, v1, attr0.y",
+            "v_interp_p2_f32_e32 v8, v1, attr0.x",
+            "s_and_b64 exec, exec, s[50:51]",
+            "s_mov_b32 s21, 0",
+            "s_load_dwordx8 s[28:35], s[20:21], null",
+            "s_mov_b32 s40, 1",
+            "s_mov_b32 s41, 2",
+            "s_mov_b32 s42, 3",
+            "s_mov_b32 s43, 4",
+            "s_waitcnt lgkmcnt(0)",
+            "image_sample v[12:15], v[8:9], s[28:35], s[40:43] dmask:0xf dim:SQ_RSRC_IMG_2D",
+            "s_waitcnt vmcnt(0)",
+            "v_mov_b32_e32 v24, 0",
+            "v_mov_b32_e32 v25, 0x3ff00000",
+            "v_mov_b32_e32 v18, 65",
+            "s_mov_b32 s60, 0x10000000",
+            "s_mov_b32 s61, 0x3ff00000",
+            "v_cvt_i32_f64_e64 v12, v[24:25]",
+            "v_cvt_u32_f64_e64 v13, v[24:25]",
+            "v_cvt_f32_f64_e64 v14, v[24:25]",
+            "v_cvt_f64_i32_e64 v[16:17], v18",
+            "v_cvt_f64_u32_e64 v[20:21], v18",
+            "v_cvt_i32_f64_e64 v12, s[60:61]",
+            "v_cvt_u32_f64_e64 v13, s[60:61]",
+            "v_cvt_f32_f64_e64 v14, s[60:61]",
+            "v_cvt_f64_i32_e64 v[16:17], 0x12345678",
+            "v_cvt_f64_u32_e64 v[20:21], 0x12345678",
+            "v_cvt_pkrtz_f16_f32_e32 v16, v12, v13",
+            "v_cvt_pkrtz_f16_f32_e32 v17, v14, v15",
+            "exp mrt0 v16, v16, v17, v17 done compr vm",
+            "s_endpgm",
+        ]
+        for line in shader:
+            if line.startswith("v_cvt_") and ("_f64" in line or "f64_" in line):
+                self.assertTrue(is_instruction_supported(line), line)
+        record = analyze_shader_instructions("f64_cvt_e64", shader)
+        self.assertTrue(record["translator_accepted"], record["lower_error"])
+        # The VOP3 SGPR-pair source is the shape the plain e32 spelling cannot encode; the e64 source is an SGPR pair.
+        self.assertTrue(is_instruction_supported("v_cvt_i32_f64_e64 v12, s[60:61]"))
+        self.assertFalse(is_instruction_supported("v_cvt_i32_f64 v12, s[60:61]"))
+        # The spellings pixel_aot refuses are not counted as supported by the scanner either.
+        controls = (
+            ("v_cvt_i32_f64_e64 v12, v[24:25]", "v_cvt_i32_f64_e64 v12, v[24:25] clamp"),
+            ("v_cvt_u32_f64_e64 v13, v[24:25]", "v_cvt_u32_f64_e64 v13, v[24:25] mul:2"),
+            ("v_cvt_f32_f64_e64 v14, v[24:25]", "v_cvt_f32_f64_e64 v14, v[24:25] div:2"),
+            ("v_cvt_f64_i32_e64 v[16:17], v18", "v_cvt_f64_i32_e64 v[16:17], -v18"),
+            ("v_cvt_f64_u32_e64 v[20:21], v18", "v_cvt_f64_u32_e64 v[20:21], |v18|"),
+            ("v_cvt_u32_f64_e64 v13, s[60:61]", "v_cvt_u32_f64_e64 v13, -s[60:61]"),
+            ("v_cvt_f32_f64_e64 v14, s[60:61]", "v_cvt_f32_f64_e64 v14, |s[60:61]|"),
+            ("v_cvt_u32_f64_e64 v13, v[24:25]", "v_cvt_u32_f64_e64 v13, v24"),
+            ("v_cvt_f32_f64_e64 v14, v[24:25]", "v_cvt_f32_f64_e64 v14, s44"),
+            ("v_cvt_f64_u32_e64 v[20:21], v18", "v_cvt_f64_u32_e64 v[20:21], s[44:45]"),
+        )
+        for good, bad in controls:
+            self.assertIn(good, shader, good)
+            self.assertFalse(is_instruction_supported(bad), bad)
+            changed = list(shader)
+            changed[changed.index(good)] = bad
+            self.assertFalse(analyze_shader_instructions("f64_cvt_e64_control", changed)["translator_accepted"], bad)
+        # A plain e32 narrowing of a VGPR pair stays supported; only the e64 spelling takes the SGPR pair.
+        self.assertTrue(is_instruction_supported("v_cvt_i32_f64 v12, v[24:25]"))
+        self.assertTrue(is_instruction_supported("v_cvt_f32_f64_e32 v14, v[24:25]"))
+        self.assertTrue(is_instruction_supported("v_cvt_f64_i32_e32 v[16:17], s44"))
+
     def test_accepted_full_shader(self):
         """Canonical straight-line pixel shader accepted by pixel_aot translator."""
         canonical_shader = [
@@ -5948,6 +6020,19 @@ class TestRdna2Scanner(unittest.TestCase):
                 self.assertFalse(is_instruction_supported(wrong), wrong)
         self.assertTrue(is_instruction_supported("v_subrev_f32_e32 v1, v2, v3"))
         self.assertTrue(is_instruction_supported("v_subrev_f32_e64 v1, v2, v3 clamp"))
+        # v_div_fixup_f32 is a plain VOP3 form. The scanner follows pixel_aot's VGPR/SGPR operand
+        # contract; modifiers, literals and inline constants are not supported lowerings.
+        for line in ("v_div_fixup_f32 v1, s2, v3, s4", "v_div_fixup_f32_e64 v1, s2, v3, s4"):
+            self.assertTrue(is_instruction_supported(line), line)
+        for line in ("v_div_fixup_f32 v1, s2, v3, s4 clamp",
+                     "v_div_fixup_f32 v1, s2, v3, s4 op_sel:[1,0,0]",
+                     "v_div_fixup_f32 v1, |s2|, v3, s4",
+                     "v_div_fixup_f32 v1, 1.0, v3, s4",
+                     "v_div_fixup_f32 v1, 0x3f800000, v3, s4",
+                     "v_div_fixup_f32 s1, s2, v3, s4",
+                     "v_div_fixup_f32 v1, s2, v3",
+                     "v_div_fixup_f32_dpp v1, s2, v3, s4 quad_perm:[0,1,2,3] row_mask:0xf bank_mask:0xf"):
+            self.assertFalse(is_instruction_supported(line), line)
         # v_mac_legacy_f32 has an e32 and an e64 form (the latter with clamp) and no DPP form in LLVM 15. The
         # accumulator is the destination, so only two sources are written. v_fmac_legacy_f32 does not exist on gfx1013.
         for line in ("v_mac_legacy_f32_e32 v1, v2, v3", "v_mac_legacy_f32_e64 v1, v2, v3",

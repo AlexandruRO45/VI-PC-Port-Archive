@@ -48,6 +48,8 @@ struct PipelineInfo {
     mutable std::vector<x2w::PixelHeapSpan> mesh57_pixel_spans;
     mutable UINT mesh57_heap_word = UINT_MAX; // R32_UINT at guest root constant[heap_word] & 1023.
     mutable std::vector<x2w_startup::Mesh57BufferRead> mesh57_reads; // Host SRV register order.
+    mutable bool mesh57_reviewed_present = false; // A .mesh57-state file was opened for this pipeline.
+    mutable const char* mesh57_derive_reason = nullptr; // Opt-in derivation refused this pipeline for good.
     u64 guest_stream_key = 0;       // content hash of the copied descriptor, recorded at creation
 };
 struct ViewRecord {
@@ -449,20 +451,31 @@ void note_pipeline(Wrapper* w, int path, const void* base, const void* desc, std
     if (path == 57 && have >= 15 * sizeof(u64)) {
         u64 words[15];
         std::memcpy(words, info.desc.data(), sizeof(words));
-        const auto snapshot = [&](int field, FixedMeshBytes& stage) {
+        const auto stage_decision = [&](int field) {
             const auto bytes = words[field + 1];
-            if (!bytes) return !words[field];
-            const auto* data = reinterpret_cast<const void*>(words[field]);
-            if (bytes > (1u << 20) || !x2w_local::readable(data, bytes)) return false;
-            std::vector<unsigned char> copy(static_cast<size_t>(bytes));
-            if (!copy_title_bytes(copy.data(), data, copy.size())) return false;
-            stage = intern_fixed_mesh_bytes(std::move(copy));
-            return true;
+            const auto pointer = words[field];
+            const bool readable = bytes && bytes <= (1u << 20) &&
+                x2w_local::readable(reinterpret_cast<const void*>(pointer), static_cast<std::size_t>(bytes));
+            return x2w_startup::mesh57_stage_copy(pointer, bytes, readable);
         };
-        if (!words[9] && !words[10] && words[14] &&
-            (!snapshot(5, info.fixed_ps) || !snapshot(13, info.fixed_ms))) {
-            info.fixed_ps.reset();
-            info.fixed_ms.reset();
+        const auto pixel = stage_decision(5);
+        const auto mesh = stage_decision(13);
+        if (x2w_startup::mesh57_fixed_stages_kept(!words[9] && !words[10], words[14] != 0, pixel, mesh)) {
+            const auto copy_stage = [&](int field, FixedMeshBytes& stage) {
+                const auto bytes = words[field + 1];
+                if (!bytes)
+                    return true;
+                const auto* data = reinterpret_cast<const void*>(words[field]);
+                std::vector<unsigned char> copy(static_cast<std::size_t>(bytes));
+                if (!copy_title_bytes(copy.data(), data, copy.size()))
+                    return false;
+                stage = intern_fixed_mesh_bytes(std::move(copy));
+                return true;
+            };
+            if (!copy_stage(5, info.fixed_ps) || !copy_stage(13, info.fixed_ms)) {
+                info.fixed_ps.reset();
+                info.fixed_ms.reset();
+            }
         }
     }
     if (path == 57 && have >= 0x28) {

@@ -1212,8 +1212,12 @@ void request_slot57_mesh(Wrapper* pipeline, const std::vector<RootParameter>* bo
         if (first && first_calls(logged, 12))
             log("x2w-draw mesh request %016llx: slot57, MS %zu bytes, PS %zu bytes",
                 key, mesh.size(), pixel.size());
-        info->fixed_ms.reset();
-        info->fixed_ps.reset();
+        // The opt-in derivation reads these bytes on a later ExecuteIndirect. A retryable refusal
+        // (attachments, the bound root) must not become a permanent missing-stage refusal.
+        if (!x2w_local::env_on("X2W_MESH57_DERIVE_STATE")) {
+            info->fixed_ms.reset();
+            info->fixed_ps.reset();
+        }
     }
 }
 

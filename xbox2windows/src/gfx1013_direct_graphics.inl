@@ -1678,8 +1678,14 @@ struct GraphicsMaskRegions {
                     auto &writes = two_arms && j > middle ? second_writes : first_writes;
                     auto record = [&](unsigned dst,unsigned width) {
                         if (width && dst < save.dst + (wave32 ? 1u : 2u) && save.dst < dst + width)
-                            refuse(v.pc,pixel_cfg ? "masked pixel arm overwrites its saved EXEC" :
-                                                    "masked vertex arm overwrites its saved EXEC");
+                            // Name the instruction and both ranges: without them the census cannot
+                            // tell a real overwrite from a pair that is dead after the restore (#3898).
+                            refuse(v.pc,std::string(pixel_cfg ? "masked pixel arm overwrites its saved EXEC: " :
+                                                                "masked vertex arm overwrites its saved EXEC: ") +
+                                std::string(v.name) + " writes s" + std::to_string(dst) +
+                                (width > 1 ? "-" + std::to_string(dst + width - 1) : std::string()) +
+                                ", saved EXEC is s" + std::to_string(save.dst) +
+                                (wave32 ? "" : "-" + std::to_string(save.dst + 1)));
                         for (unsigned x = dst; x < dst + width && x < 128; ++x) writes.insert(x);
                     };
                     record(v.dst,scalar_width(v));
@@ -2113,7 +2119,68 @@ struct PixelLaneKills {
         }
     }
 };
-std::map<unsigned, GraphicsBlock> graphics_blocks(const Program &program, const GraphicsMaskRegions &regions) {
+struct PixelLoopExec {
+    bool enabled = false;
+    unsigned wqm = 0;
+    std::set<unsigned> saves, tests, restores;
+
+    void find(const Program &program, unsigned prologue_end) {
+        const auto &code = program.code;
+        if (std::none_of(code.begin(), code.end(), selects_exec_or_zero))
+            return;
+        std::multimap<unsigned, unsigned> entries;
+        for (const auto &i : code)
+            if (i.branch()) entries.emplace(i.target(), i.pc);
+        for (size_t k = 0; k < code.size(); ++k) {
+            const auto &save = code[k];
+            if (save.name != "s_and_saveexec_b64" || save.dst > 104 || (save.dst & 1) ||
+                !selected_exec_definition(program.before[k], save.src[0]) || k + 1 == code.size())
+                continue;
+            const auto &skip = code[k + 1];
+            if (!skip.branch() || (skip.op != 8 && skip.op != 4) || skip.target() <= skip.next)
+                continue;
+            const size_t end = program.at.at(skip.target());
+            const auto &restore = code[end];
+            if (!GraphicsMaskRegions::pixel_restore(restore, save.dst))
+                continue;
+            // The only entry after the save is its own skip to the restore.
+            auto entry = entries.upper_bound(save.pc);
+            if (entry == entries.end() || entry->first != restore.pc || entry->second != skip.pc ||
+                (std::next(entry) != entries.end() && std::next(entry)->first == restore.pc))
+                continue;
+            auto arm = [&](const Inst &i) {
+                return !GraphicsMaskRegions::writes_pair(i, save.dst) && !i.dpp8_selectors &&
+                    (GraphicsMaskRegions::local_alu(i) || i.name == "s_waitcnt" ||
+                     i.name == "s_clause" || i.name == "s_nop");
+            };
+            if (!std::all_of(code.begin() + k + 2, code.begin() + end, arm))
+                continue;
+            saves.insert(save.pc);
+            tests.insert(skip.pc);
+            restores.insert(restore.pc);
+        }
+        // At the select EXEC must be the raster entry mask, possibly expanded
+        // by the entry WQM instruction. The matched gates restore that same mask.
+        enabled = std::none_of(code.begin(), code.end(), [&](const Inst &i) {
+            if (i.pc < prologue_end && i.name == "s_wqm_b64" && i.dst == 126 && i.src[0] == 126) {
+                wqm = i.pc;
+                return false;
+            }
+            if (saves.count(i.pc) || restores.count(i.pc))
+                return false;
+            return GraphicsMaskRegions::writes_pair(i, 126) ||
+                i.name.find("saveexec") != Name::npos || i.name.find("wrexec") != Name::npos;
+        });
+        if (!enabled) {
+            saves.clear();
+            tests.clear();
+            restores.clear();
+        }
+    }
+};
+
+std::map<unsigned, GraphicsBlock> graphics_blocks(const Program &program, const GraphicsMaskRegions &regions,
+                                                 const PixelLoopExec &loop_exec) {
     std::set<unsigned> leaders{0};
     for (auto edge : regions.then_fallthroughs) leaders.insert(edge.second);
     for (auto [pc,target] : regions.inner_skips) {
@@ -2124,7 +2191,7 @@ std::map<unsigned, GraphicsBlock> graphics_blocks(const Program &program, const 
         if (!i.branch())
             continue;
         if (i.op != 2 && (i.op < 4 || i.op > 7) && !regions.lane_branches.count(i.pc) &&
-            !regions.pixel_nonempty_tests.count(i.pc)) {
+            !regions.pixel_nonempty_tests.count(i.pc) && !loop_exec.tests.count(i.pc)) {
             const auto k = program.at.at(i.pc);
             if (k && (i.op == 8 || i.op == 9)) {
                 const auto &writer = program.code[k - 1];
@@ -2327,7 +2394,9 @@ void join_graphics(GraphicsStage &g, std::vector<GraphicsEdge> &edges, const Gra
 // Only registers actually read through a block boundary acquire phis.
 template <class EmitInstruction>
 void emit_graphics_loops(GraphicsStage &g, const Program &program, const std::map<unsigned, GraphicsBlock> &blocks,
-                         const GraphicsMaskRegions &regions, const std::set<string> &quad_votes, EmitInstruction emit) {
+                         const GraphicsMaskRegions &regions, const std::set<string> &quad_votes,
+                         const PixelLoopExec &loop_exec, const std::map<string, string> &vcc_nonempty,
+                         EmitInstruction emit) {
     auto &alu = g.alu;
     auto &ir = alu.ir;
     using Values = std::map<unsigned, string>;
@@ -2404,8 +2473,11 @@ void emit_graphics_loops(GraphicsStage &g, const Program &program, const std::ma
             ir.body << "  br label %g" << block.successors.front() << "\n";
         } else {
             const auto branch=regions.lane_branches.find(last.pc);
-            const auto source=branch==regions.lane_branches.end() ? last.op>=6 ? 106u : 128u : branch->second.first;
-            const auto value=alu.read(source);
+            const bool vcc_test = last.op >= 6 && !loop_exec.tests.count(last.pc);
+            const auto source = branch != regions.lane_branches.end() ? branch->second.first : vcc_test ? 106u : 128u;
+            auto value = alu.read(source);
+            if (branch == regions.lane_branches.end() && vcc_test)
+                if (auto test = vcc_nonempty.find(value); test != vcc_nonempty.end()) value = test->second;
             auto cond=branch==regions.lane_branches.end() ?
                 alu.cmp((last.op&1) ? "ne" : "eq",value,"0") :
                 alu.cmp(branch->second.second ? "ne" : "eq",value,"0");
@@ -2728,7 +2800,8 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
     }
     alu.initialize_constants(linked_constants);
     const auto code = stage.full_precision_code();
-    program = parse(code, 0, initial, true, true, !stage.wave32, stage.fixed_vertex_abi);
+    program = parse(code, 0, initial, true, true, !stage.wave32, stage.fixed_vertex_abi,
+                    false, false, false, pixel && !stage.wave32);
     track_spill_vectors = pixel && std::any_of(program.code.begin(), program.code.end(), [](const Inst &i) {
         return i.name == "v_writelane_b32" || i.name == "v_readlane_b32";
     });
@@ -2859,6 +2932,12 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
     const bool entry_backedge = std::any_of(program.code.begin(), program.code.end(),
         [](const auto &i) { return i.branch() && i.target() <= i.pc; });
     const bool uniform_exec_cfg = !entry_backedge && regions.lane_branches.empty() && wqm.vote_skip == UINT_MAX;
+    PixelLoopExec loop_exec;
+    if (pixel && !stage.wave32 && entry_backedge && !regions.structured_pixel &&
+        regions.lane_branches.empty() && wqm.vote_skip == UINT_MAX && wqm.exact_restore == UINT_MAX &&
+        kill_pc == UINT_MAX && discard_pc == UINT_MAX && live_kill.save == UINT_MAX &&
+        lane_kills.kills.empty() && lane_kills.uncut.empty() && waterfalls.accesses.empty())
+        loop_exec.find(program, prologue_end);
     // Once EXEC returns to coverage for the last time, helper results are
     // unobservable if the remaining code only reads local data at explicit
     // LOD, packs colors, and exports them. A forward uniform branch can
@@ -2959,6 +3038,8 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
     std::set<string> uniform_vector_values;
     std::set<string> uniform_vcc_values;
     std::vector<std::pair<unsigned,string>> loop_first_lane_reads;
+    std::vector<std::pair<unsigned,string>> loop_exec_selects;
+    std::map<string, string> loop_vcc_nonempty;
     std::map<unsigned, PixelVccSkip> vcc_skip_joins;
     std::set<unsigned> vcc_skip_saves, vcc_skip_restores;
     // Follow the helper count within one quad: h + swap_x(h) compared
@@ -3847,6 +3928,34 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
         if (compare_scc_unknown && (i.name == "s_cselect_b32" || i.name == "s_cselect_b64") &&
             alu.graphics_registers[128].empty())
             refuse(pc, "SCC read without an established wave-wide nonzero result");
+        const bool loop_exec_active = loop_exec.enabled && alu.ir.loop_dependencies;
+        // PCs are word-aligned. Use the next synthetic register for the
+        // wave-wide nonempty bit, independent of this invocation's lane bit.
+        if (loop_exec_active && selects_exec_or_zero(i)) {
+            if (!alu.graphics_predicate.empty() || exact_after_wqm || pc < loop_exec.wqm)
+                refuse(pc, "loop EXEC select requires unpartitioned coverage");
+            const auto scc = alu.read(128);
+            loop_exec_selects.emplace_back(pc, scc);
+            alu.write(i.dst, {});
+            alu.write(i.dst + 1, {});
+            alu.write(1024 + pc, alu.select(alu.cmp("ne", scc, "0"), exec_bit(), "0"));
+            alu.write(1025 + pc, scc);
+            return;
+        }
+        if (loop_exec_active && loop_exec.saves.count(pc)) {
+            const auto def = selected_exec_definition(state, i.src[0]);
+            if (!def) refuse(pc, "loop SAVEEXEC requires a reaching EXEC select");
+            // The following uniform branch skips all vector work when EXEC
+            // is empty. On its other edge the incoming EXEC is intact.
+            alu.write(i.dst, {});
+            alu.write(i.dst + 1, {});
+            alu.write(128, alu.read(1025 + *def));
+            return;
+        }
+        if (loop_exec_active && loop_exec.restores.count(pc)) {
+            if (i.name == "s_or_b64") alu.write(128, "1");
+            return;
+        }
         if (i.dpp_control) {
             if (i.mirror_mask())
                 refuse(pc, i.mirror_mask() == 7 ? "DPP half-row mirror requires a proven eight-lane pixel layout"
@@ -3991,6 +4100,9 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
                 return std::nullopt;
             if (broken_compare_masks.count(src))
                 refuse(pc, "compare mask half overwritten");
+            if (loop_exec_active)
+                if (auto def = selected_exec_definition(state, src))
+                    return CompareMaskBit{alu.read(1024 + *def), false};
             if (auto found = compare_masks.find(src); found != compare_masks.end())
                 return found->second;
             if (auto saved = saved_exec_bit(src)) return saved;
@@ -4045,6 +4157,25 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
                                 i.name == "s_xor_b64" || i.name == "s_andn2_b64";
         const bool reads_exec = i.src[0] == 126 || i.src[1] == 126;
         const bool sgpr_pair = i.dst <= 104 && !(i.dst & 1);
+        if (loop_exec_active && (sgpr_pair || i.dst == 106)) {
+            if (auto def = intersects_selected_exec(i, state)) {
+                // In this CFG the selected mask is already a subset of
+                // current EXEC. SCC and VCC branches test the wave-wide bit.
+                const auto bit = alu.read(1024 + *def);
+                const auto nonempty = alu.read(1025 + *def);
+                if (i.dst == 106) {
+                    alu.write(106, bit);
+                    loop_vcc_nonempty[bit] = nonempty;
+                } else {
+                    alu.write(i.dst, {});
+                    alu.write(1024 + pc, bit);
+                    alu.write(1025 + pc, nonempty);
+                }
+                alu.write(i.dst + 1, {});
+                alu.write(128, nonempty);
+                return;
+            }
+        }
         if (!stage.wave32 && exec_bit_available() && reads_exec &&
             mask_logic && (sgpr_pair || (i.dst == 106 && i.name == "s_and_b64"))) {
             const auto other = i.src[i.src[0] == 126 ? 1 : 0];
@@ -4105,6 +4236,7 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
             const bool known = broken_compare_masks.count(i.src[0]) || compare_masks.count(i.src[0]) ||
                 state[i.src[0]].type == Symbol::Type::lane_mask ||
                 state[i.src[0]].type == Symbol::Type::uniform_mask ||
+                (loop_exec_active && selected_exec_definition(state, i.src[0])) ||
                 (exec_bit_available() && alu.graphics_registers.count(512 + i.src[0]));
             if (known) {
                 if (broken_compare_masks.count(i.src[0])) {
@@ -4323,7 +4455,7 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
             }
         }
     };
-    auto blocks = graphics_blocks(program, regions);
+    auto blocks = graphics_blocks(program, regions, loop_exec);
     if (!regions.pixel_arm_boundaries.empty()) {
         // Descriptor identities can bypass numeric SSA reads. Prove them on
         // the lowered edges and expire them at the same boundaries as SGPRs.
@@ -4366,7 +4498,10 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
     if (order.size() != blocks.size()) {
         if (regions.structured_pixel || regions.lane_branches.size()!=regions.pixel_readonly_branches.size())
             refuse(0, "structured graphics EXEC arms require an acyclic graph");
-        emit_graphics_loops(graphics, program, blocks, regions, quad_votes, instruction);
+        emit_graphics_loops(graphics, program, blocks, regions, quad_votes, loop_exec, loop_vcc_nonempty, instruction);
+        for (const auto &[pc, scc] : loop_exec_selects)
+            if (alu.ir.dependencies[scc].any() || emitter.result.pixel_quad_coverage_branch || emitter.uav != first_uav)
+                refuse(pc, "loop EXEC select requires a wave-uniform reaching SCC");
         // Every loop branch passed the varying check, so a value without a stage input is the
         // same in all lanes. A quad vote or a view the stage may write carries no dependency.
         for (const auto &[pc, value] : loop_first_lane_reads)

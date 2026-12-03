@@ -2053,6 +2053,10 @@ foreach(backend IN ITEMS warp hardware)
     set_tests_properties(startup_mesh_xmem_writer_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
         ENVIRONMENT "X2W_MESH86_FIXTURE_XMEM=$<TARGET_FILE:xmem_shim>")
 endforeach()
+add_executable(mesh57_derive_alloc_check tests/mesh57_derive_alloc_check.cpp src/gfx1013_isa.cpp)
+target_include_directories(mesh57_derive_alloc_check PRIVATE src src/startup_stubs)
+target_compile_features(mesh57_derive_alloc_check PRIVATE cxx_std_17)
+add_test(NAME mesh57_derive_alloc COMMAND mesh57_derive_alloc_check)
 add_executable(mesh57_integer_alu_check tests/mesh57_integer_alu_check.cpp src/gfx1013_isa.cpp)
 target_include_directories(mesh57_integer_alu_check PRIVATE src)
 target_compile_features(mesh57_integer_alu_check PRIVATE cxx_std_17)
@@ -2066,6 +2070,18 @@ if(TARGET compile_dxil AND EXISTS "${DXC_BIN_DIR}/dxcompiler.dll" AND EXISTS "${
         add_test(NAME native_fixed_mesh57_${backend} COMMAND startup_indirect_draw_indexed ${backend} mesh)
         set_tests_properties(native_fixed_mesh57_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
             ENVIRONMENT "X2W_TEST_NATIVE_MESH57=1;X2W_NATIVE_SHADERS=${DXC_BIN_DIR}")
+        foreach(mode derived derived-undeclared derived-wave32 derived-off derived-bad derived-depth derived-reviewed derived-untranslated derived-root derived-root-unset derived-root-zero derived-root-sgpr derived-root-heap derived-root-five derived-root-table derived-slot55 derived-slot55-mask derived-slot55-isolate derived-slot55-base)
+            add_test(NAME startup_indirect_mesh_${mode}_${backend}
+                COMMAND startup_indirect_draw_indexed ${backend} mesh-${mode})
+            set_tests_properties(startup_indirect_mesh_${mode}_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
+                ENVIRONMENT "X2W_NATIVE_SHADERS=${DXC_BIN_DIR}")
+        endforeach()
+        foreach(mode derived-dxc derived-dxc-reviewed)
+            add_test(NAME startup_indirect_mesh_${mode}_${backend}
+                COMMAND startup_indirect_draw_indexed ${backend} mesh-${mode})
+            set_tests_properties(startup_indirect_mesh_${mode}_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
+                ENVIRONMENT "X2W_MESH57_DXC_DIR=${DXC_BIN_DIR}")
+        endforeach()
         add_test(NAME native_mesh_guarded_allocation_${backend} COMMAND startup_indirect_draw_indexed ${backend} mesh)
         set_tests_properties(native_mesh_guarded_allocation_${backend} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
             ENVIRONMENT "X2W_TEST_NATIVE_MESH57=1;X2W_TEST_NATIVE_MESH57_GUARDED_ALLOC=1;X2W_NATIVE_SHADERS=${DXC_BIN_DIR}")
@@ -2128,9 +2144,11 @@ if(TARGET compile_dxil AND EXISTS "${DXC_BIN_DIR}/dxcompiler.dll" AND EXISTS "${
     target_include_directories(native_store_replay PRIVATE src tests)
     target_link_libraries(native_store_replay PRIVATE x2w_shader_compiler d3d12 dxgi d3dcompiler)
     set_property(TARGET native_store_replay PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-    add_test(NAME native_scalar_lds_hardware COMMAND "${INTAKE_PYTHON}" -B
-        "${CMAKE_SOURCE_DIR}/tests/native_scalar_lds_check.py" "$<TARGET_FILE:native_store_replay>" "${DXC_BIN_DIR}")
-    set_tests_properties(native_scalar_lds_hardware PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+    foreach(backend IN ITEMS warp hardware)
+        add_test(NAME native_scalar_lds_${backend} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_SOURCE_DIR}/tests/native_scalar_lds_check.py" "$<TARGET_FILE:native_store_replay>" "${DXC_BIN_DIR}" ${backend})
+        set_tests_properties(native_scalar_lds_${backend} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+    endforeach()
     add_test(NAME native_adjacent_srv_hardware COMMAND "${INTAKE_PYTHON}" -B
         "${CMAKE_SOURCE_DIR}/tests/native_adjacent_srv_check.py" "$<TARGET_FILE:native_store_replay>" "${DXC_BIN_DIR}")
     set_tests_properties(native_adjacent_srv_hardware PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
@@ -11867,6 +11885,11 @@ if(EXISTS "${INTAKE_PYTHON}")
             "$<TARGET_FILE:offscreen_check>" ${adapter})
         set_tests_properties(pixel_aot_mullit_${adapter} PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77
             ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/pixel_aot_mullit_${adapter}.txt")
+        add_test(NAME pixel_aot_cvt_f64_e64_${adapter} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_SOURCE_DIR}/tests/pixel_aot_check.py" draw-cvt-f64-e64 "${DXC_EXECUTABLE}"
+            "$<TARGET_FILE:offscreen_check>" ${adapter})
+        set_tests_properties(pixel_aot_cvt_f64_e64_${adapter} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
+            ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/pixel_aot_cvt_f64_e64_${adapter}.txt")
         add_test(NAME pixel_aot_sad_${adapter} COMMAND "${INTAKE_PYTHON}" -B
             "${CMAKE_SOURCE_DIR}/tests/pixel_aot_check.py" draw-sad "${DXC_EXECUTABLE}"
             "$<TARGET_FILE:offscreen_check>" ${adapter})
@@ -11971,6 +11994,11 @@ if(EXISTS "${INTAKE_PYTHON}")
             "$<TARGET_FILE:offscreen_check>" ${adapter})
         set_tests_properties(pixel_aot_div_fmas_${adapter} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
             ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/pixel_aot_div_fmas_${adapter}.txt")
+        add_test(NAME pixel_aot_div_fixup_${adapter} COMMAND "${INTAKE_PYTHON}" -B
+            "${CMAKE_SOURCE_DIR}/tests/pixel_aot_check.py" draw-div-fixup "${DXC_EXECUTABLE}"
+            "$<TARGET_FILE:offscreen_check>" ${adapter})
+        set_tests_properties(pixel_aot_div_fixup_${adapter} PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77
+            ENVIRONMENT "FORM_COVERAGE_RECORD=${CMAKE_BINARY_DIR}/form_coverage/pixel_aot_div_fixup_${adapter}.txt")
         add_test(NAME pixel_aot_bits_${adapter} COMMAND "${INTAKE_PYTHON}" -B
             "${CMAKE_SOURCE_DIR}/tests/pixel_aot_check.py" bits "${DXC_EXECUTABLE}"
             "$<TARGET_FILE:offscreen_check>" ${adapter})

@@ -23,6 +23,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <system_error>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -1397,6 +1398,15 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
     if (heap86 && !bind_mesh86_heap_views(device, guest, wrapped, heap86->variant, heap86_buffer, heap86_heap)) return false;
     slot<Bind>(wrapped, 25)(wrapped, graphics);
     slot<Bind>(wrapped, 34)(wrapped, refusal == Refusal::wrong_root ? translated->wrong_root.Get() : graphics_root);
+    if (label && (std::strcmp(label, "mesh-derived-root") == 0 ||
+                  std::strcmp(label, "mesh-derived-root-heap") == 0 ||
+                  std::strcmp(label, "mesh-derived-root-sgpr") == 0 ||
+                  std::strcmp(label, "mesh-derived-root-zero") == 0)) {
+        using Constants = void (WINAPI*)(IUnknown*, UINT, UINT, const UINT*, UINT);
+        // 1.0 keeps the triangle. 0 collapses it, so a constant that never reaches b0 stays clear.
+        const UINT value = std::strcmp(label, "mesh-derived-root-zero") == 0 ? 0u : 0x3f800000u;
+        slot<Constants>(wrapped, 40)(wrapped, 0, 1, &value, 0);
+    }
     if (indexed_raw) bind_mesh86_indexed_raw(device, guest, wrapped, *indexed_raw, heap86_buffer, heap86_heap);
     if (leased) {
         using RootSrv = void (WINAPI*)(IUnknown*, UINT, UINT64);
@@ -3494,6 +3504,296 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
     return 0;
 }
 
+// Opt-in X2W_MESH57_DERIVE_STATE for a slot 57 mesh with captured stages and no reviewed profile.
+// mesh-derived and mesh-derived-dxc forward one DispatchMesh and paint (2,0). The other modes
+// must leave the clear color, including mesh-derived-undeclared (no declared wave or thread count)
+// and mesh-derived-wave32 (the same bytes with wave32 declared). mesh-derived-dxc uses only X2W_MESH57_DXC_DIR and clears
+// X2W_NATIVE_SHADERS before the call.
+static int derived_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer, const char* mode)
+{
+    struct CacheCleanup {
+        std::filesystem::path path;
+        ~CacheCleanup()
+        {
+            std::error_code error;
+            std::filesystem::remove_all(path, error);
+        }
+    };
+    const bool enable = std::strcmp(mode, "mesh-derived-off") != 0;
+    check(SetEnvironmentVariableA("X2W_MESH57_DERIVE_STATE", enable ? "1" : nullptr) ? S_OK : E_FAIL,
+          "derived mesh switch");
+    // The wave mode and the group size are declared, never read from the instruction bytes.
+    // mesh-derived-undeclared declares neither. mesh-derived-wave32 declares wave32 for the very
+    // bytes that mesh-derived runs as wave64: both must stay on the fallback path.
+    const bool undeclared = std::strcmp(mode, "mesh-derived-undeclared") == 0;
+    const bool declared_wave32 = std::strcmp(mode, "mesh-derived-wave32") == 0;
+    check(SetEnvironmentVariableA("X2W_MESH57_DERIVE_WAVE_SIZE",
+                                  undeclared ? nullptr : (declared_wave32 ? "32" : "64")) ? S_OK : E_FAIL,
+          "derived mesh wave size");
+    check(SetEnvironmentVariableA("X2W_MESH57_DERIVE_THREADS", undeclared ? nullptr : "64") ? S_OK : E_FAIL,
+          "derived mesh thread count");
+    const bool dxc_only = std::strcmp(mode, "mesh-derived-dxc") == 0 ||
+        std::strcmp(mode, "mesh-derived-dxc-reviewed") == 0;
+    if (dxc_only) {
+        wchar_t dir[MAX_PATH];
+        const DWORD length = GetEnvironmentVariableW(L"X2W_MESH57_DXC_DIR", dir, MAX_PATH);
+        if (!length || length >= MAX_PATH)
+            return 1;
+        check(SetEnvironmentVariableW(L"X2W_NATIVE_SHADERS", nullptr) ? S_OK : E_FAIL, "clear native shaders");
+        if (GetEnvironmentVariableW(L"X2W_NATIVE_SHADERS", nullptr, 0) != 0)
+            return 1;
+    }
+    const auto prefix = "mesh57-derived-" + std::to_string(GetCurrentProcessId()) + "-";
+    CacheCleanup cache;
+    for (unsigned attempt = 0;; ++attempt) {
+        cache.path = std::filesystem::current_path() / (prefix + std::to_string(attempt));
+        if (std::filesystem::create_directory(cache.path))
+            break;
+    }
+    check(SetEnvironmentVariableW(L"X2W_SHADER_CACHE", cache.path.c_str()) ? S_OK : E_FAIL, "derived mesh cache");
+    ComPtr<ID3DBlob> blob;
+    D3D12_ROOT_SIGNATURE_DESC empty{};
+    const bool constant_root = std::strcmp(mode, "mesh-derived-root") == 0 ||
+        std::strcmp(mode, "mesh-derived-root-unset") == 0 ||
+        std::strcmp(mode, "mesh-derived-root-zero") == 0 ||
+        std::strcmp(mode, "mesh-derived-root-sgpr") == 0 ||
+        std::strcmp(mode, "mesh-derived-root-heap") == 0;
+    const bool five_root = std::strcmp(mode, "mesh-derived-root-five") == 0;
+    const bool heap_root = std::strcmp(mode, "mesh-derived-root-heap") == 0;
+    const bool sgpr_root = std::strcmp(mode, "mesh-derived-root-sgpr") == 0;
+    const bool table_root = std::strcmp(mode, "mesh-derived-root-table") == 0;
+    D3D12_ROOT_PARAMETER parameter{};
+    D3D12_DESCRIPTOR_RANGE range{};
+    D3D12_ROOT_PARAMETER five_parameters[5]{};
+    D3D12_DESCRIPTOR_RANGE five_ranges[3]{};
+    if (five_root) {
+        // Three SRV tables, one root SRV, and one constant. Each SRV is t0 in its own space
+        // so serialize does not see four claims on t0, space 0. The constant is b0.
+        for (UINT i = 0; i < 3; ++i) {
+            five_ranges[i].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+            five_ranges[i].NumDescriptors = 1;
+            five_ranges[i].BaseShaderRegister = 0;
+            five_ranges[i].RegisterSpace = i;
+            five_ranges[i].OffsetInDescriptorsFromTableStart = 0;
+            five_parameters[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            five_parameters[i].DescriptorTable.NumDescriptorRanges = 1;
+            five_parameters[i].DescriptorTable.pDescriptorRanges = &five_ranges[i];
+        }
+        five_parameters[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+        five_parameters[3].Descriptor.ShaderRegister = 0;
+        five_parameters[3].Descriptor.RegisterSpace = 3;
+        five_parameters[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        five_parameters[4].Constants.ShaderRegister = 0;
+        five_parameters[4].Constants.RegisterSpace = 0;
+        five_parameters[4].Constants.Num32BitValues = 1;
+        empty.NumParameters = 5;
+        empty.pParameters = five_parameters;
+        empty.Flags = D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED;
+    } else if (constant_root) {
+        parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        parameter.Constants.Num32BitValues = 1;
+        empty.NumParameters = 1;
+        empty.pParameters = &parameter;
+        if (heap_root)
+            empty.Flags = D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED;
+    } else if (table_root) {
+        range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        range.NumDescriptors = 1;
+        parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        parameter.DescriptorTable.NumDescriptorRanges = 1;
+        parameter.DescriptorTable.pDescriptorRanges = &range;
+        empty.NumParameters = 1;
+        empty.pParameters = &parameter;
+    }
+    const auto root = create_root(guest, empty, &blob);
+    // v_mbcnt_hi_u32_b32 v6, exec, 0 sits before s_endpgm. v0 stays the low-half lane id the
+    // exports use. The high half is the wave64 proof and is not read.
+    std::vector<UINT> ms{0xbefc03ffu, 0x1003u, 0xbf900009u, 0xd7650000u, 0x100c1u, 0x36020081u,
+                         0x2c040081u, 0x7e020d01u, 0x7e040d02u, 0x7e0602f0u, 0x7e0802f2u, 0xf80008cfu,
+                         0x04030201u, 0x7e0a02ffu, 0x200400u, 0xf8000941u, 0x80808005u, 0xd7660006u,
+                         0x000100c1u, 0xbf810000u};
+    if (constant_root) {
+        // v_mul_f32 of the bound user SGPR into the exported x and y. s8 is that block.
+        // s12 is a different SGPR and must stay refused. 1.0 keeps coverage; 0 does not.
+        const UINT scalar = sgpr_root ? 12u : 8u;
+        const UINT mul_x = (8u << 25) | (1u << 17) | (1u << 9) | scalar;
+        const UINT mul_y = (8u << 25) | (2u << 17) | (2u << 9) | scalar;
+        ms.insert(ms.begin() + 9, mul_x);
+        ms.insert(ms.begin() + 10, mul_y);
+    }
+    if (std::strcmp(mode, "mesh-derived-bad") == 0)
+        ms.assign(1, 0xbf810000u);
+    const std::vector<UINT> ps{0x7e0002f2u, 0xf800180fu, 0u, 0xbf810000u};
+    const auto ms_size = ms.size() * sizeof(UINT);
+    const auto ps_size = ps.size() * sizeof(UINT);
+    // Long enough for the mesh-shifted blend words (+0x124) and depth words (+0x10C).
+    constexpr std::size_t state_bytes = 0x144;
+    std::vector<unsigned char> state_a(state_bytes, 0);
+    const std::uint32_t mesh_layout = 6;
+    std::memcpy(state_a.data() + 4, &mesh_layout, sizeof(mesh_layout));
+    if (std::strcmp(mode, "mesh-derived-depth") == 0) {
+        const std::uint32_t depth_on = 2;
+        std::memcpy(state_a.data() + 0x10c, &depth_on, sizeof(depth_on));
+    }
+    if (std::strcmp(mode, "mesh-derived-slot55-isolate") == 0 ||
+        std::strcmp(mode, "mesh-derived-slot55-base") == 0) {
+        const std::uint32_t refused_blend = 0x72911433u;
+        std::memcpy(state_a.data() + 0x124, &refused_blend, sizeof(refused_blend));
+    }
+    std::vector<unsigned char> state_b(4, 0);
+    UINT64 fields[0x300 / sizeof(UINT64)]{};
+    fields[2] = state_a.size();
+    fields[4] = state_b.size();
+    fields[6] = ps_size;
+    fields[14] = ms_size;
+    const auto fold = [](UINT64 key, const void* data, size_t n) {
+        const auto* bytes = static_cast<const unsigned char*>(data);
+        for (size_t i = 0; i < n; ++i)
+            key = (key ^ bytes[i]) * 1099511628211ull;
+        return key;
+    };
+    const char revision[] = "x2w-startup-mesh-57-3";
+    UINT64 key = fold(1469598103934665603ull, revision, sizeof(revision) - 1);
+    const auto extend = [&](UINT64 base, const void* data, UINT64 n) {
+        return fold(fold(base, &n, sizeof(n)), data, static_cast<size_t>(n));
+    };
+    key = extend(key, ms.data(), ms_size);
+    key = extend(key, ps.data(), ps_size);
+    key = extend(key, blob->GetBufferPointer(), blob->GetBufferSize());
+    const UINT64 variant = extend(extend(extend(key, fields, sizeof(fields)), state_a.data(), state_a.size()),
+                                  state_b.data(), state_b.size());
+    if (std::strcmp(mode, "mesh-derived-reviewed") == 0 || std::strcmp(mode, "mesh-derived-dxc-reviewed") == 0) {
+        char name[64];
+        std::snprintf(name, sizeof(name), "%016llx.mesh57-state", static_cast<unsigned long long>(variant));
+        std::ofstream out(cache.path / name, std::ios::binary);
+        const char marker = 'x';
+        out.write(&marker, 1);
+        if (!out)
+            return 1;
+    }
+    fields[0] = reinterpret_cast<UINT64>(root.Get());
+    fields[1] = reinterpret_cast<UINT64>(state_a.data());
+    fields[3] = reinterpret_cast<UINT64>(state_b.data());
+    // No captured stages: the switch must not invent a translation. The call stays refused.
+    if (std::strcmp(mode, "mesh-derived-untranslated") == 0) {
+        fields[6] = 0;
+        fields[14] = 0;
+    } else {
+        fields[5] = reinterpret_cast<UINT64>(ps.data());
+        fields[13] = reinterpret_cast<UINT64>(ms.data());
+    }
+    ComPtr<IUnknown> pso;
+    using Create = HRESULT(WINAPI*)(IUnknown*, const void*, REFIID, void**);
+    check(slot<Create>(guest, 57)(guest, fields, __uuidof(ID3D12PipelineState), reinterpret_cast<void**>(pso.GetAddressOf())),
+          "create derived mesh");
+    const bool slot55 = std::strcmp(mode, "mesh-derived-slot55") == 0 ||
+        std::strcmp(mode, "mesh-derived-slot55-mask") == 0;
+    ComPtr<IUnknown> derived;
+    if (slot55) {
+        std::vector<unsigned char> patch;
+        const void* patch_bytes = nullptr;
+        UINT patch_count = 0;
+        if (std::strcmp(mode, "mesh-derived-slot55-mask") == 0) {
+            D3D12_BLEND_DESC blend{};
+            auto& target = blend.RenderTarget[0];
+            target.SrcBlend = D3D12_BLEND_ONE;
+            target.DestBlend = D3D12_BLEND_ZERO;
+            target.BlendOp = D3D12_BLEND_OP_ADD;
+            target.SrcBlendAlpha = D3D12_BLEND_ONE;
+            target.DestBlendAlpha = D3D12_BLEND_ZERO;
+            target.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+            target.LogicOp = D3D12_LOGIC_OP_NOOP;
+            target.RenderTargetWriteMask = 0;
+            patch.resize(sizeof(std::uint32_t) + sizeof(blend));
+            const std::uint32_t tag = 2;
+            std::memcpy(patch.data(), &tag, sizeof(tag));
+            std::memcpy(patch.data() + sizeof(tag), &blend, sizeof(blend));
+            patch_bytes = patch.data();
+            patch_count = 1;
+        }
+        using Derive = HRESULT (WINAPI*)(IUnknown*, void*, UINT, const void*, REFIID, void**);
+        check(slot<Derive>(guest, 55)(guest, pso.Get(), patch_count, patch_bytes, __uuidof(ID3D12PipelineState),
+                                       reinterpret_cast<void**>(derived.GetAddressOf())),
+              "create slot 55 mesh");
+    }
+    D3D12_INDIRECT_ARGUMENT_DESC argument{};
+    argument.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH;
+    D3D12_COMMAND_SIGNATURE_DESC signature_desc;
+    signature_desc.ByteStride = static_cast<UINT>(sizeof(D3D12_DISPATCH_MESH_ARGUMENTS));
+    signature_desc.NumArgumentDescs = 1;
+    signature_desc.pArgumentDescs = &argument;
+    signature_desc.NodeMask = 0;
+    ComPtr<ID3D12CommandSignature> signature;
+    if (FAILED(guest->CreateCommandSignature(&signature_desc, nullptr, IID_PPV_ARGS(&signature)))) {
+        std::puts("indirect mesh capability skip: DispatchMesh signature unavailable");
+        return 77;
+    }
+    const auto work = writer_pipeline(device, writer, "write_one_mesh_group");
+    x2w_startup::Mesh57Profile profile{};
+    std::memcpy(profile.magic, "X2WM571", 8);
+    profile.targets.NumRenderTargets = 1;
+    profile.targets.RTFormats[0] = format;
+    profile.blend.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    if (std::strcmp(mode, "mesh-derived-slot55-base") == 0) {
+        // The base is drawn first, so it remembers the blend refusal. The tag 2 child must
+        // paint rather than stay on that reason.
+        const bool base_clear = run(device, guest, writer, work.Get(), root.Get(), pso.Get(),
+                                    signature.Get(), DrawKind::mesh,
+                                    false, Refusal::none, mode, nullptr, false, nullptr, false, false, 0, false, false, nullptr,
+                                    nullptr, false, 2, &profile);
+        D3D12_BLEND_DESC replacement{};
+        replacement.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        std::vector<unsigned char> patch(sizeof(std::uint32_t) + sizeof(replacement));
+        const std::uint32_t tag = 2;
+        std::memcpy(patch.data(), &tag, sizeof(tag));
+        std::memcpy(patch.data() + sizeof(tag), &replacement, sizeof(replacement));
+        ComPtr<IUnknown> replaced_child;
+        using Derive = HRESULT (WINAPI*)(IUnknown*, void*, UINT, const void*, REFIID, void**);
+        check(slot<Derive>(guest, 55)(guest, pso.Get(), 1, patch.data(), __uuidof(ID3D12PipelineState),
+                                       reinterpret_cast<void**>(replaced_child.GetAddressOf())),
+              "create base-then-child slot 55");
+        const bool child_paint = run(device, guest, writer, work.Get(), root.Get(), replaced_child.Get(),
+                                     signature.Get(), DrawKind::mesh,
+                                     false, Refusal::none, mode, nullptr, false, nullptr, false, false, 0, false, false, nullptr,
+                                     nullptr, false, 1, &profile);
+        return base_clear && child_paint ? 0 : 1;
+    }
+    if (std::strcmp(mode, "mesh-derived-slot55-isolate") == 0) {
+        using Derive = HRESULT (WINAPI*)(IUnknown*, void*, UINT, const void*, REFIID, void**);
+        ComPtr<IUnknown> refused_child;
+        check(slot<Derive>(guest, 55)(guest, pso.Get(), 0, nullptr, __uuidof(ID3D12PipelineState),
+                                       reinterpret_cast<void**>(refused_child.GetAddressOf())),
+              "create refused slot 55");
+        D3D12_BLEND_DESC replacement{};
+        replacement.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        std::vector<unsigned char> patch(sizeof(std::uint32_t) + sizeof(replacement));
+        const std::uint32_t tag = 2;
+        std::memcpy(patch.data(), &tag, sizeof(tag));
+        std::memcpy(patch.data() + sizeof(tag), &replacement, sizeof(replacement));
+        ComPtr<IUnknown> replaced_child;
+        check(slot<Derive>(guest, 55)(guest, pso.Get(), 1, patch.data(), __uuidof(ID3D12PipelineState),
+                                       reinterpret_cast<void**>(replaced_child.GetAddressOf())),
+              "create replaced slot 55");
+        const bool first_clear = run(device, guest, writer, work.Get(), root.Get(), refused_child.Get(),
+                                     signature.Get(), DrawKind::mesh,
+                                     false, Refusal::none, mode, nullptr, false, nullptr, false, false, 0, false, false, nullptr,
+                                     nullptr, false, 2, &profile);
+        const bool second_paint = run(device, guest, writer, work.Get(), root.Get(), replaced_child.Get(),
+                                      signature.Get(), DrawKind::mesh,
+                                      false, Refusal::none, mode, nullptr, false, nullptr, false, false, 0, false, false, nullptr,
+                                      nullptr, false, 1, &profile);
+        return first_clear && second_paint ? 0 : 1;
+    }
+    const int pixels = std::strcmp(mode, "mesh-derived") == 0 || std::strcmp(mode, "mesh-derived-dxc") == 0 ||
+        std::strcmp(mode, "mesh-derived-root") == 0 || std::strcmp(mode, "mesh-derived-root-heap") == 0 ||
+        std::strcmp(mode, "mesh-derived-slot55") == 0 ? 1 : 2;
+    const bool painted = run(device, guest, writer, work.Get(), root.Get(), slot55 ? derived.Get() : pso.Get(),
+                             signature.Get(), DrawKind::mesh,
+                             false, Refusal::none, mode, nullptr, false, nullptr, false, false, 0, false, false, nullptr,
+                             nullptr, false, pixels, &profile);
+    return painted ? 0 : 1;
+}
+
 // Issue #3641: one selected slot 86 DrawMesh through the target and the presented frame.
 //
 // Fixed profile: 4 x 2 R8G8B8A8_UNORM with the three attachments the cached slot 86 pipeline declares, one
@@ -3741,6 +4041,26 @@ int main(int argc, char** argv) try
             SetEnvironmentVariableA("X2W_MESH86_XMEM_SRV", nullptr) ? S_OK : E_FAIL, "enable loose XMem root SRV");
     else if (lease_fixture && !lease_arguments)
         check(SetEnvironmentVariableA("X2W_MESH86_XMEM_SRV", "1") ? S_OK : E_FAIL, "enable mesh XMem handoff");
+    const bool derived_off = argc == 3 && std::strcmp(argv[2], "mesh-derived-off") == 0;
+    const bool derived_bad = argc == 3 && std::strcmp(argv[2], "mesh-derived-bad") == 0;
+    const bool derived_depth = argc == 3 && std::strcmp(argv[2], "mesh-derived-depth") == 0;
+    const bool derived_reviewed = argc == 3 && std::strcmp(argv[2], "mesh-derived-reviewed") == 0;
+    const bool derived_untranslated = argc == 3 && std::strcmp(argv[2], "mesh-derived-untranslated") == 0;
+    const bool derived_dxc = argc == 3 && std::strcmp(argv[2], "mesh-derived-dxc") == 0;
+    const bool derived_dxc_reviewed = argc == 3 && std::strcmp(argv[2], "mesh-derived-dxc-reviewed") == 0;
+    const bool derived_root = argc == 3 && (std::strcmp(argv[2], "mesh-derived-root") == 0 ||
+        std::strcmp(argv[2], "mesh-derived-root-unset") == 0 || std::strcmp(argv[2], "mesh-derived-root-table") == 0 ||
+        std::strcmp(argv[2], "mesh-derived-root-zero") == 0 || std::strcmp(argv[2], "mesh-derived-root-sgpr") == 0 ||
+        std::strcmp(argv[2], "mesh-derived-root-heap") == 0 || std::strcmp(argv[2], "mesh-derived-root-five") == 0);
+    const bool derived_slot55 = argc == 3 && (std::strcmp(argv[2], "mesh-derived-slot55") == 0 ||
+        std::strcmp(argv[2], "mesh-derived-slot55-mask") == 0 ||
+        std::strcmp(argv[2], "mesh-derived-slot55-isolate") == 0 ||
+        std::strcmp(argv[2], "mesh-derived-slot55-base") == 0);
+    const bool derived_undeclared = argc == 3 && std::strcmp(argv[2], "mesh-derived-undeclared") == 0;
+    const bool derived_wave32 = argc == 3 && std::strcmp(argv[2], "mesh-derived-wave32") == 0;
+    const bool derived_mesh = derived_undeclared || derived_wave32 || derived_off || derived_bad || derived_depth || derived_reviewed || derived_untranslated ||
+        derived_dxc || derived_dxc_reviewed || derived_root || derived_slot55 ||
+        (argc == 3 && std::strcmp(argv[2], "mesh-derived") == 0);
     const bool console_mesh = argc == 3 && std::strcmp(argv[2], "mesh-console") == 0;
     const bool indexed_raw_mesh86 = argc == 4 && std::strcmp(argv[2], "mesh86-indexed-raw") == 0;
     const bool present_mesh = argc == 3 && std::strcmp(argv[2], "mesh86-present") == 0;
@@ -3785,11 +4105,11 @@ int main(int argc, char** argv) try
     if ((translated && !translated_indexed) || (argc == 3 && std::strcmp(argv[2], "draw") == 0)) kind = DrawKind::vertices;
     else if (argc == 3 && std::strcmp(argv[2], "rect") == 0) kind = DrawKind::rect;
     else if (lease_arguments || console_mesh || present_mesh || desktop_as || runtime_mesh57 ||
-             indexed_raw_mesh86 ||
+             indexed_raw_mesh86 || derived_mesh ||
              (argc == 3 && std::strcmp(argv[2], "mesh") == 0))
         kind = DrawKind::mesh;
     else if (rect) kind = DrawKind::indexed_rect;
-    else if (argc != 2 && !count_control && !translated_indexed && !lease_writer && !bucket_case && !stream_key_case &&
+    else if (argc != 2 && !count_control && !translated_indexed && !lease_writer && !derived_mesh && !bucket_case && !stream_key_case &&
              !committed_root_probe && !table_texture_probe)
         return 2;
     const bool indexed = kind == DrawKind::indexed || kind == DrawKind::indexed_rect;
@@ -3989,6 +4309,8 @@ int main(int argc, char** argv) try
     }
     if (mesh && GetEnvironmentVariableA("X2W_TEST_NATIVE_MESH57", nullptr, 0))
         return native_fixed_mesh_fixture(device.Get(), guest.Get(), writer.Get(), log_path, warp);
+    if (derived_mesh)
+        return derived_mesh_fixture(device.Get(), guest.Get(), writer.Get(), argv[2]);
     wchar_t mesh86_dir[MAX_PATH]{};
     if (mesh && GetEnvironmentVariableW(L"X2W_MESH86_FIXTURE_DIR", mesh86_dir, MAX_PATH)) {
         const bool depth_only = GetEnvironmentVariableA("X2W_MESH86_FIXTURE_DEPTH", nullptr, 0) != 0;

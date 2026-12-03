@@ -416,18 +416,19 @@ def check_shader_records():
                  ("VOP3", "v_msad_u8")}
     # gfx10 encodes the 64-bit multiply-adds as VOP3B, listed under VOP3 with their plain names.
     mad64_forms = {("VOP3", "v_mad_u64_u32"), ("VOP3", "v_mad_i64_i32")}
-    # The exact 32-bit integer to binary64 conversions are VOP1, accepted in their plain and _e32 spellings.
-    cvt_f64_int_forms = {("VOP1", "v_cvt_f64_i32"), ("VOP1", "v_cvt_f64_u32")}
+    # The exact 32-bit integer to binary64 conversions are VOP1, accepted in their plain and _e32 spellings and in
+    # the VOP3 (_e64) spelling of the source-shape controls and the draw.
+    cvt_f64_int_forms = {("VOP1", "v_cvt_f64_i32"), ("VOP1", "v_cvt_f64_u32"),
+                         ("VOP3", "v_cvt_f64_i32_e64"), ("VOP3", "v_cvt_f64_u32_e64")}
     # The binary32 to binary64 conversion of a statically known source: VOP1 in its plain and _e32 spellings, and the
     # VOP3 (_e64) spelling LLVM 15 prints for a source modifier.
     cvt_f64_f32_forms = {("VOP1", "v_cvt_f64_f32"), ("VOP3", "v_cvt_f64_f32_e64")}
-    # The conversions back from a binary64 pair of proven provenance: VOP1 in their plain and _e32 spellings only; the
-    # VOP3 (_e64) forms are refused.
-    cvt_int_f64_forms = {("VOP1", "v_cvt_i32_f64"), ("VOP1", "v_cvt_u32_f64")}
-    cvt_int_f64_rejected = {("VOP3", "v_cvt_i32_f64_e64"), ("VOP3", "v_cvt_u32_f64_e64")}
-    # The exact narrowing of a static pair: VOP1 in its plain and _e32 spellings only; the VOP3 (_e64) form is refused.
-    cvt_f32_f64_forms = {("VOP1", "v_cvt_f32_f64")}
-    cvt_f32_f64_rejected = {("VOP3", "v_cvt_f32_f64_e64")}
+    # The conversions back from a binary64 pair of proven provenance: VOP1 in their plain and _e32 spellings, and the
+    # VOP3 (_e64) spelling of the source-shape controls and the draw.
+    cvt_int_f64_forms = {("VOP1", "v_cvt_i32_f64"), ("VOP1", "v_cvt_u32_f64"),
+                         ("VOP3", "v_cvt_i32_f64_e64"), ("VOP3", "v_cvt_u32_f64_e64")}
+    # The rounding narrowing of a static pair: VOP1 in its plain and _e32 spellings, and the VOP3 (_e64) spelling.
+    cvt_f32_f64_forms = {("VOP1", "v_cvt_f32_f64"), ("VOP3", "v_cvt_f32_f64_e64")}
     mul24_forms = {
         ("VOP2", "v_mul_i32_i24"), ("VOP3", "v_mul_i32_i24_e64"),
         ("VOP2", "v_mul_u32_u24"), ("VOP3", "v_mul_u32_u24_e64"),
@@ -487,9 +488,7 @@ def check_shader_records():
         assert cvt_f64_int_forms <= covered, (name, cvt_f64_int_forms - covered)
         assert cvt_f64_f32_forms <= covered, (name, cvt_f64_f32_forms - covered)
         assert cvt_int_f64_forms <= covered, (name, cvt_int_f64_forms - covered)
-        assert not cvt_int_f64_rejected & covered, (name, cvt_int_f64_rejected & covered)
         assert cvt_f32_f64_forms <= covered, (name, cvt_f32_f64_forms - covered)
-        assert not cvt_f32_f64_rejected & covered, (name, cvt_f32_f64_rejected & covered)
         assert mul24_forms <= covered, (name, mul24_forms - covered)
         assert sop2_lshl_add_forms <= covered, (name, sop2_lshl_add_forms - covered)
         assert sop2_absdiff_forms <= covered, (name, sop2_absdiff_forms - covered)
@@ -690,6 +689,32 @@ def check_int16_vop3_forms():
     finally:
         pixel.ACCEPTED.clear()
         pixel.ACCEPTED.update(saved)
+def check_div_fixup_form():
+    """v_div_fixup_f32 counts exactly once as VOP3 in both references and does not cover its f16/f64
+    or v_div_fmas_f32 neighbours."""
+    import pixel_aot_check as pixel
+    saved = set(pixel.ACCEPTED)
+    pixel.ACCEPTED.clear()
+    try:
+        pixel.translate_int(pixel.div_fixup_program())
+        form = ("VOP3", "v_div_fixup_f32")
+        neighbours = {("VOP3", "v_div_fixup_f16"), ("VOP3", "v_div_fixup_f64"),
+                      ("VOP3", "v_div_fmas_f32")}
+        for name in ("gfx1013.tsv", "rdna2.tsv"):
+            reference = fc.load_reference(name)
+            assert form in reference, name
+            assert neighbours <= reference, (name, neighbours - reference)
+            covered = fc.gfx_forms(pixel.ACCEPTED, reference)
+            assert form in covered, name
+            assert not neighbours & covered, (name, neighbours & covered)
+        pixel.ACCEPTED.clear()
+        pixel.translate_int(pixel.uncompressed_export(["v_mov_b32_e32 v12, s44"]))
+        assert form not in fc.gfx_forms(pixel.ACCEPTED, fc.load_reference("gfx1013.tsv"))
+    finally:
+        pixel.ACCEPTED.clear()
+        pixel.ACCEPTED.update(saved)
+
+
 def check_f16_arith_forms():
     """The eight plain binary16 VOP2 forms (e32 and e64 spellings of add, sub, subrev and mul) count as covered once the
     translator accepts their fixtures; min, max, fmac, ldexp and the DPP and SDWA spellings stay uncovered."""
@@ -2172,6 +2197,42 @@ def check_f16_pack_cndmask_forms():
         pixel.ACCEPTED.clear()
         pixel.ACCEPTED.update(saved)
 
+def check_f64_conversion_e64_forms():
+    """The five binary64 VOP3 conversions count as covered once the translator accepts their fixture: the two exact
+    integer widenings, the two truncating integer narrowings and the rounding binary32 narrowing. Their VOP1
+    neighbours, the plain v_cvt_f64_f32 forms and the f64 arithmetic forms stay outside this fixture."""
+    import pixel_aot_check as pixel
+    saved = set(pixel.ACCEPTED)
+    pixel.ACCEPTED.clear()
+    try:
+        pixel.translate_int(pixel.uncompressed_export([
+            "v_mov_b32_e32 v24, 0", "v_mov_b32_e32 v25, 0x3ff00000",
+            "v_cvt_i32_f64_e64 v13, v[24:25]", "v_cvt_u32_f64_e64 v14, v[24:25]",
+            "v_cvt_f32_f64_e64 v15, v[24:25]",
+            "v_cvt_f64_i32_e64 v[16:17], 0x12345678", "v_cvt_f64_u32_e64 v[18:19], 0x12345678",
+        ]))
+        accepted = set(pixel.ACCEPTED)
+    finally:
+        pixel.ACCEPTED.clear()
+        pixel.ACCEPTED.update(saved)
+    wanted = {("VOP3", op) for op in pixel.CVT_F64_E64_OPS}
+    assert len(wanted) == 5
+    for name in ("gfx1013.tsv", "rdna2.tsv"):
+        reference = fc.load_reference(name)
+        assert wanted <= reference, (name, sorted(wanted - reference))
+        covered = fc.gfx_forms(accepted, reference)
+        assert wanted <= covered, (name, sorted(wanted - covered))
+        # Exactly these five conversion forms are pinned, not a neighbour that the fixture does not spell.
+        assert {form for form in covered if form[1].startswith("v_cvt_")} == wanted, (name, sorted(covered))
+        neighbours = {("VOP1", "v_cvt_f64_i32"), ("VOP1", "v_cvt_f64_u32"), ("VOP1", "v_cvt_i32_f64"),
+                      ("VOP1", "v_cvt_u32_f64"), ("VOP1", "v_cvt_f32_f64"), ("VOP3", "v_cvt_f64_f32_e64"),
+                      ("VOP1", "v_cvt_f64_f32")}
+        assert neighbours <= reference, (name, sorted(neighbours - reference))
+        assert not neighbours & covered, (name, sorted(neighbours & covered))
+        # Control: removing one accepted word removes exactly that form from the count.
+        for op in pixel.CVT_F64_E64_OPS:
+            assert ("VOP3", op) not in fc.gfx_forms(accepted - {op}, reference), (name, op)
+
 
 def check_ds_src2_coverage():
     """The private 16-byte-record fixture records every gfx1013 DS _src2 row.
@@ -2423,65 +2484,6 @@ def check_mullit_coverage():
         pixel.ACCEPTED.update(saved)
 
 
-if __name__ == "__main__":
-    check_denominators()
-    check_example()
-    check_jump_tables()
-    check_scalar_float()
-    check_unclassified()
-    check_local_cpu_registration()
-    check_cpu_records()
-    check_hint_nop_record()
-    check_shader_records()
-    check_vector_bit_forms()
-    check_scalar_brev()
-    check_plain_bitscan_forms()
-    check_pack_b32_forms()
-    check_int16_vop3_forms()
-    check_int16_ternary_forms()
-    check_f16_arith_forms()
-    check_f16_round_forms()
-    check_f16_rcp_sqrt_forms()
-    check_f16_rsq_exp_forms()
-    check_f16_log_trig_forms()
-    check_f16_minmax3_forms()
-    check_f16_fmac_ldexp_forms()
-    check_f16_cvt_int16_forms()
-    check_f16_to_int16_forms()
-    check_dpp_f16_arith_round_forms()
-    check_dpp_f16_cvt_fmac_ldexp_forms()
-    check_dpp_f16_unary_forms()
-    check_dpp_f16_unary_rest_forms()
-    check_sdwa_f16_forms()
-    check_f16_sdwa_unary_forms()
-    check_sdwa_int_extra_forms()
-    check_f16_exact_extra_forms()
-    check_sdwa_cvt_forms()
-    check_f16_cvt_norm_forms()
-    check_ds_src2_coverage()
-    check_f64_minmax_ldexp_forms()
-    check_mullit_coverage()
-    check_swap_coverage()
-    check_pk_fmac_coverage()
-    check_sdwa_cmp_coverage()
-    check_cmpx_sdwa_coverage()
-    check_sopk_wait_forms()
-    check_s_version_form()
-    check_p9_leftovers_coverage()
-    check_parsing()
-    check_junit_errors()
-    check_records_errors()
-    check_gaps()
-    check_dashboard()
-    check_avx2_regs()
-    check_avx_int_regs()
-    check_avx_move_regs()
-    check_sse2_regs()
-    check_fma3_leaf()
-    check_sse_fp_native_driver()
-    print("form coverage checks passed")
-
-
 def check_f64_arith_forms():
     """The add and multiply fixture covers exactly the two VOP3 binary64 arithmetic forms."""
     import pixel_aot_check as pixel
@@ -2546,6 +2548,8 @@ if __name__ == "__main__":
     check_pack_b32_forms()
     check_int16_vop3_forms()
     check_int16_ternary_forms()
+    check_div_fixup_form()
+    check_mullit_coverage()
     check_f16_arith_forms()
     check_f16_round_forms()
     check_f16_rcp_sqrt_forms()
@@ -2566,6 +2570,8 @@ if __name__ == "__main__":
     check_f16_exact_extra_forms()
     check_sdwa_cvt_forms()
     check_f16_cvt_norm_forms()
+    check_f64_conversion_e64_forms()
+    check_mullit_coverage()
     check_f16_pack_cndmask_forms()
     check_ds_src2_coverage()
     check_smem_atomic_forms()

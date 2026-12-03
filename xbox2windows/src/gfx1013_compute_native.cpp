@@ -629,6 +629,7 @@ static std::optional<unsigned> carry_destination(const Inst &i) {
 struct Symbol {
     enum class Type { unknown, constant, masked, table, descriptor, indexed_descriptor, sampler_heap, sampler_word, root_address, root_stride_one_high, primitive_mask,
                       stride, byte_stride, zero_stride_word, byte_count, clear_oob, byte_oob, lane_mask, uniform_mask,
+                      selected_exec,
                       heap_offset, heap_carry, unbound } type{};
     Word value = 0, offset = 0;
     unsigned index_mask = 0, definition = 0;
@@ -827,8 +828,29 @@ static std::optional<Symbol> byte_descriptor_field(const Inst &i, const State &s
         return field(a,T::byte_oob);
     return {};
 }
+static bool selects_exec_or_zero(const Inst &i) {
+    return i.name == "s_cselect_b64" && i.dst <= 104 && !(i.dst & 1) &&
+        i.src[0] == gfx1013::reg::exec_lo && i.src[1] == gfx1013::operand::zero;
+}
+
+static std::optional<unsigned> selected_exec_definition(const State &s, unsigned src) {
+    if (src <= 104 && !(src & 1)) {
+        const auto &low = s[src];
+        if (low.type == Symbol::Type::selected_exec && !low.offset &&
+            s[src + 1] == Symbol{low.type, low.value, 1})
+            return low.value;
+    }
+    return std::nullopt;
+}
+
+static std::optional<unsigned> intersects_selected_exec(const Inst &i, const State &s) {
+    if (i.name == "s_and_b64" && (i.src[0] == 126 || i.src[1] == 126))
+        return selected_exec_definition(s, i.src[i.src[0] == 126 ? 1 : 0]);
+    return std::nullopt;
+}
+
 State transfer(const Inst &i, State s, bool wave64, bool graphics, bool heap_window, bool direct,
-                 bool narrow_wave64 = false, bool heap_tokens = false) {
+                 bool narrow_wave64 = false, bool heap_tokens = false, bool pixel_exec_masks = false) {
     auto set = [&](unsigned n, Symbol v) {
         if (n >= s.size())
             refuse(i.pc, "invalid SGPR");
@@ -870,6 +892,10 @@ State transfer(const Inst &i, State s, bool wave64, bool graphics, bool heap_win
         const bool tagged = graphics && dst != gfx1013::reg::vcc_lo;
         set(dst, tagged ? Symbol{Symbol::Type::lane_mask,i.pc,0} : Symbol{});
         if (wave64) set(dst + 1, tagged ? Symbol{Symbol::Type::lane_mask,i.pc,1} : Symbol{});
+    } else if (pixel_exec_masks && i.dst <= 104 && !(i.dst & 1) &&
+               (selects_exec_or_zero(i) || intersects_selected_exec(i, s))) {
+        set(i.dst,{Symbol::Type::selected_exec,i.pc,0});
+        set(i.dst+1,{Symbol::Type::selected_exec,i.pc,1});
     } else if (graphics && i.name == "s_cselect_b64" && i.dst <= 104 && !(i.dst & 1) &&
                (i.src[0] == gfx1013::operand::int_neg_first || i.src[0] == gfx1013::operand::zero) && (i.src[1] == gfx1013::operand::int_neg_first || i.src[1] == gfx1013::operand::zero)) {
         set(i.dst,{Symbol::Type::uniform_mask,i.pc,0});
@@ -1135,7 +1161,7 @@ void trace_symbols(Program &p, unsigned entry, const State &initial, Step step, 
     }
 }
 Program parse(const string &code, unsigned entry, const State &initial, bool graph, bool graphics=false, bool wave64=false, bool fixed_vertex=false,
-              bool heap_window=false, bool narrow_wave64=false, bool heap_tokens=false) {
+              bool heap_window=false, bool narrow_wave64=false, bool heap_tokens=false, bool pixel_exec_masks=false) {
     Program p;
     p.graphics_wave64 = graphics && wave64;
     if ((entry & 3) || entry >= code.size() || code.size() > 1u << 20)
@@ -1174,7 +1200,7 @@ Program parse(const string &code, unsigned entry, const State &initial, bool gra
         }
     }
     trace_symbols(p, entry, initial, [&](const Inst &i, const State &state) {
-        return transfer(i, state, wave64, graphics, heap_window, graph, narrow_wave64, heap_tokens);
+        return transfer(i, state, wave64, graphics, heap_window, graph, narrow_wave64, heap_tokens, pixel_exec_masks);
     }, [&](const Inst &i, const auto &merge) {
         if (i.branch()) {
             auto t = p.at.find(i.target());

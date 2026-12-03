@@ -79,3 +79,25 @@ and exports the bitcast result through POS0.x.
 `python -B tests/native_direct_mesh_check.py <compile_dxil.exe> <dxc dir>`
 or `ctest --preset release --no-tests=error -R '^native_direct'`.
 
+
+## Mesh median and base-2 exponentiation
+
+The mesh vector ALU admits VOP3 `v_med3_f32` and VOP1 or VOP3
+`v_exp_f32` through the shared direct float ALU. The median path tests
+all three inputs for NaN and selects the folded FMin result in that case.
+When all operands are numeric it uses the median expression. The
+exponent uses DXIL Exp (opcode 21), which evaluates a base-2 power. Both
+operations accept source abs and neg in their valid encoded positions.
+
+Clamp, omod, op_sel, SDWA and DPP stay refused. The wide exponent also
+refuses nonzero unused source fields and modifiers on unused operands.
+The fixture evaluates the DXIL feeding the position export. It covers a
+NaN in each median operand, multiple NaNs, infinities, and positive and
+negative exponents.
+
+```powershell
+ctest --preset pr --no-tests=error -R '^native_mesh_med3_exp_ir$'
+```
+
+The [mesh census](https://github.com/R0Y00/Xbox2Windows/issues/3703#issuecomment-7368154618)
+reports 67 first refusals at the median and 23 at the exponent.

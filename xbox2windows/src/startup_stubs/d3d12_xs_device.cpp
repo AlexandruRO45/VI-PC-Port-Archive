@@ -100,6 +100,9 @@
 #include "startup_stubs/xmem_section_buffer.h"
 #include "native_buffer_store_view.h"
 #include "native_compute_output.h"
+// Stage-copy helpers used by d3d12_capture.inl. d3d12_xs_device_obj does not define
+// X2W_NATIVE_SHADERS, so this include stays outside that block.
+#include "mesh57_alloc.h"
 #ifdef X2W_NATIVE_SHADERS  // d3d12_xs_shim only: the C++ shader compiler (startup_stubs/d3d12_compute_dispatch.inl)
 #include "gfx1013_compute_native.h"
 #include "gfx1013_pixel.h"
@@ -198,6 +201,8 @@ struct IndirectGraphicsPipeline {
     const std::vector<RootParameter>* guest_root_params{};
     UINT cached_srv_root = UINT_MAX;
     UINT constant_guest = UINT_MAX; // Single MS b0 mapped from this guest root under a deferred signature.
+    // Opt-in derived mesh: constant_guest names one guest constant block, and the guest root is not heap indexed.
+    bool plain_constants = false;
     // Slot 86 heap-buffer profile: the resource-heap slots [first, first + count) the desktop stages may index
     // (mesh86_cache.inl), and the type they read every slot as ('f', 'u' or 'i'). A count of 0 means the root
     // indexes no heap.
@@ -4397,9 +4402,15 @@ bool cached_mesh_attachments_match(const Pass& pass)
 bool cached_mesh_root_matches(const Pass& pass)
 {
     const auto& pso = pass.indirect_graphics;
-    return pass.root && pass.root == pso.guest_root_params &&
-           (pass.root_heap_flags != 0) ==
-               (pso.constant_guest != UINT_MAX || pso.cached_heap_count != 0 || bool(pso.texture_map_root));
+    if (!pass.root || pass.root != pso.guest_root_params)
+        return false;
+    const bool expects_heap = pso.constant_guest != UINT_MAX || pso.cached_heap_count != 0 || bool(pso.texture_map_root);
+    if ((pass.root_heap_flags != 0) == expects_heap)
+        return true;
+    // Opt-in derived mesh: one guest constant block, and the guest root is not heap indexed.
+    // Slot 86 heap or texture-map bindings are not relaxed here.
+    return pso.plain_constants && pass.root_heap_flags == 0 && pso.constant_guest != UINT_MAX &&
+           pso.cached_heap_count == 0 && !pso.texture_map_root;
 }
 
 enum { indirect_forwarded, indirect_graphics_pipeline, indirect_compute_pipeline, indirect_placeholder, indirect_other,
@@ -4697,6 +4708,13 @@ bool root_srv_at_draw()
 }
 LONG root_srv_copies_skipped, root_srv_copies_made;
 
+#ifdef X2W_NATIVE_SHADERS
+const char* derive_slot57_mesh(Wrapper* pipeline, Pass& pass, const D3D12_BLEND_DESC* blend_override = nullptr,
+                                const PipelineInfo* source = nullptr);
+const char* derive_slot55_mesh(Wrapper* pipeline, Pass& pass);
+void record_mesh57_derive(const char* reason, Wrapper* pipeline, const PipelineInfo* info, int list_type);
+void log_mesh57_derive_census();
+#endif
 // X2W_MESH86_PRESENT_TRACE=1 or X2W_D3D12_TRACE_DIRECT_MESH=1: bounded (48 rows per stage) correlation of a
 // recording that holds a slot 86 DrawMesh, reported at record, Close, reset and queue submission so one draw's
 // PSO, group counts and recording ID can be matched across the four. Off by default: no allocation, readback,
@@ -4835,6 +4853,40 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
         if (indexed) bytes = sizeof(D3D12_DRAW_INDEXED_ARGUMENTS);
         else if (mesh) bytes = sizeof(D3D12_DISPATCH_MESH_ARGUMENTS);
         else bytes = sizeof(D3D12_DRAW_ARGUMENTS);
+#ifdef X2W_NATIVE_SHADERS
+        // Opt-in for one slot 57 shape. Every DispatchMesh is counted here when the switch is on,
+        // including calls that never enter derivation. Draws stay on the refusal below.
+        if (mesh && x2w_local::env_on("X2W_MESH57_DERIVE_STATE")) {
+            const PipelineInfo* derived_info = pass.pipeline ? pipeline_info(pass.pipeline) : nullptr;
+            const char* skip = nullptr;
+            if (type != D3D12_COMMAND_LIST_TYPE_DIRECT)
+                skip = "not a direct list";
+            else if (!pass.pipeline)
+                skip = "no pipeline bound";
+            else if (pass.pipeline->own().real)
+                skip = "desktop pipeline already set";
+            else if (pass.indirect_graphics.cached_mesh)
+                skip = "cached mesh stage";
+            else if (!derived_info)
+                skip = "no pipeline record";
+            else if (pass.pipeline->own().mesh86_key || derived_info->path == 86)
+                skip = "pipeline is slot 86";
+            else if (derived_info->path != 57 && derived_info->path != 55)
+                skip = "pipeline is not slot 57";
+            const bool slot55 = !skip && derived_info && derived_info->path == 55;
+            if (skip) {
+                record_mesh57_derive(skip, pass.pipeline, derived_info, static_cast<int>(type));
+            } else if (const char* why = slot55 ? derive_slot55_mesh(pass.pipeline, pass)
+                                                : derive_slot57_mesh(pass.pipeline, pass)) {
+                record_mesh57_derive(why, pass.pipeline, derived_info, static_cast<int>(type));
+            } else if (pass.pipeline->own().real) {
+                pass.indirect_graphics = pass.pipeline->own().indirect_graphics;
+                record_mesh57_derive("forwarded", pass.pipeline, pipeline_info(pass.pipeline), static_cast<int>(type));
+            } else {
+                record_mesh57_derive("derivation produced no pipeline", pass.pipeline, derived_info, static_cast<int>(type));
+            }
+        }
+#endif
         if (type != D3D12_COMMAND_LIST_TYPE_DIRECT || (!translated && (!pass.indirect_graphics.root ||
             (pass.indirect_graphics.constant_guest == UINT_MAX &&
                 (pass.indirect_graphics.texture_map_root ? pass.indirect_graphics.texture_map_guest_root :
@@ -9309,6 +9361,9 @@ HRESULT __stdcall queue_present(Wrapper* self, UINT planes, const void* plane_pa
             if (n == start) n += std::snprintf(line + n, sizeof(line) - n, " 0");
         }
         log("%s", line);
+#ifdef X2W_NATIVE_SHADERS
+        log_mesh57_derive_census();
+#endif
     }
     if (render_mode() && frame % 300 == 0) {
         // Which command-list slots the title called in the last 300 frames, per frame.

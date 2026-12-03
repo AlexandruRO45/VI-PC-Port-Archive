@@ -2069,9 +2069,26 @@ struct DirectCompute {
                     const auto success = ir.value("icmp eq i32 " + observed + ", " + old);
                     ir.body << "  br i1 " << success << ", label %dsDone" << label << ", label %" << retry
                             << "\n";
+                } else if (op.subtract) {
+                    // The RTX 5080 driver rejects TGSM atomic add with a negated
+                    // operand. Subtract from the observed word and retry until
+                    // the compare-exchange commits, including across wraparound.
+                    const auto retry = "dsSubRetry" + label;
+                    const auto done = "dsSubDone" + label;
+                    const auto observed = "%dsSubObserved" + label;
+                    ir.body << "  br label %" << retry << "\n" << retry << ":\n";
+                    const auto old = ir.value("phi i32 [ 0, %ds" + label + " ], [ " +
+                                              observed + ", %" + retry + " ]");
+                    const auto replacement = ir.binary("sub", old, data);
+                    const auto exchanged = ir.value("cmpxchg i32 addrspace(3)* " + ptr + ", i32 " + old +
+                                                    ", i32 " + replacement + " monotonic monotonic");
+                    ir.body << "  " << observed << " = extractvalue { i32, i1 } " << exchanged << ", 0\n";
+                    const auto success = ir.value("extractvalue { i32, i1 } " + exchanged + ", 1");
+                    ir.body << "  br i1 " << success << ", label %" << done << ", label %" << retry
+                            << "\n" << done << ":\n";
+                    if (op.return_old)
+                        write(256 + op.destination, old);
                 } else if (op.atomic_ir) {
-                    if (op.subtract)
-                        data = ir.binary("sub", "0", data);
                     auto old = ir.value(string("atomicrmw ") + op.atomic_ir + " i32 addrspace(3)* " + ptr +
                                         ", i32 " + data + " monotonic");
                     if (op.return_old)

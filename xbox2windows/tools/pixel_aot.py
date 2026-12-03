@@ -703,6 +703,32 @@ float div_fmas32_clamp(float s0, float s1, float s2, bool cond) {
 """
 
 
+DIV_FIXUP_HELPERS = """// v_div_fixup_f32: RDNA 2 ISA 12.12 opcode 351. S0 is the quotient, S1 the denominator and
+// S2 the numerator. Every rule is evaluated on the raw 32-bit words; the result is a word.
+// Priority: Quiet(S2), Quiet(S1), 0/0, inf/inf, (S1 zero or S2 inf) -> signed infinity,
+// (S1 inf or S2 zero) -> signed zero, exponent(S2) - exponent(S1) < -150 -> signed zero,
+// else sign(S1) ^ sign(S2) | abs(S0). The -150 rule and this order are the ISA pseudocode.
+uint div_fixup32(uint s0, uint s1, uint s2) {
+    uint m0 = s0 & 0x7fffffffu;
+    uint m1 = s1 & 0x7fffffffu;
+    uint m2 = s2 & 0x7fffffffu;
+    uint sign_out = (s1 ^ s2) & 0x80000000u;
+    // S2 is the numerator, so a NaN numerator takes priority over a NaN denominator.
+    if (m2 > 0x7f800000u) return s2 | 0x00400000u;           // Quiet(S2)
+    if (m1 > 0x7f800000u) return s1 | 0x00400000u;           // Quiet(S1)
+    if (m1 == 0u && m2 == 0u) return 0xffc00000u;            // 0/0
+    if (m1 == 0x7f800000u && m2 == 0x7f800000u) return 0xffc00000u;  // inf/inf
+    // S1 is the denominator and S2 the numerator: x/0 and inf/y are infinite.
+    if (m1 == 0u || m2 == 0x7f800000u) return sign_out | 0x7f800000u;
+    // x/inf and 0/y are signed zero.
+    if (m1 == 0x7f800000u || m2 == 0u) return sign_out;
+    // ISA page 180: exponent(S2) - exponent(S1) < -150 underflows to signed zero.
+    if (int(m2 >> 23) - int(m1 >> 23) < -150) return sign_out;
+    return sign_out | m0;                                    // abs(S0) under the divide sign
+}
+"""
+
+
 def registers(first, last, count):
     first, last = int(first), int(last)
     if last - first + 1 != count:
@@ -3746,6 +3772,113 @@ def cvt_f32_f64_exact_bits(low, high):
     if cvt_f64_f32_words(bits) != (low, high):
         raise ValueError(f"v_cvt_f32_f64 source 0x{high:08x}{low:08x} requires rounding")
     return bits
+
+
+def round_half_even_shift(value, shift):
+    """Round value / 2**shift to nearest even, on non-negative integers."""
+    if shift <= 0:
+        return value << -shift
+    quotient = value >> shift
+    remainder = value & ((1 << shift) - 1)
+    half = 1 << (shift - 1)
+    if remainder > half or (remainder == half and quotient & 1):
+        quotient += 1
+    return quotient
+
+
+def cvt_f32_f64_rne_bits(low, high):
+    """Return the binary32 bits of the binary64 words (low, high), rounding to nearest even, or raise ValueError.
+
+    The narrowing is integer arithmetic on the sign, the exponent and the 53-bit significand, so it does not read
+    the host rounding mode. A normal result keeps the top 24 bits of the significand with ties to even, and a carry
+    out of the significand moves the exponent. A finite value above the largest binary32 rounds to a signed
+    infinity, and a value below half of the smallest binary32 subnormal rounds to a signed zero. A nonzero
+    subnormal binary32 result is refused because the binary32 denormal mode (MODE[5:4]) has no declared profile in
+    this translator; the class of the result does not depend on which MODE field governs binary64. A NaN or an
+    infinity is refused ("is not finite"), as the exact helper refuses it. Signed zeros keep their sign.
+    """
+    sign = high >> 31
+    exponent = (high >> 20) & 0x7ff
+    fraction = ((high & 0xfffff) << 32) | low
+    if exponent == 0x7ff:
+        raise ValueError(f"v_cvt_f32_f64 source 0x{high:08x}{low:08x} is not finite")
+    if exponent == 0:
+        if fraction == 0:
+            return sign << 31
+        # Normalise a binary64 subnormal: the significand is 53 bits wide and the value is m * 2**power.
+        shift = 53 - fraction.bit_length()
+        significand, power = fraction << shift, -1074 - shift
+    else:
+        significand, power = (1 << 52) | fraction, exponent - 1023 - 52
+    binary_exponent = power + 52  # floor(log2(value)), because the significand has 53 bits
+    if binary_exponent >= -126:
+        # The normal binary32 unit is 2**(binary_exponent - 23); the significand is 53 bits, so drop 29.
+        rounded = round_half_even_shift(significand, 29)
+        if rounded == 1 << 24:
+            rounded >>= 1
+            binary_exponent += 1
+        if binary_exponent > 127:
+            return (sign << 31) | 0x7f800000
+        return (sign << 31) | ((binary_exponent + 127) << 23) | (rounded - (1 << 23))
+    # Below the normal range the binary32 unit is 2**-149.
+    rounded = round_half_even_shift(significand, -149 - power)
+    if rounded == 0:
+        return sign << 31
+    if rounded >= 1 << 23:
+        return (sign << 31) | (1 << 23)  # rounded up to the smallest normal
+    raise ValueError(f"v_cvt_f32_f64 source 0x{high:08x}{low:08x} is a subnormal binary32")
+
+
+def cvt_int_f64_bits(kind, low, high):
+    """Return the 32-bit truncation of the binary64 words (low, high), or raise ValueError.
+
+    The conversion truncates toward zero, as v_cvt_i32_f64 and v_cvt_u32_f64 do. A NaN or an infinity is refused,
+    and so is a truncated value outside -2**31..2**31-1 (i32) or 0..2**32-1 (u32); the lowering does not choose a
+    saturation rule. The sign of a zero result is lost, as the destination is an integer word.
+    """
+    if (high >> 20) & 0x7ff == 0x7ff:
+        raise ValueError(f"v_cvt_{kind}_f64 source is not finite")
+    value, = struct.unpack("<d", struct.pack("<II", low, high))
+    result = math.trunc(value)
+    low_bound, high_bound = (-0x80000000, 0x7fffffff) if kind == "i32" else (0, 0xffffffff)
+    if not low_bound <= result <= high_bound:
+        raise ValueError(f"v_cvt_{kind}_f64 source {value!r} is out of range")
+    return result & 0xffffffff
+
+
+def f64_conversion_source(token, scalar, vector, pending, sample_dest, known_ssa_bits, f64_words, *, encoding):
+    """Return the record of a binary64 conversion source, or raise ValueError.
+
+    A VGPR pair carries the record stored on both words by f64_words; when it carries none, both words may be
+    statically known (known_ssa_bits), which gives ("static", low, high). The _e64 encoding also takes an aligned
+    SGPR pair whose two words are tracked integers. A literal, an inline constant, a one-register or malformed
+    range, a pair with a pending or sample destination word, a pair with one overwritten or unproven word, a pair
+    of two different records and an unproven register are refused.
+    """
+    if pair := re.fullmatch(r"v\[(0|[1-9]\d*):(0|[1-9]\d*)\]", token):
+        first, last = int(pair[1]), int(pair[2])
+        if last != first + 1 or first > 254:
+            raise ValueError(f"Invalid binary64 source pair: {token}")
+        names = (f"v{first}", f"v{last}")
+        if any(name in pending or name in sample_dest for name in names):
+            raise ValueError(f"Unproven binary64 source {token}")
+        low_word, high_word = (f64_words.get(vector.get(name)) for name in names)
+        if (low_word is not None and high_word is not None and low_word[0] == high_word[0]
+                and (low_word[1], high_word[1]) == (0, 1)):
+            return low_word[0]
+        values = [known_ssa_bits.get(vector.get(name)) for name in names]
+        if all(value is not None for value in values):
+            return ("static", values[0] & 0xffffffff, values[1] & 0xffffffff)
+        raise ValueError(f"Unproven binary64 source {token}")
+    if encoding == "e64" and re.fullmatch(r"s\[\d+:\d+\]", token):
+        names = sgpr_pair(token)
+        if any(name in pending for name in names):
+            raise ValueError(f"Unproven binary64 source {token}")
+        values = [scalar.get(name) for name in names]
+        if all(type(value) is int for value in values):
+            return ("static", values[0] & 0xffffffff, values[1] & 0xffffffff)
+        raise ValueError(f"Unproven binary64 source {token}")
+    raise ValueError(f"Invalid binary64 source pair: {token}")
 
 
 def cvt_f64_f32_source_bits(base, scalar, vector, pending, sample_dest, known_ssa_bits):
@@ -8453,14 +8586,15 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
             lines.append(f"    precise float alu{i}l = asfloat(ld{i}.x);")
             lines.append(f"    precise float alu{i}h = asfloat(ld{i}.y);")
             vector[names[0]], vector[names[1]] = f"alu{i}l", f"alu{i}h"
-        elif m := match(r"v_cvt_f64_(i32|u32)(?:_e32)? v\[(0|[1-9]\d*):(0|[1-9]\d*)\], ([^,\s]+)"):
+        elif m := match(r"v_cvt_f64_(i32|u32)(?:_e32|_e64)? v\[(0|[1-9]\d*):(0|[1-9]\d*)\], ([^,\s]+)"):
             # Exact 32-bit integer to binary64 conversion into a VGPR pair v[d:d+1]. Every 32-bit integer is
             # representable, so there is no rounding: the two binary64 words are built from uint operations (sign,
             # exponent 1023 + the index of the highest set bit, the bits below it shifted to the top of the 52-bit
             # fraction) and no HLSL double is used. Zero gives +0.0 (both words 0); INT_MIN gives 0xc1e00000_00000000.
-            # Only the unmodified VOP1 forms are lowered (plain and _e32, as LLVM 15 prints them); an _e64 suffix, clamp,
-            # omod, DPP and SDWA are left to the fall-through. The source is read before the pair is written. The two
-            # words are ordinary numeric registers, including for the supported binary64 comparisons.
+            # Only the unmodified VOP1 forms (plain and _e32, as LLVM 15 prints them) and the unmodified VOP3 (_e64)
+            # form are lowered; clamp, omod, a source modifier, DPP and SDWA are left to the fall-through. The source
+            # is read before the pair is written. The two words are ordinary numeric registers, including for the
+            # supported binary64 comparisons.
             kind, first, last, src = m.groups()
             first, last = int(first), int(last)
             names = (f"v{first}", f"v{last}")
@@ -8515,64 +8649,49 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
             lines.append(f"    precise float alu{i}h = asfloat({high}u);")
             vector[names[0]], vector[names[1]] = f"alu{i}l", f"alu{i}h"
             f64_words[f"alu{i}l"], f64_words[f"alu{i}h"] = (("static", low, high), 0), (("static", low, high), 1)
-        elif m := match(r"v_cvt_(i32|u32)_f64(?:_e32)? (v\d+), v\[(0|[1-9]\d*):(0|[1-9]\d*)\]"):
-            # Binary64 to 32-bit integer, for a pair whose provenance is proven (f64_words); no HLSL double is used.
-            # Accepted: the pair of v_cvt_f64_i32 read by v_cvt_i32_f64 and the pair of v_cvt_f64_u32 read by
-            # v_cvt_u32_f64 (every 32-bit integer is exact in binary64, so the round trip returns the source word),
-            # and the pair of v_cvt_f64_f32 of a static source, truncated toward zero here in Python when the value is
-            # finite and the truncated result fits the destination. Both words must carry the same record, the low
-            # word as word 0 and the high word as word 1. Cross-signedness, NaN, infinity, out-of-range values, a
-            # pair of unknown provenance (raw constants, runtime registers) and a pair with one overwritten word are
-            # refused; so are the _e64 spelling and every modifier, which fall through to the unsupported error.
-            kind, dst, first, last = m.groups()
-            first, last = int(first), int(last)
-            names = (f"v{first}", f"v{last}")
-            if (mask != "entry" or last != first + 1 or last > 255 or int(dst[1:]) > 255 or dst in sample_dest
-                    or any(name in sample_dest or name in pending for name in names)):
+        elif m := match(r"v_cvt_(i32|u32)_f64(_e32|_e64)? (v\d+), ([^,\s]+)"):
+            # Binary64 to 32-bit integer, for a pair whose value is proven; no HLSL double is used. Accepted: the pair
+            # of v_cvt_f64_i32 read by v_cvt_i32_f64 and the pair of v_cvt_f64_u32 read by v_cvt_u32_f64 (every
+            # 32-bit integer is exact in binary64, so the round trip returns the source word), and a pair whose two
+            # words are statically known (f64_words provenance or known_ssa_bits, or an aligned SGPR pair of tracked
+            # integers in the VOP3 spelling). A static value is truncated toward zero here in Python when it is finite
+            # and the truncated result fits the destination. Cross-signedness of a v_cvt_f64_* pair, NaN, infinity,
+            # out-of-range values, a pair of unknown provenance (runtime registers) and a pair with one overwritten
+            # word are refused; so are modifiers, clamp and omod, which fall through to the unsupported error.
+            kind, suffix, dst, src = m.groups()
+            encoding = "e64" if suffix == "_e64" else "e32"
+            if (mask != "entry" or int(dst[1:]) > 255 or dst in sample_dest):
                 raise ValueError("Invalid binary64 to 32-bit integer conversion")
-            low_word, high_word = (f64_words.get(vector.get(name)) for name in names)
-            if (low_word is None or high_word is None or low_word[0] != high_word[0]
-                    or (low_word[1], high_word[1]) != (0, 1)):
-                raise ValueError(f"Unproven binary64 source v[{first}:{last}] at v_cvt_{kind}_f64")
-            record = low_word[0]
+            record = f64_conversion_source(src, scalar, vector, pending, sample_dest, known_ssa_bits, f64_words,
+                                           encoding=encoding)
             if record[0] == "static":
-                value = struct.unpack("<d", struct.pack("<II", record[1], record[2]))[0]
-                if not math.isfinite(value):
-                    raise ValueError(f"v_cvt_{kind}_f64 source is not finite")
-                result = math.trunc(value)
-                if not (-0x80000000 if kind == "i32" else 0) <= result <= (0x7fffffff if kind == "i32" else 0xffffffff):
-                    raise ValueError(f"v_cvt_{kind}_f64 source {value!r} is out of range")
-                expression = f"{result & 0xffffffff}u"
+                expression = f"{cvt_int_f64_bits(kind, record[1], record[2])}u"
             elif record[0] != kind:
                 raise ValueError(f"v_cvt_{kind}_f64 of a v_cvt_f64_{record[0]} pair is not a supported round trip")
             else:
                 expression = record[1]
             lines.append(f"    precise float alu{i} = asfloat({expression});")
             vector[dst] = f"alu{i}"
-        elif m := match(r"v_cvt_f32_f64(?:_e32)? (v\d+), v\[(0|[1-9]\d*):(0|[1-9]\d*)\]"):
-            # Binary64 to binary32 narrowing, for the pair of a v_cvt_f64_f32 of a static source only (a record
-            # ("static", low, high) on both words, the low word as word 0 and the high word as word 1), and only when the
-            # value is exactly a normal binary32 or a signed zero (cvt_f32_f64_exact_bits: narrowed and widened again it
-            # returns the same words). The result is that binary32 word, computed here and emitted as a constant, so no
-            # HLSL double is used and neither the rounding mode nor the denorm mode is read. Infinities, NaNs,
-            # subnormals, a value that would need rounding, a pair of integer origin (v_cvt_f64_i32 or v_cvt_f64_u32,
-            # even where the integer would fit), a pair of unknown provenance, a pair with one overwritten word or
-            # words of different pairs, the _e64 spelling and every modifier are refused (the last fall through to the
-            # unsupported error). Which MODE field governs the binary64 narrowing is not decided here.
-            dst, first, last = m.groups()
-            first, last = int(first), int(last)
-            names = (f"v{first}", f"v{last}")
-            if (mask != "entry" or last != first + 1 or last > 255 or int(dst[1:]) > 255 or dst in sample_dest
-                    or any(name in sample_dest or name in pending for name in names)):
+        elif m := match(r"v_cvt_f32_f64(_e32|_e64)? (v\d+), ([^,\s]+)"):
+            # Binary64 to binary32 narrowing, for a statically known pair only (a record ("static", low, high) from
+            # f64_words, two known words or an aligned SGPR pair of tracked integers). The result is rounded to
+            # nearest even in integer arithmetic and emitted as a constant, so no HLSL double is used and neither the
+            # rounding mode nor the denorm mode is read. A finite value above the largest binary32 rounds to a signed
+            # infinity; a value below half of the smallest binary32 subnormal rounds to a signed zero. Infinities,
+            # NaNs, a nonzero subnormal binary32 result (the denormal mode has no declared profile), a pair of integer
+            # origin (v_cvt_f64_i32 or v_cvt_f64_u32, whose value is not statically known), a pair of unknown
+            # provenance, a pair with one overwritten word or words of different pairs, and every modifier, clamp and
+            # omod are refused (the last fall through to the unsupported error). Which MODE field governs binary64 is
+            # not decided here.
+            suffix, dst, src = m.groups()
+            encoding = "e64" if suffix == "_e64" else "e32"
+            if (mask != "entry" or int(dst[1:]) > 255 or dst in sample_dest):
                 raise ValueError("Invalid binary64 to binary32 conversion")
-            low_word, high_word = (f64_words.get(vector.get(name)) for name in names)
-            if (low_word is None or high_word is None or low_word[0] != high_word[0]
-                    or (low_word[1], high_word[1]) != (0, 1)):
-                raise ValueError(f"Unproven binary64 source v[{first}:{last}] at v_cvt_f32_f64")
-            record = low_word[0]
+            record = f64_conversion_source(src, scalar, vector, pending, sample_dest, known_ssa_bits, f64_words,
+                                           encoding=encoding)
             if record[0] != "static":
                 raise ValueError(f"v_cvt_f32_f64 of a v_cvt_f64_{record[0]} pair (integer origin) is not supported")
-            lines.append(f"    precise float alu{i} = asfloat({cvt_f32_f64_exact_bits(record[1], record[2])}u);")
+            lines.append(f"    precise float alu{i} = asfloat({cvt_f32_f64_rne_bits(record[1], record[2])}u);")
             vector[dst] = f"alu{i}"
         elif m := match(r"v_(ceil|floor|trunc|rndne|fract)_f64(?:_e32|_e64)? "
                         r"v\[(0|[1-9]\d*):(0|[1-9]\d*)\], ([^,\s]+)(.*)"):
@@ -9884,6 +10003,27 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
             expr = f"{func}({values[0]}, {values[1]}, {values[2]}, {condition[1]})"
             vector[dst] = f"alu{i}"
             lines.append(f"    precise float alu{i} = {expr};")
+        elif line.startswith("v_div_fixup_f32"):
+            # Plain VOP3A only. The ISA names S0 the quotient, S1 the denominator and S2 the
+            # numerator; its special cases are evaluated in div_fixup32 on the raw words. Source
+            # modifiers, clamp, omod, op_sel, DPP, SDWA, literals and inline constants stay
+            # unmodelled here, as does a write outside the entry mask or over a pending sample.
+            m = match(r"v_div_fixup_f32(?:_e64)? (v\d+), ([vs]\d+), ([vs]\d+), ([vs]\d+)")
+            if m is None:
+                raise ValueError("Unsupported v_div_fixup_f32 modifiers or operand spelling")
+            dst, *tokens = m.groups()
+            if mask != "entry" or not 0 <= int(dst[1:]) <= 255:
+                raise ValueError("Invalid v_div_fixup_f32 operation")
+            if dst in sample_dest:
+                raise ValueError("Write overlaps an outstanding sample")
+            for token in tokens:
+                limit = 255 if token.startswith("v") else 105
+                if not 0 <= int(token[1:]) <= limit:
+                    raise ValueError(f"Register out of range: {token}")
+            words = [f"asuint({fp_operand(t, scalar, vector, pending, sample_dest)})" for t in tokens]
+            helpers.add("div_fixup32")
+            vector[dst] = f"alu{i}"
+            lines.append(f"    precise float alu{i} = asfloat(div_fixup32({words[0]}, {words[1]}, {words[2]}));")
         elif m := match(r"v_dot2c_f32_f16 (v\d+), ([^,\s]+), ([^,\s]+)"):
             # VOP2 packed binary16 dot product with an in-place binary32 accumulator (AMD RDNA 2 ISA, VOP2
             # opcode 0x02; LLVM 15 V_DOT2C_F32_F16).  The direct compute model reads both halves, evaluates
@@ -10790,6 +10930,8 @@ def lower(instructions, texture_sgpr, interp_sgpr, sampler, constant_descriptor=
         defs = [body for name, body in SALU_HELPERS.items() if name in helpers]
         if "div_fmas32" in helpers:
             defs.append(DIV_FMAS_HELPERS)
+        if "div_fixup32" in helpers:
+            defs.append(DIV_FIXUP_HELPERS)
         if helpers & {"cvt_u32_f32", "cvt_i32_f32"}:
             defs.append((Path(__file__).resolve().parents[1] / "src/ffx_float_to_int.hlsli").read_text())
         lines[:0] = defs

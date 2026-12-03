@@ -204,6 +204,14 @@ SUPPORTED_INSTRUCTIONS_REGEX = [
     r"v_cvt_off_f32_i4(?:_e32|_e64)?\s+v\d+,\s+(?:[vs]\d+|0x[0-9a-f]{1,8}|\d+)(?:\s+clamp)?",
     r"v_cvt_f32_(?:u32|i32)_e32\s+v\d+,\s+(?:[vs]\d+|0x[0-9a-f]{1,8}|-?\d+)",
     r"v_cvt_f32_(?:u32|i32)_e64\s+v\d+,\s+(?:[vs]\d+|0x[0-9a-f]{1,8}|-?\d+)(?:\s+clamp)?",
+    # The binary64 VOP3 conversions: the integer widenings take a 32-bit integer source; the integer and binary32
+    # narrowings take a VGPR pair (and an aligned SGPR pair only in the _e64 spelling). pixel_aot checks the pair
+    # ranges and that the source is statically proven, so a scanner match can still fail lowering.
+    rf"v_cvt_f64_(?:i32|u32)(?:_e32|_e64)?\s+v\[\d+:\d+\],\s+{INTEGER_SOURCE}",
+    r"v_cvt_(?:i32|u32)_f64(?:_e32)?\s+v\d+,\s+v\[\d+:\d+\]",
+    r"v_cvt_(?:i32|u32)_f64_e64\s+v\d+,\s+(?:v\[\d+:\d+\]|s\[\d+:\d+\])",
+    r"v_cvt_f32_f64(?:_e32)?\s+v\d+,\s+v\[\d+:\d+\]",
+    r"v_cvt_f32_f64_e64\s+v\d+,\s+(?:v\[\d+:\d+\]|s\[\d+:\d+\])",
     r"v_ldexp_f32(?:_e64)?\s+v\d+,\s+[^,]+,\s+[^,]+?(?:\s+clamp)?",
     # The binary64 minimum, maximum and ldexp forms of the direct compute path. Only register pairs are
     # accepted; v_ldexp_f64 additionally needs a statically proven integer exponent, which this syntactic
@@ -226,6 +234,7 @@ SUPPORTED_INSTRUCTIONS_REGEX = [
     # the selectors and source operands, so a scanner match can still fail lowering.
     r"v_fma_mix(?:_f32|lo_f16|hi_f16)\s+v\d+,\s+.+",
     r"v_div_fmas_f32(?:_e64)?\s+v\d+,\s+[^,\s]+,\s+[^,\s]+,\s+[^,\s]+(?:\s+clamp)?",
+    r"v_div_fixup_f32(?:_e64)?\s+v\d+,\s+[vs]\d+,\s+[vs]\d+,\s+[vs]\d+",
     r"(?:v_dot2_f32_f16|v_dot2_i32_i16|v_dot2_u32_u16|v_dot4_i32_i8|v_dot4_u32_u8|v_dot8_i32_i4|v_dot8_u32_u4)\s+v\d+,\s+.+",
     r"v_cvt_pkrtz_f16_f32_e32\s+v\d+,\s+v\d+,\s+v\d+",
     r"v_cvt_u32_f32_e32 v\d+, (?:[vs]\d+|0x[0-9a-f]{1,8})",
@@ -510,7 +519,7 @@ KNOWN_RDNA2_BASE_OPCODES = {
     "v_add_u32", "v_sub_u32", "v_subrev_u32", "v_addc_co_u32", "v_subb_co_u32", "v_subbrev_co_u32",
     "v_mac_f32", "v_fmac_f32", "v_fmamk_f32", "v_fmaak_f32", "v_madmk_f32", "v_madak_f32",
     # VOP3
-    "v_fma_f32", "v_fma_f16", "v_mad_f32", "v_div_scale_f32", "v_div_fmas_f32", "v_bfi_b32",
+    "v_fma_f32", "v_fma_f16", "v_mad_f32", "v_div_scale_f32", "v_div_fmas_f32", "v_div_fixup_f32", "v_bfi_b32",
     "v_alignbit_b32", "v_alignbyte_b32",
     # VOP3P
     "v_pk_mad_i16", "v_pk_mul_lo_u16", "v_pk_add_i16", "v_pk_sub_i16",

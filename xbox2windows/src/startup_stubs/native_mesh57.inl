@@ -483,6 +483,9 @@ void prepare_native_mesh57(Wrapper* pipeline)
         if (depth_only) refuse("depth-only profile could not be opened");
         return note_mesh57_outcome(Mesh57Outcome::profile_open_failed);
     }
+    // A present profile keeps the reviewed gate even when its bytes do not match. The opt-in
+    // derivation below must not replace a file a person already supplied.
+    info->mesh57_reviewed_present = true;
     auto refusal = Mesh57Outcome::profile_exception;
     const auto profile_error = [&](Mesh57Outcome reason, const auto& message) {
         refusal = reason;
@@ -775,6 +778,520 @@ void prepare_native_mesh57(Wrapper* pipeline)
     } catch (const std::exception& e) {
         note_mesh57_outcome(refusal);
         log("x2w-render native slot57 mesh %016llx refused: %s", key, e.what());
+    }
+}
+
+// The directory of dxcompiler.dll and dxil.dll for this path alone. X2W_MESH57_DXC_DIR does not
+// turn on native translation for other programs. X2W_NATIVE_SHADERS remains a fallback so a run
+// that already set it can still compile this one pipeline.
+bool mesh57_derive_compiler_dir(wchar_t* sdk, DWORD capacity)
+{
+    DWORD length = GetEnvironmentVariableW(L"X2W_MESH57_DXC_DIR", sdk, capacity);
+    if (!length || length >= capacity)
+        length = GetEnvironmentVariableW(L"X2W_NATIVE_SHADERS", sdk, capacity);
+    return length && length < capacity;
+}
+
+// The wave mode and thread-group size for the derived mesh. The captured stage bytes do not say
+// either one: v_mbcnt_hi_u32_b32 and the 64-bit EXEC forms are valid in wave32 and assemble to the
+// same bytes in both modes. The operator declares them, as a reviewed profile does, with
+// X2W_MESH57_DERIVE_WAVE_SIZE and X2W_MESH57_DERIVE_THREADS. A missing or unparsable value is
+// zero, and the layout reader then refuses the derived path.
+x2w_startup::MeshDeclaredGroup mesh57_derive_declared_group()
+{
+    const auto number = [](const char* name) -> unsigned {
+        char text[16];
+        const DWORD length = GetEnvironmentVariableA(name, text, sizeof(text));
+        if (!length || length >= sizeof(text))
+            return 0;
+        unsigned value = 0;
+        for (DWORD i = 0; i < length; ++i) {
+            if (text[i] < '0' || text[i] > '9')
+                return 0;
+            value = value * 10 + static_cast<unsigned>(text[i] - '0');
+            if (value > 4096)
+                return 0;
+        }
+        return value;
+    };
+    return {number("X2W_MESH57_DERIVE_WAVE_SIZE"), number("X2W_MESH57_DERIVE_THREADS")};
+}
+
+// Same variant name prepare_native_mesh57 opens. Used when that function did not run because
+// X2W_NATIVE_SHADERS is unset. A present file keeps the reviewed gate; this path does not parse it.
+bool mesh57_reviewed_file_present(const PipelineInfo* info)
+{
+    if (!info || info->path != 57 || !info->fixed_ms || !info->fixed_ps || info->desc.size() != 0x300)
+        return false;
+    u64 fields[0x300 / sizeof(u64)];
+    std::memcpy(fields, info->desc.data(), sizeof(fields));
+    auto* root = as_wrapper(reinterpret_cast<const void*>(fields[0]));
+    if (!root || root->own().kind != root_signature_kind || fields[2] != info->state_a.size() ||
+        fields[4] != info->state_b.size())
+        return false;
+    std::vector<unsigned char> root_blob;
+    {
+        x2w_startup::ExclusiveNoteLock guard(note_lock);
+        const auto it = root_blobs().find(root);
+        if (it == root_blobs().end())
+            return false;
+        root_blob = it->second;
+    }
+    constexpr char revision[] = "x2w-startup-mesh-57-3";
+    const u64 key = fnv_part(root_blob, fnv_part(*info->fixed_ps, fnv_part(*info->fixed_ms,
+        fnv_bytes(revision, sizeof(revision) - 1))));
+    const auto normalized = x2w_startup::normalize_mesh57_descriptor(info->desc);
+    const auto variant = fnv_part(info->state_b, fnv_part(info->state_a, fnv_part(normalized, key)));
+    wchar_t path[MAX_PATH];
+    if (!cache_path(path, L"", variant, L".mesh57-state"))
+        return false;
+    std::ifstream file(std::filesystem::path(path), std::ios::binary);
+    return static_cast<bool>(file);
+}
+
+x2w_startup::Mesh57DeriveCensus mesh57_derive_census;
+SRWLOCK mesh57_derive_census_lock = SRWLOCK_INIT;
+
+std::uint32_t mesh57_derive_u32(std::size_t value)
+{
+    return value > 0xffffffffu ? 0xffffffffu : static_cast<std::uint32_t>(value);
+}
+
+x2w_startup::Mesh57DeriveSample mesh57_derive_sample(Wrapper* pipeline, const PipelineInfo* info, int list_type)
+{
+    x2w_startup::Mesh57DeriveSample sample;
+    sample.list_type = list_type;
+    if (!pipeline)
+        return sample;
+    sample.real = pipeline->own().real ? 1 : 0;
+    sample.mesh86 = pipeline->own().mesh86_key ? 1 : 0;
+    sample.key = known_pipeline_key(pipeline);
+    const PipelineInfo* base = info;
+    for (int depth = 0; base && base->path == 55 && base->base && depth < 8; ++depth)
+        base = pipeline_info(base->base);
+    if (base && base != info)
+        sample.base_path = base->path;
+    if (!info)
+        return sample;
+    sample.path = info->path;
+    sample.desc_bytes = mesh57_derive_u32(info->desc.size());
+    sample.mesh_bytes = info->fixed_ms ? mesh57_derive_u32(info->fixed_ms->size()) : 0;
+    sample.pixel_bytes = info->fixed_ps ? mesh57_derive_u32(info->fixed_ps->size()) : 0;
+    sample.state_a = mesh57_derive_u32(info->state_a.size());
+    sample.state_b = mesh57_derive_u32(info->state_b.size());
+    if (info->desc.size() >= 15 * sizeof(u64)) {
+        u64 words[15];
+        std::memcpy(words, info->desc.data(), sizeof(words));
+        sample.vertex_bytes = mesh57_derive_u32(static_cast<std::size_t>(words[10]));
+        sample.pixel_length = mesh57_derive_u32(static_cast<std::size_t>(words[6]));
+        sample.mesh_length = mesh57_derive_u32(static_cast<std::size_t>(words[14]));
+    }
+    if (info->path == 55) {
+        x2w_startup::Mesh57PatchNote notes[x2w_startup::Mesh57DeriveSample::patch_slots];
+        const auto scan = x2w_startup::mesh57_scan_slot55_patches(
+            info->desc.data(), info->desc.size(), notes, x2w_startup::Mesh57DeriveSample::patch_slots);
+        sample.patch_n = scan.notes;
+        for (int i = 0; i < scan.notes; ++i) {
+            sample.patch_tag[i] = notes[i].tag;
+            sample.patch_size[i] = notes[i].bytes;
+        }
+    }
+    const PipelineInfo* root_source = info;
+    for (int depth = 0; root_source && root_source->path == 55 && root_source->base && depth < 8; ++depth)
+        root_source = pipeline_info(root_source->base);
+    if (root_source && root_source->desc.size() >= sizeof(u64)) {
+        u64 root_bits = 0;
+        std::memcpy(&root_bits, root_source->desc.data(), sizeof(root_bits));
+        auto* root = as_wrapper(reinterpret_cast<const void*>(root_bits));
+        if (root && root->own().kind == root_signature_kind) {
+            sample.root_heap = root_heap_flags(root);
+            if (const auto* params = root_info(root)) {
+                sample.root_parameters = mesh57_derive_u32(params->size());
+                for (const auto& parameter : *params) {
+                    unsigned code = 255;
+                    if (parameter.type == D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE)
+                        code = 0;
+                    else if (parameter.type == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS)
+                        code = 1;
+                    else if (parameter.type == D3D12_ROOT_PARAMETER_TYPE_CBV)
+                        code = 2;
+                    else if (parameter.type == D3D12_ROOT_PARAMETER_TYPE_SRV)
+                        code = 3;
+                    else if (parameter.type == D3D12_ROOT_PARAMETER_TYPE_UAV)
+                        code = 4;
+                    if (sample.root_param_n < x2w_startup::Mesh57DeriveSample::root_param_slots) {
+                        sample.root_param_type[sample.root_param_n] = static_cast<std::uint8_t>(code);
+                        sample.root_param_count[sample.root_param_n] = parameter.constants_count;
+                        sample.root_param_n += 1;
+                    }
+                    if (parameter.type == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS) {
+                        if (sample.root_constant_dwords <= ~std::uint32_t{0} - parameter.constants_count)
+                            sample.root_constant_dwords += parameter.constants_count;
+                        else
+                            sample.root_constant_dwords = ~std::uint32_t{0};
+                    } else if (sample.root_other != ~std::uint32_t{0}) {
+                        sample.root_other += 1;
+                    }
+                }
+            }
+        }
+    }
+    const PipelineInfo* raster_source = root_source ? root_source : info;
+    if (raster_source && raster_source->has_stream_rasterizer) {
+        sample.raster = x2w_startup::same_pso_rasterizer(
+                            raster_source->stream_rasterizer, x2w_startup::default_pso_rasterizer())
+                            ? 1
+                            : 2;
+    }
+    return sample;
+}
+
+void record_mesh57_derive(const char* reason, Wrapper* pipeline, const PipelineInfo* info, int list_type)
+{
+    const x2w_startup::Mesh57DeriveSample sample = mesh57_derive_sample(pipeline, info, list_type);
+    bool first = false;
+    AcquireSRWLockExclusive(&mesh57_derive_census_lock);
+    first = mesh57_derive_census.note(reason, sample);
+    ReleaseSRWLockExclusive(&mesh57_derive_census_lock);
+    if (!first)
+        return;
+    char line[1024];
+    if (x2w_startup::mesh57_derive_sample_line(reason, sample, line, sizeof(line)))
+        log("%s", line);
+}
+
+void log_mesh57_derive_census()
+{
+    if (!x2w_local::env_on("X2W_MESH57_DERIVE_STATE"))
+        return;
+    x2w_startup::Mesh57DeriveCensus copy;
+    AcquireSRWLockShared(&mesh57_derive_census_lock);
+    copy = mesh57_derive_census;
+    ReleaseSRWLockShared(&mesh57_derive_census_lock);
+    char line[2048];
+    if (x2w_startup::mesh57_derive_summary_line(copy, line, sizeof(line)))
+        log("%s", line);
+    if (x2w_startup::mesh57_derive_forwards_line(copy, line, sizeof(line)))
+        log("%s", line);
+}
+
+// The census and the pipeline keep the first reason pointer. A formatted tag reason lives in
+// this table so that pointer outlives both. Matching is by the characters, not the address.
+const char* mesh57_stable_text(const char* text)
+{
+    static SRWLOCK lock = SRWLOCK_INIT;
+    struct Kept { char text[80]; };
+    static Kept kept[24];
+    static int used = 0;
+    if (!text || !text[0])
+        return "slot 55 patch tag is not applied";
+    AcquireSRWLockExclusive(&lock);
+    for (int i = 0; i < used; ++i) {
+        if (std::strcmp(kept[i].text, text) == 0) {
+            const char* found = kept[i].text;
+            ReleaseSRWLockExclusive(&lock);
+            return found;
+        }
+    }
+    if (used >= 24) {
+        ReleaseSRWLockExclusive(&lock);
+        return "slot 55 patch tag is not applied";
+    }
+    std::snprintf(kept[used].text, sizeof(kept[used].text), "%s", text);
+    const char* stored = kept[used].text;
+    used += 1;
+    ReleaseSRWLockExclusive(&lock);
+    return stored;
+}
+
+const char* derive_slot55_mesh(Wrapper* pipeline, Pass& pass)
+{
+    if (!pipeline || pipeline->own().real)
+        return nullptr;
+    const auto* info = pipeline_info(pipeline);
+    if (!info)
+        return "derived mesh has no captured pipeline";
+    if (info->mesh57_derive_reason)
+        return info->mesh57_derive_reason;
+    Wrapper* base = info->base;
+    const PipelineInfo* base_info = nullptr;
+    for (int depth = 0; base && depth < 8; ++depth) {
+        base_info = pipeline_info(base);
+        if (!base_info || base_info->path != 55)
+            break;
+        base = base_info->base;
+        base_info = nullptr;
+    }
+    if (!base_info || base_info->path != 57)
+        return "pipeline is a derived slot 55";
+    const auto patches = x2w_startup::mesh57_scan_slot55_patches(info->desc.data(), info->desc.size(), nullptr, 0);
+    if (patches.decision == x2w_startup::Mesh57PatchDecision::unaligned) {
+        info->mesh57_derive_reason = "slot 55 patches are not applied";
+        return info->mesh57_derive_reason;
+    }
+    if (patches.decision == x2w_startup::Mesh57PatchDecision::other_tag) {
+        char named[80];
+        x2w_startup::mesh57_slot55_tag_reason(patches.other_tag, named, sizeof(named));
+        info->mesh57_derive_reason = mesh57_stable_text(named);
+        return info->mesh57_derive_reason;
+    }
+    D3D12_BLEND_DESC blend{};
+    std::size_t where = 0;
+    const bool has_blend = x2w_derived_blend::last_blend(info->desc.data(), info->desc.size(), blend, where);
+    return derive_slot57_mesh(pipeline, pass, has_blend ? &blend : nullptr, base_info);
+}
+
+// Builds one desktop mesh PSO for a direct DispatchMesh when X2W_MESH57_DERIVE_STATE=1 and no
+// reviewed profile was opened. Returns nullptr after publishing the PSO, or a stable reason.
+// A reason that depends on the command list (attachments, the bound root) is not remembered.
+const char* derive_slot57_mesh(Wrapper* pipeline, Pass& pass, const D3D12_BLEND_DESC* blend_override,
+                                const PipelineInfo* source)
+{
+    if (!pipeline || pipeline->own().real)
+        return nullptr;
+    // `shaders` is the slot 57 program. `stored` is the pipeline this call is deriving.
+    // A slot 55 failure is remembered on the slot 55 info. A reason the base already
+    // has is returned and is not copied, except a blend or desktop pipeline reason when
+    // this call has a blend override. This call does not write the base.
+    const auto* shaders = source ? source : pipeline_info(pipeline);
+    const auto* stored = pipeline_info(pipeline);
+    if (!shaders || !stored)
+        return "derived mesh has no captured pipeline";
+    if (stored->mesh57_derive_reason)
+        return stored->mesh57_derive_reason;
+    if (shaders != stored && shaders->mesh57_derive_reason &&
+        !(blend_override && x2w_startup::mesh57_blend_override_replaces(shaders->mesh57_derive_reason)))
+        return shaders->mesh57_derive_reason;
+    auto remember = [&](const char* why) {
+        stored->mesh57_derive_reason = why;
+        return why;
+    };
+    const auto* info = shaders;
+    wchar_t sdk[MAX_PATH];
+    if (!mesh57_derive_compiler_dir(sdk, MAX_PATH))
+        return "derived mesh needs the native shader compiler";
+    wchar_t cache[MAX_PATH];
+    const DWORD cache_length = GetEnvironmentVariableW(L"X2W_SHADER_CACHE", cache, MAX_PATH);
+    if (!cache_length || cache_length >= MAX_PATH)
+        return "derived mesh needs a shader cache";
+    x2w_startup::Mesh57PairRecord pair;
+    pair.desc_bytes = info->desc.size();
+    pair.mesh_captured = static_cast<bool>(info->fixed_ms);
+    pair.pixel_captured = static_cast<bool>(info->fixed_ps);
+    if (info->desc.size() >= 15 * sizeof(u64)) {
+        u64 words[15];
+        std::memcpy(words, info->desc.data(), sizeof(words));
+        pair.vertex_pointer = words[9];
+        pair.vertex_bytes = words[10];
+        pair.pixel_length = words[6];
+        pair.mesh_length = words[14];
+    }
+    if (const char* pair_why = x2w_startup::mesh57_fixed_pair_reason(pair))
+        return remember(pair_why);
+    if (shaders->mesh57_reviewed_present || mesh57_reviewed_file_present(shaders)) {
+        if (shaders == stored)
+            stored->mesh57_reviewed_present = true;
+        return remember("a reviewed mesh profile is present");
+    }
+    u64 fields[0x300 / sizeof(u64)]{};
+    std::memcpy(fields, info->desc.data(), sizeof(fields));
+    auto* root = as_wrapper(reinterpret_cast<const void*>(fields[0]));
+    if (!root || root->own().kind != root_signature_kind || !root->own().real || !root_info(root) ||
+        fields[2] != info->state_a.size() || fields[4] != info->state_b.size())
+        return remember("derived mesh root or state lengths do not match");
+    const auto* guest_parameters = root_info(root);
+    x2w_startup::Mesh57RootParameterView root_views[16];
+    unsigned root_view_count = 0;
+    if (guest_parameters && guest_parameters->size() <= 16) {
+        root_view_count = static_cast<unsigned>(guest_parameters->size());
+        for (unsigned i = 0; i < root_view_count; ++i) {
+            const auto& parameter = (*guest_parameters)[i];
+            root_views[i].type = parameter.type == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS ? 0u : 1u;
+            root_views[i].constants = parameter.constants_count;
+        }
+    }
+    const auto root_contract = x2w_startup::mesh57_root_contract(
+        root_view_count ? root_views : nullptr, root_view_count, root_heap_flags(root));
+    if (guest_parameters && guest_parameters->size() > 16)
+        return remember("derived mesh guest root constants do not fit one user block");
+    if (const char* root_why = x2w_startup::mesh57_root_bind_reason(root_contract))
+        return remember(root_why);
+    if (root_contract.bind_constants) {
+        const auto mask = static_cast<unsigned char>((1u << root_views[0].constants) - 1u);
+        if ((pass.constant_words_bound[0] & mask) != mask)
+            return "derived mesh root constants are incomplete";
+    }
+    if (info->state_a.size() < x2w_pipeline_state::a_layout + 4)
+        return remember("derived mesh state block is short");
+    std::uint32_t layout_word = 0;
+    std::memcpy(&layout_word, info->state_a.data() + x2w_pipeline_state::a_layout, sizeof(layout_word));
+    if (layout_word != x2w_pipeline_state::a_layout_mesh)
+        return remember("derived mesh requires the mesh layout word");
+    const std::size_t shift = x2w_pipeline_state::a_mesh_shift;
+    if (info->state_a.size() < shift)
+        return remember("derived mesh state block is short");
+    D3D12_BLEND_DESC blend{};
+    const char* blend_why = nullptr;
+    // Blend words sit at +0xD0 in the vertex layout and +0x124 in the mesh layout. The blend
+    // reader applies that shift from the layout word at +0x004. A slot 55 blend patch replaces it.
+    if (blend_override)
+        blend = *blend_override;
+    else if (!x2w_startup::state_block_blend(info->state_a.data(), info->state_a.size(), false, &blend, &blend_why))
+        return remember(blend_why ? blend_why : "derived mesh blend was refused");
+    x2w_pipeline_state::DepthStencilWords depth_words;
+    if (!x2w_pipeline_state::read_depth_stencil_words(info->state_a.data(), info->state_a.size(), depth_words))
+        return remember("derived mesh state block is short for depth");
+    const x2w_pipeline_state::DepthStencil depth = x2w_pipeline_state::decode_depth_stencil(
+        depth_words.depth, depth_words.stencil, depth_words.refmask, depth_words.refmask_bf);
+    if (!depth.ok)
+        return remember(depth.reason ? depth.reason : "derived mesh depth state was refused");
+    if (depth.desc.DepthEnable || depth.desc.StencilEnable)
+        return remember("derived mesh keeps depth and stencil disabled");
+    auto* desktop = static_cast<ID3D12RootSignature*>(root->own().real);
+    if (!pass.targets_bound || !pass.viewport_set || !pass.scissor_set || !pass.targets_single_sample ||
+        pass.target_count != 1 || !pass.target0 || pass.dsv_format != DXGI_FORMAT_UNKNOWN ||
+        pass.target_formats[0] == DXGI_FORMAT_UNKNOWN)
+        return "derived mesh needs one single-sample color target, a viewport and a scissor";
+    ID3D12RootSignature* bound_root = pass.root_heap_flags ? pass.deferred_root : pass.graphics_root;
+    if (!bound_root || bound_root != desktop || pass.root != root_info(root) ||
+        (pass.root_heap_flags && !root_contract.bind_constants))
+        return "derived mesh root is not the bound desktop root";
+    const std::string ms(info->fixed_ms->begin(), info->fixed_ms->end());
+    const auto read = x2w_startup::mesh57_read_layout(ms, mesh57_derive_declared_group());
+    if (!read.layout)
+        return remember(read.reason ? read.reason : "derived mesh needs one immediate allocation");
+    const auto layout = *read.layout;
+    if (layout.threads != 64 || layout.wave_size != 64 || layout.topology != 2 || layout.group_stride != 0)
+        return remember("derived mesh layout is not the bound group");
+    try {
+        x2w::MeshStageLayout mesh_layout;
+        mesh_layout.threads = layout.threads;
+        mesh_layout.max_vertices = layout.vertices;
+        mesh_layout.max_primitives = layout.primitives;
+        mesh_layout.topology = layout.topology;
+        mesh_layout.group_stride = layout.group_stride;
+        mesh_layout.wave32 = layout.wave_size == 32;
+        D3D12_ROOT_PARAMETER1 constant_parameter{};
+        D3D12_ROOT_SIGNATURE_DESC1 constant_root{};
+        if (root_contract.bind_constants) {
+            if (root_contract.sgpr != 8)
+                return remember("derived mesh constant is not at user SGPR s8");
+            mesh_layout.root_inputs.push_back({root_contract.sgpr, 0u, root_views[0].constants});
+            constant_parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+            constant_parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+            constant_parameter.Constants.Num32BitValues = root_views[0].constants;
+            constant_root.NumParameters = 1;
+            constant_root.pParameters = &constant_parameter;
+        }
+        auto native = root_contract.bind_constants
+            ? x2w::translate_mesh_program(ms, mesh_layout, constant_root)
+            : x2w::translate_mesh_program(ms, mesh_layout);
+        const bool constants_match = !root_contract.bind_constants ||
+            (native.constants.size() == 1 && native.constants[0].root_parameter == 0 &&
+             native.constants[0].first_sgpr == root_contract.sgpr &&
+             native.constants[0].count == root_views[0].constants);
+        if (root_contract.bind_constants && !constants_match)
+            return remember("derived mesh constant is not at user SGPR s8");
+        if ((root_contract.bind_constants ? false : !native.constants.empty()) ||
+            !native.bindings.empty() || !native.samplers.empty() || native.sampler_heap ||
+            !native.mesh_heap_reads.empty())
+            return remember("derived mesh program needs root or heap bindings");
+        const std::string ps(info->fixed_ps->begin(), info->fixed_ps->end());
+        const std::string ps_ir = x2w::direct_gfx1013_constant_pixel(ps);
+        auto compiler = x2w::ShaderDxilCompiler::runtime_worker(sdk);
+        const auto cache_dir = std::filesystem::path(cache);
+        const auto ms_output = compiler.compile(native.dxil_ir, L"ms_6_6", cache_dir, x2w::ShaderSourceFormat::dxil_ir);
+        const auto ps_output = compiler.compile(ps_ir, L"ps_6_6", cache_dir, x2w::ShaderSourceFormat::dxil_ir);
+        x2w::meshlet::MeshOnlyPipelineStream stream{};
+        stream.root_signature.value = reinterpret_cast<ID3D12RootSignature*>(root);
+        stream.ms.value.pShaderBytecode = ms_output.dxil.data();
+        stream.ms.value.BytecodeLength = ms_output.dxil.size();
+        stream.ps.value.pShaderBytecode = ps_output.dxil.data();
+        stream.ps.value.BytecodeLength = ps_output.dxil.size();
+        stream.blend.value = blend;
+        stream.sample_mask.value = UINT_MAX;
+        const D3D12_RASTERIZER_DESC bound_raster = x2w_startup::default_pso_rasterizer();
+        // A captured stream rasterizer must be the state this path binds. Slot 57 does not
+        // carry a reviewed PA_SU_SC_MODE_CNTL location, so an absent word is not read and is
+        // not guessed. The sample records raster=0 in that case.
+        if (shaders->has_stream_rasterizer &&
+            !x2w_startup::same_pso_rasterizer(shaders->stream_rasterizer, bound_raster))
+            return remember("derived mesh rasterizer does not match the bound state");
+        stream.rasterizer.value = bound_raster;
+        stream.depth_stencil.value = depth.desc;
+        D3D12_RT_FORMAT_ARRAY targets{};
+        targets.NumRenderTargets = 1;
+        targets.RTFormats[0] = pass.target_formats[0];
+        stream.rtv_formats.value = targets;
+        stream.dsv_format.value = DXGI_FORMAT_UNKNOWN;
+        DXGI_SAMPLE_DESC samples;
+        samples.Count = 1;
+        samples.Quality = 0;
+        stream.sample_desc.value = samples;
+        stream.topology.value = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        D3D12_PIPELINE_STATE_STREAM_DESC desc;
+        desc.SizeInBytes = sizeof(stream);
+        desc.pPipelineStateSubobjectStream = &stream;
+        bool compute = false;
+        char why[256]{};
+        x2w_startup::ComPtr<ID3D12RootSignature> host;
+        if (root_contract.bind_constants) {
+            D3D12_ROOT_PARAMETER host_parameter{};
+            host_parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+            host_parameter.Constants.Num32BitValues = (root_views[0].constants + 3u) & ~3u;
+            D3D12_ROOT_SIGNATURE_DESC host_desc;
+            host_desc.NumParameters = 1;
+            host_desc.pParameters = &host_parameter;
+            host_desc.NumStaticSamplers = 0;
+            host_desc.pStaticSamplers = nullptr;
+            host_desc.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
+            x2w_startup::ComPtr<ID3DBlob> host_blob;
+            if (FAILED(D3D12SerializeRootSignature(&host_desc, D3D_ROOT_SIGNATURE_VERSION_1, &host_blob, nullptr)) ||
+                FAILED(device_of(the_device)->CreateRootSignature(0, host_blob->GetBufferPointer(), host_blob->GetBufferSize(),
+                                                                   IID_PPV_ARGS(&host))))
+                return remember("derived mesh constant root was refused");
+        }
+        IndirectGraphicsPipeline graphics;
+        ID3D12RootSignature* pipeline_root = nullptr;
+        auto* created = build_stream_pipeline(&desc, why, sizeof(why), compute, graphics, pipeline_root,
+                                              host ? host.Get() : desktop, true);
+        if (!created) {
+            log("x2w-render derived slot57 mesh desktop pipeline refused: %s", why);
+            if (pipeline->own().real)
+                return nullptr;
+            return remember("derived mesh desktop pipeline was refused");
+        }
+        auto* pso = static_cast<ID3D12PipelineState*>(created);
+        if (root_contract.bind_constants) {
+            static constexpr GUID lifetime{0xf74c6928, 0xb063, 0x4a00, {0xa5, 0xf0, 0x79, 0xe3, 0x60, 0xa4, 0xf1, 0x09}};
+            if (FAILED(pso->SetPrivateDataInterface(lifetime, host.Get()))) {
+                pso->Release();
+                return remember("derived mesh constant root was refused");
+            }
+            graphics.constant_guest = 0;
+            graphics.plain_constants = root_heap_flags(root) == 0;
+        }
+        AcquireSRWLockExclusive(&note_lock);
+        if (pipeline->own().real) {
+            ReleaseSRWLockExclusive(&note_lock);
+            pso->Release();
+            return nullptr;
+        }
+        pipeline->own().indirect_graphics = graphics;
+        if (pipeline_root)
+            pipeline->own().pipeline_root = pipeline_root;
+        pipeline->own().real = pso;
+        ReleaseSRWLockExclusive(&note_lock);
+        log("x2w-render derived slot57 mesh ready");
+        return nullptr;
+    } catch (const std::exception& e) {
+        log("x2w-render derived slot57 mesh refused: %s", e.what());
+        if (pipeline->own().real)
+            return nullptr;
+        const std::string text = e.what();
+        if (root_contract.bind_constants && text.find("unproven mesh entry register") != std::string::npos)
+            return remember("derived mesh constant is not at user SGPR s8");
+        return remember("derived mesh translation was refused");
     }
 }
 #endif
