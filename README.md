@@ -277,7 +277,7 @@ A fresh `./local` translates the title's shaders on that first run, about an
 hour of one core; point `VICTORY_STATE` at a warm state to skip it.
 
 That runs Wine 11.22 with the flake's patched `wineserver`. `--proton` runs
-GE-Proton 11-15 instead, whose server already carries the same view-tree patch;
+GE-Proton 11-16 instead, whose server already carries the same view-tree patch;
 both stacks install FSR 4's `amdxc64.dll` bridge, so the upscaler finds it either
 way.
 

@@ -20,8 +20,9 @@
       };
       exe = pkgs.pkgsCross.mingw-msvcrt-x86_64.callPackage ./nix/package.nix { };
       runtime = pkgs.callPackage ./nix/runtime.nix { };
-      # nixpkgs ships GE-Proton 11-14; 11-15 is the first whose wineserver carries the view-tree patch.
-      geProton = "GE-Proton11-15";
+      # nixpkgs ships GE-Proton 11-14; 11-16 is the stack the Linux runs are
+      # tested on, and its wineserver carries the view-tree patch (0078).
+      geProton = "GE-Proton11-16";
       wine = pkgs.wine64Packages.full.overrideAttrs (old: {
         version = "11.22";
         src = pkgs.fetchurl {
@@ -37,7 +38,7 @@
         version = geProton;
         src = pkgs.fetchzip {
           url = "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/${geProton}/${geProton}-x86_64.tar.gz";
-          hash = "sha256-JB9T6eHdrsDPg91IoAdQ9OHpRzGLRj/rSwBkUOF5miw=";
+          hash = "sha256-AIv3wdmorDzC0usW8A2slIDKfGvUGHWm1w0TmFEudWo=";
         };
       });
       proton = proton-ge.steamcompattool;
