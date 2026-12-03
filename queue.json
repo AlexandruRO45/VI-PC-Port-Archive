@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T04:23:44Z",
+  "generated_at": "2026-12-03T04:26:13Z",
   "counts": {
     "total_open_scanned": 898,
     "gate_passing_candidates": 437,
@@ -1385,6 +1385,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3698,
+      "title": "D3D12.X: GPU profilers time a split program's ExecuteIndirect chain",
+      "url": "https://github.com/xcl-dev/xcl/pull/3698",
+      "author": "tiagonleal",
+      "base": "main",
+      "head_sha": "9f20551018fa19eb7ddac78cdc54e1f389b90b44",
+      "updated_at": "2026-12-03T04:24:59Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the new chained-dispatch unit test and confirm one IndirectDispatch span sits between the neighbouring timed calls with none when bind fails. Then check XCL_GPU_TIMES attribution on a split-program frame.",
+      "red_flags": [
+        "begin() also calls watch::note and gpu_times::before_op, so the new span changes watch and timing state even when profiling is off",
+        "No guard ensures end() runs if any fallible step between begin and end returns early; the span could be left open",
+        "Test depends on a DXC compile and a D3D12 device and skips without them, so CI coverage of the new span may be absent"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3688,
       "title": "D3D12.X: use a valid empty BVH for unaddressable SRVs",
       "url": "https://github.com/xcl-dev/xcl/pull/3688",
@@ -2619,37 +2652,6 @@
         "Unit tests only assert the InListReset flag is set inside the closure. They do not reproduce the lock-order cycle or the 3-in-14 freeze.",
         "present_now passes a closure returning true on error, so the `if` condition inverts meaning. This is correct but hard to read and easy to br",
         "The guard now covers all native Resets on XCL's own lists, including readback and uma VRAM reads, widening the late-release path beyond the "
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3698,
-      "title": "D3D12.X: GPU profilers time a split program's ExecuteIndirect chain",
-      "url": "https://github.com/xcl-dev/xcl/pull/3698",
-      "author": "tiagonleal",
-      "base": "main",
-      "head_sha": "9f20551018fa19eb7ddac78cdc54e1f389b90b44",
-      "updated_at": "2026-12-03T04:14:58Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": false,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the new chained-dispatch unit test and confirm one IndirectDispatch span sits between the neighbouring timed calls with none when bind fails. Then check XCL_GPU_TIMES attribution on a split-program frame.",
-      "red_flags": [
-        "begin() also calls watch::note and gpu_times::before_op, so the new span changes watch and timing state even when profiling is off",
-        "No guard ensures end() runs if any fallible step between begin and end returns early; the span could be left open",
-        "Test depends on a DXC compile and a D3D12 device and skips without them, so CI coverage of the new span may be absent"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
