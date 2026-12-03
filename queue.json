@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T07:38:02Z",
+  "generated_at": "2026-12-03T07:44:49Z",
   "counts": {
     "total_open_scanned": 899,
     "gate_passing_candidates": 431,
@@ -1522,6 +1522,40 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3635,
+      "title": "D3D12.X: DRED lines name the list and its queue",
+      "url": "https://github.com/xcl-dev/xcl/pull/3635",
+      "author": "vasanex",
+      "base": "main",
+      "head_sha": "6c6c73b0d847c91dfb66fbf3a23c902012a86931",
+      "updated_at": "2026-12-03T07:43:42Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the dred_name unit tests, then force a device removal with XCL_DRED=1 and check that the extra 'named' line appears only for lists or queues with names, and that the original list line is unchanged. Confirm the textu",
+      "red_flags": [
+        "README says sparse lists/queues and every DRED-marked title list have names, but no sparse or title-list naming appears in the changed files",
+        "SetName result on the texture upload queue is discarded with `let _ =`, so a failure to name it is silent.",
+        "The new DRED name line depends on a device-removal path that is hard to reproduce, so the output change is only lightly covered by tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3621,
       "title": "Recompiler: key translations on XCL_RDNA_FLOAT and XCL_WATERFALL_COLLAPSE",
       "url": "https://github.com/xcl-dev/xcl/pull/3621",
@@ -3034,38 +3068,6 @@
       "red_flags": [
         "Serializes tests on VRAM_TEST_LOCK without fixing the reclaim timing; the underlying queue wait behavior is unchanged",
         "TEST_LOCK still uses unwrap() in the edited tests, so a panic there can still poison and cascade failures"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3635,
-      "title": "D3D12.X: DRED lines name the list and its queue",
-      "url": "https://github.com/xcl-dev/xcl/pull/3635",
-      "author": "vasanex",
-      "base": "main",
-      "head_sha": "6c6c73b0d847c91dfb66fbf3a23c902012a86931",
-      "updated_at": "2026-12-03T07:07:49Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:docs-ci"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the dred_name unit tests, then force a device removal with XCL_DRED=1 and check that the extra 'named' line appears only for lists or queues with names, and that the original list line is unchanged. Confirm the textu",
-      "red_flags": [
-        "README says sparse lists/queues and every DRED-marked title list have names, but no sparse or title-list naming appears in the changed files",
-        "SetName result on the texture upload queue is discarded with `let _ =`, so a failure to name it is silent.",
-        "The new DRED name line depends on a device-removal path that is hard to reproduce, so the output change is only lightly covered by tests."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
