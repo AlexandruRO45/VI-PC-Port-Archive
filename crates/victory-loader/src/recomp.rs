@@ -38,11 +38,15 @@
 //! loader can fall back cleanly.
 
 pub mod alloc;
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub mod lod;
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub mod lookup;
 pub mod mem;
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub mod render;
 pub mod ring;
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub mod sync;
 pub mod tables;
 

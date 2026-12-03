@@ -336,7 +336,7 @@ type ReleaseSlotFn = unsafe extern "win64" fn(*mut u8, usize);
 const CLEAR_SLOTS_START: usize = 0xdb40;
 const CLEAR_SLOTS_END: usize = 0x12180;
 const CLEAR_SLOTS_COUNT: usize = (CLEAR_SLOTS_END - CLEAR_SLOTS_START) / 8; // 2,248 pointers
-const _: () = assert!(CLEAR_SLOTS_COUNT % 4 == 0);
+const _: () = assert!(CLEAR_SLOTS_COUNT.is_multiple_of(4));
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]

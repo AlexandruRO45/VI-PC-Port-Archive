@@ -116,6 +116,7 @@ fn select_pipelines(
 /// (`PS` > `CS` > `MS` > `GS` > `VS`) so state variants sharing the same heavy
 /// shader compile back-to-back in the same worker (1st warms the driver's ISA
 /// cache, the remaining variants hit in ~1 ms instead of compiling in parallel).
+#[allow(clippy::too_many_arguments)]
 fn select_pipelines_grouped(
     keys: &[String],
     groups: &[[u8; 32]],
@@ -200,6 +201,7 @@ pub fn check_status() -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     jobs: Option<usize>,
     limit: Option<usize>,

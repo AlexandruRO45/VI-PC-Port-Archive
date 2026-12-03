@@ -132,15 +132,11 @@ unsafe fn critical_section_lock_inner(
     // and execute inline `PAUSE` instead of calling out-of-line `+0x4f4b620`.
     if spin_budget != 0 {
         loop {
-            if state == UNLOCKED_STATE {
-                match state_atomic.compare_exchange_weak(UNLOCKED_STATE, desired, Acquire, Relaxed) {
-                    Ok(_) => {
-                        unsafe { (lock.add(0x10) as *mut u32).write(1) };
-                        return;
-                    }
-                    Err(_) => {}
+            if state == UNLOCKED_STATE
+                && state_atomic.compare_exchange_weak(UNLOCKED_STATE, desired, Acquire, Relaxed).is_ok() {
+                    unsafe { (lock.add(0x10) as *mut u32).write(1) };
+                    return;
                 }
-            }
             core::hint::spin_loop();
             spin_budget -= 1;
             if spin_budget == 0 {

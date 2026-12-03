@@ -6608,7 +6608,7 @@ impl State {
         // Optional direct indirect execution (`VICTORY_INDIRECT_CLAMP=0` or `auto`
         // after startup): skips clamp compute passes and scratch UAV barriers when
         // `split == 1` and arguments are 4-byte aligned within `args`.
-        let direct = if split == 1 && indirect_clamp_skip() && arguments % 4 == 0 && args.left(arguments) >= len {
+        let direct = if split == 1 && indirect_clamp_skip() && arguments.is_multiple_of(4) && args.left(arguments) >= len {
             args.refresh(list, arguments, len);
             if let Some((s, at)) = &counter {
                 s.refresh(list, *at, 4);

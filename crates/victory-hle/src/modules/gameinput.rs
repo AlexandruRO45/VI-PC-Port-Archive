@@ -644,11 +644,10 @@ impl Hub {
                 right_y: bench.right_y,
             };
             mouse = merged(mouse, synth);
-            if !self.one_pad {
-                if let Some(pad) = pads.iter_mut().flatten().next() {
+            if !self.one_pad
+                && let Some(pad) = pads.iter_mut().flatten().next() {
                     *pad = merged(*pad, synth);
                 }
-            }
         }
         let events = self
             .state()

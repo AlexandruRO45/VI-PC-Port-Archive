@@ -4408,7 +4408,7 @@ fn land() {
     let began = std::time::Instant::now();
     let landed: Vec<_> = {
         let mut line = line();
-        line.landed.drain(..).collect()
+        std::mem::take(&mut line.landed)
     };
     let lists = landed.iter().map(|(lists, _)| lists.len() as u64).sum::<u64>();
     for (lists, order) in landed {

@@ -214,8 +214,8 @@ mod tests {
         // key=3 hashes to 3, key=7 collides and wraps to 0.
         entries[3 * 2] = 3;
         entries[3 * 2 + 1] = 300;
-        entries[0 * 2] = 7;
-        entries[0 * 2 + 1] = 700;
+        entries[0] = 7;
+        entries[1] = 700;
 
         let mut map_words = [0u64; 16];
         let map = map_words.as_mut_ptr() as *mut u8;

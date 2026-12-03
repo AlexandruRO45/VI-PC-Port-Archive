@@ -579,7 +579,7 @@ fn section_heading(ui: &mut egui::Ui, title: &str) {
 /// GTA VI's bottom-right `(Y)` / `(X)` / `(B)` prompts).
 fn keycap(ui: &mut egui::Ui, key: &str) {
     let radius = if key.len() <= 2 { 10.0 } else { 4.0 };
-    let pad_x = if key.len() <= 2 { 6 } else { 6 };
+    let pad_x = 6;
     egui::Frame::new()
         .fill(Color32::WHITE)
         .corner_radius(radius)

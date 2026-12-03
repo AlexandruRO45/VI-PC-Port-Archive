@@ -22,7 +22,7 @@ use std::sync::{Mutex, RwLock};
 /// Active readback classification mode:
 /// - `0`: off (pass-through)
 /// - `1`: conservative GPU-only (`cpu_access == 0`, 4 KiB-isolated or dedicated buffer)
-///        + texture readback filter (`(cpu_access & 2) == 0`)
+///   + texture readback filter (`(cpu_access & 2) == 0`)
 /// - `2`: aggressive (`(cpu_access & 2) == 0` for all buffers and textures)
 static MODE: AtomicU8 = AtomicU8::new(0);
 static ANY: AtomicBool = AtomicBool::new(false);
@@ -727,6 +727,7 @@ pub(crate) fn log_five_seconds(frames: f64) {
 }
 
 #[cfg(test)]
+#[allow(clippy::unusual_byte_groupings)]
 mod tests {
     use super::*;
 

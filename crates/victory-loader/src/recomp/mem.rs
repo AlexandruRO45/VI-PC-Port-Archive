@@ -92,9 +92,9 @@ unsafe extern "win64" fn recomp_alloc_heap0or2(
     // verified against `game_scarlett_master.exe` 1.0.2.1.
     let ptr = unsafe {
         let alloc_fn: HeapAllocFn = if heap_bits <= 1 {
-            std::mem::transmute(base + ALLOC_HEAP2_WC_RVA)
+            std::mem::transmute::<usize, HeapAllocFn>(base + ALLOC_HEAP2_WC_RVA)
         } else {
-            std::mem::transmute(base + ALLOC_HEAP0_CACHED_RVA)
+            std::mem::transmute::<usize, HeapAllocFn>(base + ALLOC_HEAP0_CACHED_RVA)
         };
         alloc_fn(eff_size, eff_align)
     };
@@ -128,9 +128,9 @@ unsafe extern "win64" fn recomp_free_heap0or2(heap_bits: u8, ptr: *mut u8) {
             on_free(ptr as u64);
         }
         let free_fn: HeapFreeFn = if heap_bits <= 1 {
-            std::mem::transmute(base + FREE_HEAP2_WC_RVA)
+            std::mem::transmute::<usize, HeapFreeFn>(base + FREE_HEAP2_WC_RVA)
         } else {
-            std::mem::transmute(base + FREE_HEAP0_CACHED_RVA)
+            std::mem::transmute::<usize, HeapFreeFn>(base + FREE_HEAP0_CACHED_RVA)
         };
         free_fn(ptr);
     }
@@ -191,6 +191,7 @@ pub(crate) unsafe fn install(
 }
 
 #[cfg(test)]
+#[allow(clippy::unusual_byte_groupings)]
 mod tests {
     use super::*;
 
