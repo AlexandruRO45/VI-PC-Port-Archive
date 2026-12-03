@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T15:30:54Z",
+  "generated_at": "2026-12-03T15:34:07Z",
   "counts": {
     "total_open_scanned": 901,
     "gate_passing_candidates": 451,
-    "needing_tests": 170,
+    "needing_tests": 174,
     "ready_to_merge": 15,
-    "llm_cached": 170,
-    "llm_calls_this_run": 0
+    "llm_cached": 174,
+    "llm_calls_this_run": 4
   },
   "items": [
     {
@@ -1387,6 +1387,113 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3705,
+      "title": "DXIL: swap GPURT traversal loops for native RayQuery (XCL_HW_RT_TRAVERSE)",
+      "url": "https://github.com/xcl-dev/xcl/pull/3705",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "1f287a928352ac71dcb238a3a5d3d4dd4741c3e0",
+      "updated_at": "2026-12-03T15:28:50Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:memory",
+        "area:recompiler",
+        "area:shaders"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_HW_RT_TRAVERSE unset, output should match the baseline. With it set to 1, confirm compute translation cache files get the _hwrt3 suffix and graphics VS/PS/MS caches are reused unchanged. Run the synthetic RDNA2 ",
+      "red_flags": [
+        "Diff is truncated mid-comment ('A sou') and the Lw::traversal_swap/translucent_swap lowering it describes is not visible",
+        "Metadata conflict: description cites 5 files and +1161/-6, but the changed-file list has 19 entries",
+        "Off-by-default feature emits new DXIL via loop swap; the untested emission path is a correctness risk if enabled"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3704,
+      "title": "D3D12.X: native top-level table for XCL_HW_RT_TRAVERSE",
+      "url": "https://github.com/xcl-dev/xcl/pull/3704",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "0e42eb3f876009db0576a68c69bd043d426e4c6a",
+      "updated_at": "2026-12-03T15:32:31Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:memory",
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_HW_RT_TRAVERSE unset, confirm the +9 descriptor shift in the shared view heap causes no regressions in console heap slice allocation or a D3D12.X smoke run. With it set, check that hw_rt_table::init_views runs o",
+      "red_flags": [
+        "MEM_FIXED_END shifts by +9 for all runs, so the heap layout changes even with the flag off; the descriptor-offset change is not isolated beh",
+        "The diff is truncated and ray_query.rs (1076 lines) is only partly visible, so the full DXIL op signatures and state handling could not be r",
+        "The PR is stacked on #3700 and #3659 with a commit-scope note (only 0e42eb3f8 belongs here), so the diff may include or depend on unrelated "
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3700,
+      "title": "D3D12.X: opt-in XCL_HW_RT shadow builder",
+      "url": "https://github.com/xcl-dev/xcl/pull/3700",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "93ac812337a7171f3c16bb28f007682e2d9c8f59",
+      "updated_at": "2026-12-03T15:32:08Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "With XCL_HW_RT unset, confirm no extra hooks are installed. With XCL_HW_RT=1, verify WARP DXR 1.1 BLAS/TLAS builds, rehydrate, and copy match, and that XCL_RAYTRACING=0 disables the path.",
+      "red_flags": [
+        "Diff is truncated, so the hw_rt.rs, late_release, and Batched2X recording logic could not be reviewed.",
+        "Stated scope conflicts: summary says 5 files and +1795/-16, but 9 files are listed and bvh_builder.rs alone is a 1463-line new file.",
+        "Hardcoded DXGI index-format ranges (53..=59 mapped to 2 bytes, default 4) need verification against the format enum."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3698,
       "title": "D3D12.X: GPU profilers time a split program's ExecuteIndirect chain",
       "url": "https://github.com/xcl-dev/xcl/pull/3698",
@@ -1416,6 +1523,40 @@
         "begin() also calls watch::note and gpu_times::before_op, so the new span changes watch and timing state even when profiling is off",
         "No guard ensures end() runs if any fallible step between begin and end returns early; the span could be left open",
         "Test depends on a DXC compile and a D3D12 device and skips without them, so CI coverage of the new span may be absent"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3697,
+      "title": "D3D12.X: hw_rt registry and DXR geometry translation",
+      "url": "https://github.com/xcl-dev/xcl/pull/3697",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "f783a5f53f05e6caec11488cc5be73e42d371be6",
+      "updated_at": "2026-12-03T15:32:01Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify default runtime is unchanged with XCL_RAYTRACING unset and the 4-window layout, and that the export wrappers only engage with view windows. Check index element width for R16/R32 typeless formats.",
+      "red_flags": [
+        "Diff is truncated and bvh_builder.rs is a 1326-line new file, larger than the stated ~640-line scope; the review cannot confirm the full cha",
+        "Description says nothing calls the module and default behavior is unchanged, but bvh_builder.rs wraps DLL exports and is wired through resol",
+        "Description claims R16/R32_TYPELESS are canonicalized to UINT, but the visible index_elem_bytes only maps element width and does not rewrite"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
