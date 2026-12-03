@@ -30,6 +30,7 @@ choices or the accepted range.
 | `VICTORY_UI_PLANE` | unset | 3840x2160 | Separate 4K HUD plane, including with host FSR |
 | `VICTORY_PRESENT_TIMING` | unset | 0, 1 | Logs Present time, successful render presents, generated frames and display timestamps where available |
 | `VICTORY_LATE_FENCE` | unset | 0, 1 | Submits behind in-flight cross-queue fences instead of draining on the CPU. Helps some 1% lows (empirical) |
+| `VICTORY_ASK_AHEAD_SCOPED` | unset | 0, 1 | Opt in to holding only the ranges queried by standalone write-watch batches. Whole-submission queries keep their existing full-range hold |
 
 ### Input and audio
 
