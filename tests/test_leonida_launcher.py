@@ -800,14 +800,17 @@ class AdvancedModeTests(unittest.TestCase):
             self.assertEqual(len(launcher.read_switches(tmp)), 4)
 
     def test_the_repositorys_list_reads_whole(self):
-        """Every name switches.md counts in its header is read, and the kinds are the generator's own words."""
+        """Every LEONIDA_* row of switches.md is read, and the kinds are the generator's own words. The rows are
+        counted, not the header's "N names": a row added by hand (main's LEONIDA_TITLE_RANGE, 683 rows under a
+        header of 682) must not fail the launcher."""
         import re
         path = ROOT / "d3d12" / "docs" / "switches.md"
         if not path.is_file():
             self.skipTest("no d3d12/docs/switches.md")
         text = path.read_text(encoding="utf-8")
         rows = launcher.parse_switches(text)
-        self.assertEqual(len(rows), int(re.search(r"^(\d+) names;", text, re.M).group(1)))
+        self.assertEqual(len(rows), len(re.findall(r"^\| `LEONIDA_[A-Z0-9_]+` \|", text, re.M)))
+        self.assertGreater(len(rows), 600)
         self.assertEqual(len({r["name"] for r in rows}), len(rows))
         generator = (ROOT / "tools" / "d3d12_switches.py").read_text(encoding="utf-8").replace("`", "")
         for kind in (launcher.KIND_OFF_UNLESS_SET, launcher.KIND_ON_UNLESS_ZERO):
