@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T01:36:15Z",
+  "generated_at": "2026-12-03T01:37:45Z",
   "counts": {
     "total_open_scanned": 892,
-    "gate_passing_candidates": 450,
-    "needing_tests": 178,
+    "gate_passing_candidates": 449,
+    "needing_tests": 177,
     "ready_to_merge": 16,
-    "llm_cached": 178,
+    "llm_cached": 177,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -515,41 +515,6 @@
       "red_flags": [
         "Test returns early via skip_test when wave32 or DXC is unavailable, so it can pass without executing the GPU checks",
         "Test coverage of the mix forms overlaps with pending #842, which changes to_f16 itself; the two PRs must be sequenced to avoid divergent rou"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3613,
-      "title": "D3D12.X: system-memory sparse pools (#2987) give back heaps whose tiles are all free",
-      "url": "https://github.com/xcl-dev/xcl/pull/3613",
-      "author": "throny",
-      "base": "main",
-      "head_sha": "84646d4de8e5655c32a1a9b20e9b0d987adb4da1",
-      "updated_at": "2026-12-02T23:49:58Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:hle",
-        "area:memory"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "Pipodi"
-      ],
-      "disagrees": true,
-      "testing_hint": "Run the new system-pool retirement unit test, then a 60s smoke run with XCL_SPARSE_SYSMEM=1 and check that system-pool bytes fall after tiles go free and reuse works. Confirm default-off behavior is unchanged.",
-      "red_flags": [
-        "New `unsafe impl Send for SysPools` relies on D3D12 heap free-threading; confirm no non-thread-safe state is shared.",
-        "Retired heaps are released only after the sparse queue fence passes their mark plus a 2 s `as_secs()` check; verify the fence wait and timin",
-        "Diff is truncated; the `pool_heap` and tile-release paths for `SYS`-tagged indexes are not visible and need review."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
