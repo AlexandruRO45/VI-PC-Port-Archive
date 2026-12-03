@@ -828,13 +828,15 @@ def graphics_cards(windows: bool = WINDOWS) -> list[tuple[str, str]]:
 
 
 # Windows' display adapter class: one numbered subkey (0000, 0001 ...) per graphics driver installed, its card's name in
-# DriverDesc. Read from the registry (winreg): about 10 ms the first time, under 1 ms after, so on the window's thread.
+# DriverDesc and its own memory in HardwareInformation.qwMemorySize (64-bit; play-nvidia.ps1 reads the same value).
+# Read from the registry (winreg): about 10 ms the first time, under 1 ms after, so on the window's thread.
 DISPLAY_CLASS = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+CARD_MEMORY = "HardwareInformation.qwMemorySize"
 
 
 def read_display_class(windows: bool = WINDOWS) -> list[dict]:
-    """Each numbered subkey of the display adapter class as {"DriverDesc": ..., "MatchingDeviceId": ...} (the values
-    it has); [] off Windows or when the key does not read."""
+    """Each numbered subkey of the display adapter class as {"DriverDesc": ..., "MatchingDeviceId": ...,
+    CARD_MEMORY: ...} (the values it has); [] off Windows or when the key does not read."""
     if not windows:
         return []
     try:
@@ -854,7 +856,7 @@ def read_display_class(windows: bool = WINDOWS) -> list[dict]:
                 entry = {}
                 try:
                     with winreg.OpenKey(root, name) as key:
-                        for value in ("DriverDesc", "MatchingDeviceId"):
+                        for value in ("DriverDesc", "MatchingDeviceId", CARD_MEMORY):
                             try:
                                 entry[value] = winreg.QueryValueEx(key, value)[0]
                             except OSError:
@@ -867,15 +869,20 @@ def read_display_class(windows: bool = WINDOWS) -> list[dict]:
     return entries
 
 
-def display_adapters(read=read_display_class) -> list[str]:
-    """The names of this PC's graphics cards for the Graphics card list, in the registry's order: each name once (any
-    case), and without Windows' software adapters (Microsoft Basic Render Driver, Basic Display Adapter, Remote
-    Display Adapter, Hyper-V Video) or drivers that are not on the PCI bus (virtual displays). [] when nothing reads."""
+def read_entries(read=None) -> list:
+    """read_display_class's entries (or `read`'s); [] when reading raises."""
     try:
-        entries = read()
+        entries = (read or read_display_class)()
     except Exception:
         return []
-    names, seen = [], set()
+    return entries if isinstance(entries, list) else []
+
+
+def card_entries(entries: list) -> list[dict]:
+    """The real cards among the display class `entries`, as {"name", "memory"} in the registry's order: each name once
+    (any case), without Windows' software adapters (Microsoft Basic Render Driver, Basic Display Adapter, Remote
+    Display Adapter, Hyper-V Video) or drivers that are not on the PCI bus (virtual displays)."""
+    cards, seen = [], set()
     for entry in entries:
         if not isinstance(entry, dict):
             continue
@@ -890,8 +897,121 @@ def display_adapters(read=read_display_class) -> list[str]:
             continue
         if name.lower() not in seen:
             seen.add(name.lower())
-            names.append(name)
-    return names
+            cards.append({"name": name, "memory": card_memory(entry.get(CARD_MEMORY))})
+    return cards
+
+
+def display_adapters(read=None) -> list[str]:
+    """The names of this PC's graphics cards for the Graphics card list (card_entries), from read_display_class or
+    `read`. [] when nothing reads."""
+    return [card["name"] for card in card_entries(read_entries(read))]
+
+
+def card_memory(value) -> int:
+    """A qwMemorySize value in bytes: the QWORD's number, or its 8 bytes when a driver wrote it as binary; 0 when
+    there is none or it is of another kind (unknown, as in play-nvidia.ps1)."""
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        return max(value, 0)
+    if isinstance(value, (bytes, bytearray)) and 0 < len(value) <= 8:
+        return int.from_bytes(bytes(value), "little")
+    return 0
+
+
+def card_vendor(name: str) -> str:
+    """"nvidia", "amd" or "intel" from a card's name (DriverDesc); "" for another maker."""
+    low = name.lower()
+    if "nvidia" in low:
+        return "nvidia"
+    if "amd" in low or "radeon" in low:
+        return "amd"
+    if "intel" in low:
+        return "intel"
+    return ""
+
+
+def card_facts(entries: list, adapter: str = "") -> dict:
+    """What Settings' rules know of the card the game runs on, from the display class `entries` (read_entries):
+    {"known": a card was read, "nvidia": an NVIDIA card is among those judged, "vendor": their maker (card_vendor;
+    "nvidia" when one is), "memory": video memory in bytes, 0 when unknown}. With `adapter` (the Graphics card list's
+    value) the cards whose name contains it (any case, as the runtime looks for it) are judged; without one, or when
+    no card's name has it (#1, a card taken out), every card, and the memory is the largest value of the class, as
+    play-nvidia.ps1 reads it. Nothing read (off Windows): known False, NVIDIA assumed, nothing greyed."""
+    cards = card_entries(entries)
+    if not cards:
+        return {"known": False, "nvidia": True, "vendor": "", "memory": 0}
+    wanted = adapter.strip().lower()
+    judged = [c for c in cards if wanted and wanted in c["name"].lower()]
+    if judged:
+        memory = max(c["memory"] for c in judged)
+    else:
+        judged = cards
+        memory = max([card_memory(e.get(CARD_MEMORY)) for e in entries if isinstance(e, dict)] + [0])
+    vendors = [card_vendor(c["name"]) for c in judged]
+    vendor = "nvidia" if "nvidia" in vendors else next((v for v in vendors if v), "")
+    return {"known": True, "nvidia": "nvidia" in vendors, "vendor": vendor, "memory": memory}
+
+
+# Frame generation with ray tracing (play-nvidia.ps1, LEONIDA_FG_WITH_RT): left off on the Series X profile with under
+# 20 GB of video memory, where it ran out of it after a few minutes (16 GB cards); 0 (unknown) holds nothing back.
+FG_RT_MEMORY = 20 * 1024 ** 3
+
+
+def fg_with_rt(hardware_rt: bool, console: str, memory: int, unlock: str | None) -> str:
+    """What play-nvidia.ps1 does with frame generation under ray tracing: "" without ray tracing; "off" with
+    LEONIDA_FG_WITH_RT=0 (left off everywhere); "memory" on the Series X profile under FG_RT_MEMORY (left off);
+    "unlocked" there with LEONIDA_FG_WITH_RT=1; "asked" otherwise (it runs when asked for: never the automatic 2x)."""
+    if not hardware_rt:
+        return ""
+    unlock = (unlock or "").strip()
+    if unlock == "0":
+        return "off"
+    if console == "series-x" and 0 < memory < FG_RT_MEMORY:
+        return "unlocked" if unlock == "1" else "memory"
+    return "asked"
+
+
+def settings_rules(values: dict, card: dict, console: str) -> tuple[dict, dict]:
+    """Settings' greying and notes from the controls' values, the card (card_facts) and the console the next PLAY runs
+    (effective_console). `values`: rt ("off"/"hw"), dlss (bool), dlss_mode ("" = Auto), fg_mode ("dlss"/"fsr"/"off"),
+    frame_gen ("0" = Auto), aspect, precompile_all, advanced (the field's text). Returns ({control: enabled}, notes):
+    "fg_dlss" is the DLSS button of the frame generation mode, and the notes are {"fg": (text, warning) or None,
+    "nvidia": text or None, "rt": text or None}. Nothing here changes a value: a greyed control keeps its own."""
+    nvidia = bool(card.get("nvidia", True)) or not card.get("known")
+    dlss_on = bool(values.get("dlss"))
+    fg_mode = values.get("fg_mode", "dlss")
+    advanced = parse_advanced(values.get("advanced", ""))[0]
+    state = fg_with_rt(values.get("rt") == "hw", console, card.get("memory", 0), advanced.get("LEONIDA_FG_WITH_RT"))
+    blocked = state in ("off", "memory")
+    enabled = {
+        "dlss": nvidia,
+        "dlss_mode": nvidia and dlss_on,
+        "resolution": not (dlss_on and values.get("dlss_mode", "")),
+        "smooth_motion": nvidia,
+        "fg_mode": not blocked,
+        "fg_dlss": nvidia,
+        "fg_limit": not blocked and fg_mode != "off",
+        "frame_gen": not blocked and fg_mode == "dlss" and nvidia,
+        "present_scale": values.get("aspect", "") != "",
+        "precompile": not values.get("precompile_all"),
+    }
+    lines, warning = [], False
+    if state == "off":
+        lines.append(t("Frame generation is off with ray tracing: LEONIDA_FG_WITH_RT=0 in Advanced"))
+        warning = True
+    elif state == "memory":
+        lines.append(t("Series X with ray tracing needs 20 GB of video memory for frame generation"))
+        warning = True
+    elif state == "unlocked":
+        lines.append(t("Frame generation with ray tracing: unlocked in Advanced (LEONIDA_FG_WITH_RT=1)"))
+    if state in ("asked", "unlocked") and fg_mode == "dlss" and nvidia and values.get("frame_gen", "0") == "0":
+        lines.append(t("With ray tracing, frame generation runs only when asked: choose 2x"))
+    tested = card.get("known") and card.get("vendor") in ("amd", "intel")
+    notes = {"fg": ("\n".join(lines), warning) if lines else None,
+             "nvidia": None if nvidia else t("DLSS and Smooth Motion need an NVIDIA RTX card"),
+             "rt": t("Not tested on AMD/Intel cards yet") if tested else None}
+    return enabled, notes
 
 
 def adapter_value(name: str) -> str:
@@ -1338,12 +1458,13 @@ def run_gui() -> int:
             super().__init__(parent, bg=LINE)
             self.var = var
             self.active = True
+            self.off: set = set()   # buttons greyed on their own (option_enabled), the others still live
             self.labels: dict = {}
             for index, (value, text) in enumerate(options):
                 label = tk.Label(self, text=text, bg=PANEL, fg=MUTED, font=("Segoe UI", 9), padx=int(12 * k),
                                  pady=int(4 * k), cursor="hand2", highlightthickness=1)
                 label.pack(side="left", padx=(1 if index == 0 else 0, 1), pady=1)
-                label.bind("<Button-1>", lambda _e, v=value: self.active and var.set(v))
+                label.bind("<Button-1>", lambda _e, v=value: self.live(v) and var.set(v))
                 # Hover: an unchosen button's text brightens while the pointer is on it (a recolour, nothing drawn).
                 label.bind("<Enter>", lambda _e, v=value: self.hover(v, True), add="+")
                 label.bind("<Leave>", lambda _e, v=value: self.hover(v, False), add="+")
@@ -1356,21 +1477,34 @@ def run_gui() -> int:
             flag = bool(flag)
             if flag != self.active:
                 self.active = flag
-                for label in self.labels.values():
-                    label.configure(cursor="hand2" if flag else "arrow")
                 self.draw()
 
+        def option_enabled(self, value, flag):
+            """Greys one button and makes it deaf to clicks, the others staying live; when it is the choice, the
+            choice stays as it is (shown greyed) until another button is clicked."""
+            if value in self.labels and bool(flag) == (value in self.off):
+                if flag:
+                    self.off.discard(value)
+                else:
+                    self.off.add(value)
+                self.draw()
+
+        def live(self, value):
+            return self.active and value not in self.off
+
         def hover(self, value, inside):
-            if self.active and value != self.var.get():
+            if self.live(value) and value != self.var.get():
                 self.labels[value].configure(fg=TEXT if inside else MUTED)
 
         def draw(self):
             current = self.var.get()
             for value, label in self.labels.items():
                 chosen = value == current
+                live = self.live(value)
+                label.configure(cursor="hand2" if live else "arrow")
                 bg = RAISED if chosen else PANEL
-                edge = EDGE if chosen and self.active else bg
-                if self.active:
+                edge = EDGE if chosen and live else bg
+                if live:
                     fg = TEXT if chosen else MUTED
                 else:
                     fg = FAINT if chosen else DISABLED
@@ -2323,8 +2457,10 @@ def run_gui() -> int:
                 return
             self.menu_shown = values
             self.render_menu_notes(values)
-            # The F1 menu's console can be the one the next PLAY runs: Play's commit-limit line follows it.
+            # The F1 menu's console can be the one the next PLAY runs: Play's commit-limit line follows it, and so
+            # does frame generation with ray tracing on Settings (apply_rules).
             self.refresh_memory()
+            self.apply_rules()
             px = self.px
             box = getattr(self, "menu_box", None)
             if box is None:
@@ -3013,6 +3149,8 @@ def run_gui() -> int:
             self.refresh_memory()
             self.toggle(picture, "dlss", "DLSS", t("When off, the picture is stretched"),
                         t("NVIDIA's upscaler (its files come from Tools). Off: the picture is stretched instead."))
+            # Without an NVIDIA card (the one chosen in Graphics card, or none on this PC): DLSS and its mode greyed.
+            self.nvidia_note = self.rule_note(picture)
             # The DLSS mode (-Dlss): on the Series X profile DLSS makes the picture only with one; Auto passes none.
             self.select(picture, "dlss_mode", s["dlss_mode"], t("DLSS mode"),
                         [("", t("Auto")), ("quality", t("Quality")), ("balanced", t("Balanced")),
@@ -3058,19 +3196,19 @@ def run_gui() -> int:
                               "frames shown to it; No limit leaves them free."))
             self.toggle(frames, "smooth_motion", "Smooth Motion", "RTX 40 / 50",
                         t("NVIDIA's driver doubles the frames shown (RTX 40 and 50). A trial."))
-            # Shown with hardware ray tracing: the scripts leave frame generation off with it; LEONIDA_FG_WITH_RT=1 in
-            # the advanced options starts it anyway, and the note then says so (apply_rules).
-            self.fg_note = tk.Label(frames, text=t("Off with ray tracing for now"), bg=PANEL, fg=WARN, anchor="w",
-                                    justify="left", font=("Segoe UI", 8), wraplength=px(300), padx=0)
-            self.fg_note.grid(row=frames.next_row, column=0, columnspan=2, sticky="ew", padx=px(16))
-            self.fg_note.bind("<Configure>", lambda e: e.widget.configure(wraplength=max(px(160), e.width - 4)))
-            frames.next_row += 1
+            # Without an NVIDIA card: DLSS's frame generation and Smooth Motion greyed, the same note as Picture's.
+            self.nvidia_fg_note = self.rule_note(frames)
+            # With hardware ray tracing, what play-nvidia.ps1 does with frame generation (settings_rules): off on the
+            # Series X profile under 20 GB of video memory (unless LEONIDA_FG_WITH_RT=1) or with LEONIDA_FG_WITH_RT=0,
+            # otherwise only when a multiplier is chosen.
+            self.fg_note = self.rule_note(frames)
             self.card_end(frames)
 
             rays = self.card(inner, 2, 0, t("Ray tracing"), t("Off by default"))
             self.segmented(rays, "rt", "hw" if s["hardware_rt"] else "off", t("Ray tracing"),
                            [("off", t("Off")), ("hw", t("Hardware"))],
                            tip=t("On the card's ray-tracing cores (-HardwareRT). Needs a card that has them."))
+            self.rt_note = self.rule_note(rays)
             self.card_end(rays)
 
             shaders = self.card(inner, 2, 1, t("Shaders"), t("Compile before the game instead of while playing"))
@@ -3100,7 +3238,8 @@ def run_gui() -> int:
             self.vars["precompile_all"].trace_add("write", precompile_all_changed)
             self.vars["precompile"].trace_add(
                 "write", lambda *_: self.vars["precompile"].get() or self.vars["precompile_all"].set(False))
-            for key in ("rt", "dlss", "dlss_mode", "fg_mode", "precompile_all", "precompile", "aspect"):
+            for key in ("rt", "dlss", "dlss_mode", "fg_mode", "frame_gen", "precompile_all", "precompile", "aspect",
+                        "profile"):
                 self.vars[key].trace_add("write", lambda *_: self.apply_rules())
 
             diag = self.card(inner, 3, 0, t("General, diagnostics & advanced"),
@@ -3113,6 +3252,8 @@ def run_gui() -> int:
             self.select(diag, "adapter", s["adapter"], t("Graphics card"),
                         adapter_options(display_adapters(), s["adapter"]), small=t("On a PC with more than one"),
                         width=30, tip=t("The card the game runs on (-Adapter). Default: Windows' own choice."))
+            # The card chosen there is the one DLSS, frame generation with ray tracing and the notes are judged by.
+            self.vars["adapter"].trace_add("write", lambda *_: self.apply_rules())
             self.toggle(diag, "log", t("Log to a file"), tip=t("Writes the game's output to the logs folder (-Log)."))
             self.toggle(diag, "dred", t("Crash tracing (DRED)"), t("Names what the GPU was doing when it stopped"),
                         t("When the graphics card stops the game, the log says what it was doing."))
@@ -3142,7 +3283,7 @@ def run_gui() -> int:
                                                       padx=px(16), pady=(0, px(12)))
             diag.next_row += 1
             self.vars["advanced"].trace_add("write", lambda *_: self.check_advanced())
-            # LEONIDA_FG_WITH_RT=1 there lifts the greying of frame generation under ray tracing, as it is typed.
+            # LEONIDA_FG_WITH_RT=1 there lifts the greying of frame generation under ray tracing, =0 brings it, as typed.
             self.vars["advanced"].trace_add("write", lambda *_: self.apply_rules())
 
             # Not in the mockup, but the launcher needs them: where the game, its data and the mods are.
@@ -3194,41 +3335,85 @@ def run_gui() -> int:
             else:
                 control.enabled(flag)
 
+        def rule_note(self, card):
+            """A short line under a card's last option for settings_rules' notes, hidden until apply_rules fills it."""
+            px = self.px
+            note = tk.Label(card, text="", bg=PANEL, fg=MUTED, anchor="w", justify="left", font=("Segoe UI", 8),
+                            wraplength=px(300), padx=0)
+            note.grid(row=card.next_row, column=0, columnspan=2, sticky="ew", padx=px(16))
+            note.bind("<Configure>", lambda e: e.widget.configure(wraplength=max(px(160), e.width - 4)))
+            note.grid_remove()
+            card.next_row += 1
+            return note
+
+        def card_now(self):
+            """card_facts of the card chosen in the Graphics card list (Default: this PC's cards), from the registry
+            read once per window (read_entries)."""
+            if getattr(self, "card_read", None) is None:
+                self.card_read = read_entries()
+            adapter = ""
+            if "adapter" in self.vars:
+                adapter = self.choices.get("adapter", {}).get(self.vars["adapter"].get(), "")
+            return card_facts(self.card_read, adapter)
+
+        def console_now(self):
+            """The console the next PLAY runs with the Profile control as it is now (effective_console: the F1 menu's
+            when the launcher's has not changed since the last PLAY)."""
+            settings = dict(self.settings)
+            if "profile" in self.vars:
+                value = self.vars["profile"].get()
+                settings["series_s"] = value == "s"
+                if value == "s" or not WINDOWS:
+                    settings["series_x"] = value == "x"
+            menu = self.menu_shown if getattr(self, "menu_shown", None) is not None else read_menu_settings(REPO)
+            return effective_console(settings, menu)
+
         def apply_rules(self):
-            """Greys what the other choices make pointless, from the controls' values: only the controls change, never
-            a value, so turning the other choice back brings the earlier one back.
-            - hardware ray tracing: frame generation's mode and limit (the scripts leave it off with ray tracing),
-              unless the advanced options unlock it (LEONIDA_FG_WITH_RT=1: the scripts start it anyway);
+            """Greys what the other choices or the card make pointless (settings_rules), from the controls' values:
+            only the controls change, never a value, so turning the other choice back brings the earlier one back.
+            - hardware ray tracing: frame generation's mode, multiplier and limit on the Series X profile (the one the
+              next PLAY runs) with under 20 GB of video memory, unless LEONIDA_FG_WITH_RT=1 in the advanced options,
+              and everywhere with LEONIDA_FG_WITH_RT=0 (play-nvidia.ps1 leaves it off there); otherwise live, with a
+              note when the multiplier is Auto (the script's automatic 2x never comes with ray tracing);
+            - no NVIDIA card (the chosen one, or none read on this PC): DLSS, its mode, DLSS frame generation (the
+              mode's button and the multiplier) and Smooth Motion; FSR stays;
             - DLSS off: the DLSS mode; DLSS with a mode: the resolution (switch_args leaves it out);
             - frame generation off: its limit; frame generation off or FSR: the multiplier (switch_args passes
-              -FrameGen with DLSS's only), which hardware ray tracing greys as the mode;
+              -FrameGen with DLSS's only);
             - the default window shape: how the picture fills the window (-PresentScale goes with -Aspect only);
             - every pipeline precompiled: shader preparation stays on (it needs it)."""
-            v = self.vars
+            v = getattr(self, "vars", {})
             if "rt" not in v or "precompile_all" not in v:
                 return
-            hw = v["rt"].get() == "hw"
-            unlocked = "advanced" in v and parse_advanced(v["advanced"].get())[0].get("LEONIDA_FG_WITH_RT") == "1"
-            fg_blocked = hw and not unlocked
-            fg_off = v["fg_mode"].get() == "off"
-            dlss_on = bool(v["dlss"].get())
-            mode = self.choices.get("dlss_mode", {}).get(v["dlss_mode"].get(), "")
-            self.set_enabled("fg_mode", not fg_blocked)
-            self.set_enabled("fg_limit", not fg_blocked and not fg_off)
-            self.set_enabled("frame_gen", not fg_blocked and v["fg_mode"].get() == "dlss")
-            if "aspect" in v:
-                self.set_enabled("present_scale", self.choices.get("aspect", {}).get(v["aspect"].get(), "") != "")
-            self.set_enabled("dlss_mode", dlss_on)
-            self.set_enabled("resolution", not (dlss_on and mode))
-            self.set_enabled("precompile", not v["precompile_all"].get())
-            if getattr(self, "fg_note", None) is not None:
-                if hw:
-                    self.fg_note.configure(
-                        text=t("Frame generation with ray tracing: unlocked in Advanced (LEONIDA_FG_WITH_RT=1)")
-                        if unlocked else t("Off with ray tracing for now"), fg=MUTED if unlocked else WARN)
-                    self.fg_note.grid()
+            values = {"rt": v["rt"].get(), "dlss": bool(v["dlss"].get()),
+                      "dlss_mode": self.choices.get("dlss_mode", {}).get(v["dlss_mode"].get(), ""),
+                      "fg_mode": v["fg_mode"].get(),
+                      "frame_gen": self.choices.get("frame_gen", {}).get(v["frame_gen"].get(), "0")
+                      if "frame_gen" in v else "0",
+                      "aspect": self.choices.get("aspect", {}).get(v["aspect"].get(), "") if "aspect" in v else "",
+                      "precompile_all": bool(v["precompile_all"].get()),
+                      "advanced": v["advanced"].get() if "advanced" in v else ""}
+            enabled, notes = settings_rules(values, self.card_now(), self.console_now())
+            for key, flag in enabled.items():
+                if key == "fg_dlss":
+                    control = self.controls.get("fg_mode")
+                    if control is not None:
+                        control.option_enabled("dlss", flag)
+                elif key != "present_scale" or "aspect" in v:
+                    self.set_enabled(key, flag)
+            fg = notes["fg"]
+            shown = [(getattr(self, "fg_note", None), fg[0] if fg else None, WARN if fg and fg[1] else MUTED),
+                     (getattr(self, "nvidia_note", None), notes["nvidia"], MUTED),
+                     (getattr(self, "nvidia_fg_note", None), notes["nvidia"], MUTED),
+                     (getattr(self, "rt_note", None), notes["rt"], MUTED)]
+            for label, text, colour in shown:
+                if label is None:
+                    continue
+                if text:
+                    label.configure(text=text, fg=colour)
+                    label.grid()
                 else:
-                    self.fg_note.grid_remove()
+                    label.grid_remove()
 
         def browse(self, var):
             chosen = filedialog.askdirectory(initialdir=var.get() or os.path.expanduser("~"))

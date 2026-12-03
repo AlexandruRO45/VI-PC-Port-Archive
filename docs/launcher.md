@@ -83,8 +83,19 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
     in (`-Dlss quality` unless a mode is chosen), where Auto leaves the title's own path. A multiplier saved by the
     older launcher shows as chosen and can be set back to Auto. Then the frame limit, Auto (nothing passed: the
     runtime's followed limit), 30, 40, 60 or No limit (`LEONIDA_FG_LIMIT_FPS` through `-More`); `-SmoothMotion`.
+    With hardware ray tracing the card follows `play-nvidia.ps1`'s rule (#3230): frame generation runs only when
+    asked for (the script's automatic 2x never comes with ray tracing), so with the DLSS mode and the multiplier on
+    Auto a muted note says to choose 2x; the launcher never picks it. On the Series X profile with under 20 GB of
+    video memory the script leaves it off, so the mode, multiplier and limit are greyed with a note giving that
+    reason, unless the advanced options hold `LEONIDA_FG_WITH_RT=1` (then they stay live and the note says it is
+    unlocked); `LEONIDA_FG_WITH_RT=0` greys them on both profiles. The profile is the one the next PLAY runs (the
+    F1 menu's console when the launcher's has not changed since the last PLAY, as for the memory note), and the
+    video memory is read as the script reads it: `HardwareInformation.qwMemorySize` under the display adapter class
+    (below), the largest, or the chosen card's when a card is chosen in *Graphics card*; unknown (0) holds nothing
+    back. The launcher never adds `LEONIDA_FG_WITH_RT` itself.
   - *Ray tracing*: Off or Hardware (`-HardwareRT`, a trial). Software ray tracing (`-RayTracing`) is no longer
-    offered; a software choice saved by an older launcher is dropped at the next Save or PLAY.
+    offered; a software choice saved by an older launcher is dropped at the next Save or PLAY. On an AMD or Intel
+    card a muted note says it is not tested there yet; it is never greyed.
   - *Shaders*: shader preparation (off is `-NoPrecompile`) and full pipeline precompilation; fresh settings enable
     both, and turning the full one off with the preparation on passes `-PrecompileUsed`. Turning the full one on
     turns the preparation on. With the note on NVIDIA's shader cache size.
@@ -96,7 +107,8 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
     `powershell -Command "& '...\play-d3d12.ps1' ... -More @{NAME='value'}"`, since `-File` cannot hand over a
     hashtable (`play-nvidia.ps1` clears inherited `LEONIDA_*` variables, so `-More` is the way in); every argument
     is single-quoted, a quote doubled.
-    The graphics card list is read from the registry, `DriverDesc` under
+    The graphics card list is read from the registry, `DriverDesc` (and the card's memory,
+    `HardwareInformation.qwMemorySize`, for the rules above) under
     `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\00NN` (`winreg`, about 10 ms
     the first time and under 1 ms after), each name once, without Windows' software adapters (Microsoft Basic Render
     Driver and the like) and drivers that are not on the PCI bus (virtual displays). A driver left by a card taken out
@@ -123,12 +135,15 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
 
   `-Capture` is in the diagnostics card.
   A control another choice makes pointless is greyed (its value is kept, and comes back when that choice is undone):
-  frame generation's mode and limit with hardware ray tracing (the scripts leave frame generation off with it; a note
-  says so; with `LEONIDA_FG_WITH_RT=1` in the advanced options they start it anyway, so nothing is greyed and the note
-  says it is unlocked), the frame generation multiplier with FSR or Off and, as the mode, with hardware ray tracing
-  unless unlocked, the DLSS mode with DLSS off, the resolution with a DLSS mode, the frame limit with frame
-  generation off, how the picture fills the window while the shape is Default, and shader preparation, kept on,
-  while every pipeline is precompiled.
+  frame generation's mode, multiplier and limit with hardware ray tracing on the Series X profile under 20 GB of
+  video memory unless `LEONIDA_FG_WITH_RT=1`, and with `LEONIDA_FG_WITH_RT=0` (see *Frame generation* above; a note
+  gives the reason), the frame generation multiplier with FSR or Off, the DLSS mode with DLSS off, the resolution
+  with a DLSS mode, the frame limit with frame generation off, how the picture fills the window while the shape is
+  Default, and shader preparation, kept on, while every pipeline is precompiled. Without an NVIDIA card (none whose
+  `DriverDesc` has "NVIDIA" among this PC's, or the card chosen in *Graphics card* is not one) DLSS, the DLSS mode,
+  the DLSS button of frame generation's mode, the multiplier and Smooth Motion are greyed, with the muted note "DLSS
+  and Smooth Motion need an NVIDIA RTX card"; FSR stays, and a saved DLSS choice is kept (shown greyed) until another
+  is clicked. Off Windows, or when no card is read, nothing is greyed for the card.
   On Linux only the game folder and Series X are used.
   Under frame generation, DLSS, ray tracing, the profile and Smooth Motion a muted line "F1 menu: <value>" says that
   the F1 menu's file holds a value for the same setting.
@@ -209,7 +224,9 @@ window. Unknown or mistyped keys are ignored.
 command line each option produces (checked against the switch names in `scripts/play-d3d12.ps1`), the advanced
 options and their quoting, the Advanced mode window's reading of `switches.md` and its edits of the advanced
 options (unknown pairs kept, `"` and `;` refused), the F1 menu's file (reading it and deleting only that file), which
-console the warning follows, the output pump's batches (`take_output`: 10 001 lines are one insert a turn), the
+console the warning follows, Settings' greying (`settings_rules`: frame generation with hardware ray tracing over
+Series S / X, 8 / 16 / 24 GB and `LEONIDA_FG_WITH_RT` unset / 1 / 0, and the NVIDIA-only controls on NVIDIA, AMD,
+Intel or a chosen card, the registry stubbed), the output pump's batches (`take_output`: 10 001 lines are one insert a turn), the
 translations (every text of the window in every language), the language choice, the driver number, Copy my info, the
 mod list, what is new upstream (the pull requests' titles) and the Python offer of `Launcher.bat`.
 
