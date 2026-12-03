@@ -1793,6 +1793,20 @@
       "test_tier": 3,
       "testing_hint": "With XCL_GPU_DETILE=1, verify GPU-detiled output is byte-identical to CPU detiling for 1, 2, 4, 8, and 16-byte elements on pieces above the min-bytes threshold. Confirm the default-off path is unchanged."
     },
+    "3656:e2a4128c6166d61a3f256cc0952bb5af51ecac90": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Stacked on unmerged #3327; the base changes must land first and the diff may shift.",
+        "Large scope across 22 files with a new translator, barrier-based cross-half exchange, and taint analysis; hard to review as one PR.",
+        "Global signature row sort change applies to all mesh and PixelPacked elements, not only the new path."
+      ],
+      "test_tier": 3,
+      "testing_hint": "With XCL_NATIVE_MESH=1, run 64- and 128-thread mesh shaders and packed PS ISG1/MS OSG1 pairs, checking that output renders correctly and DXIL validation passes. Confirm output is unchanged with the flag off."
+    },
     "3659:5bfb227466149a342e2b1a4e10cfdc4f8aef495a": {
       "gpu_targets": [
         "nvidia",
