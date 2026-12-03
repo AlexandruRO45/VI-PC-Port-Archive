@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T02:44:06Z",
+  "generated_at": "2026-12-03T02:52:24Z",
   "counts": {
     "total_open_scanned": 895,
     "gate_passing_candidates": 441,
@@ -538,11 +538,12 @@
         "area:d3d12",
         "area:docs-ci"
       ],
-      "safe_checks": 2,
+      "safe_checks": 3,
       "not_yet_checks": 1,
       "checked_by": [
         "Decodere",
-        "Foniass"
+        "Foniass",
+        "throny"
       ],
       "disagrees": true,
       "testing_hint": "Run the GPU download tests for BC3 (12 mips, 2048x2048) and RGBA8 (8 mips, 128x128) and confirm the tiled output matches byte for byte. Confirm a refused plan no longer recurs at every submit.",
@@ -2633,7 +2634,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "1f2b9f04520fb58f4cfacd542506c5da34c3bd54",
-      "updated_at": "2026-12-02T21:00:46Z",
+      "updated_at": "2026-12-03T02:44:38Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
