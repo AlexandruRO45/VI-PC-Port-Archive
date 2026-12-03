@@ -853,20 +853,6 @@
       "test_tier": 0,
       "testing_hint": "Run scripts/test_gdk_table_comments.py and confirm commented and block-commented API rows are excluded while active rows and the quoted-slash row remain in the generated table."
     },
-    "2748:86ca095ac3ee7e5c1f48e80ef68a9277114cf63c": {
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "Diff is truncated mid-test (the last test body is cut off), so the full test file cannot be reviewed.",
-        "removal_note blocks the calling thread for up to the wait duration; confirm it is not called on a latency-sensitive path.",
-        "The 30 s System log window cannot tie a 4101 event to this device, so the log can misattribute a timeout from another adapter."
-      ],
-      "test_tier": 2,
-      "testing_hint": "On Windows, check that the startup log names the TdrDelay/TdrLevel values, and that a forced device removal reports the 4101 event count or its absence, and that the removal path does not stall."
-    },
     "2791:442775d9b55a25341799a622b3bfb36ca9fe8b6c": {
       "gpu_targets": [
         "nvidia",
