@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T11:26:47Z",
+  "generated_at": "2026-12-03T11:37:14Z",
   "counts": {
     "total_open_scanned": 900,
-    "gate_passing_candidates": 431,
-    "needing_tests": 160,
+    "gate_passing_candidates": 432,
+    "needing_tests": 161,
     "ready_to_merge": 14,
-    "llm_cached": 160,
-    "llm_calls_this_run": 0
+    "llm_cached": 161,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -2944,6 +2944,39 @@
       "red_flags": [
         "Gpu now uses ..Default::default(), but the diff does not show a Default derive on the struct; confirm it exists",
         "Fix text suggests setting d3d12_adapter to \"auto\"; confirm that value is valid in the config parser"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3740,
+      "title": "D3D12.X: budget sampled L0 textures with a physical RAM floor",
+      "url": "https://github.com/xcl-dev/xcl/pull/3740",
+      "author": "jeroenhaentjens",
+      "base": "main",
+      "head_sha": "2ff338388145f750f314ffdc59f30a5ede3d395c",
+      "updated_at": "2026-12-03T11:31:25Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:docs-ci",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "With XCL_TEXTURE_BUDGET=1, confirm sampled texture creation and lazy mip uploads fall back correctly under local DXGI pressure, and that l0_phys_ram_guard_denials reports at powers of two. Also run with XCL_L0_MIN_FREE_P",
+      "red_flags": [
+        "Diff for texture_budget.rs is truncated mid-file, so the core admission logic cannot be reviewed.",
+        "XCL_L0_MIN_FREE_PHYS_MIB defaults to 3072 and may change allocation behavior even without XCL_TEXTURE_BUDGET=1; confirm whether the guard is",
+        "placements.rs control flow changed (map_again signature, note_use early returns, SUPERSEDED store ordering); needs targeted concurrency and "
       ],
       "triaged_by": "claude-haiku-5-5"
     },
