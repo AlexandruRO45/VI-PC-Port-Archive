@@ -27,6 +27,34 @@ fn check_cpu_features_with(has_avx2: bool, skip_env: Option<&str>) -> Result<()>
     );
 }
 
+/// The largest output the Series S profile's title takes. Its display
+/// buffers come from a block it sizes for 1080p: at 2560x1440 the second
+/// swap chain buffer (15 MiB) found 3.25 MiB left and the title stopped at
+/// its own check during System Init (#66); 1920x1080 and 1280x720 start.
+#[cfg(any(windows, test))]
+const SERIES_S_LARGEST_OUTPUT: (u32, u32) = (1920, 1080);
+
+/// For the Series S profile: the output size to set when none was asked
+/// for (`Ok(Some)`), nothing to change (`Ok(None)`), or why an asked size
+/// will not start (`Err`).
+#[cfg(any(windows, test))]
+fn series_s_output(asked: Option<&str>) -> std::result::Result<Option<String>, String> {
+    let (largest_w, largest_h) = SERIES_S_LARGEST_OUTPUT;
+    let Some(asked) = asked.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(Some(format!("{largest_w}x{largest_h}")));
+    };
+    let size = asked
+        .split_once(['x', 'X'])
+        .and_then(|(w, h)| Some((w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?)));
+    match size {
+        Some((w, h)) if w > largest_w || h > largest_h => Err(format!(
+            "VICTORY_OUTPUT={asked} is larger than the Series S profile takes \
+             ({largest_w}x{largest_h}): the title stops at its own check while it starts"
+        )),
+        _ => Ok(None),
+    }
+}
+
 /// Pre-flight check before executing title code: Xbox Series binaries are
 /// compiled for Zen 2 and require AVX2.
 #[cfg(windows)]
@@ -68,6 +96,18 @@ pub fn run(
     }
     if execute {
         check_cpu_features()?;
+        if matches!(console, Console::SeriesS) {
+            match series_s_output(std::env::var("VICTORY_OUTPUT").ok().as_deref()) {
+                Ok(Some(size)) => {
+                    println!("output         {size} (the Series S profile's largest)");
+                    // SAFETY: no thread of ours has started and no title
+                    // code has run.
+                    unsafe { std::env::set_var("VICTORY_OUTPUT", &size) };
+                }
+                Ok(None) => {}
+                Err(why) => eprintln!("VIctory: {why}"),
+            }
+        }
     }
     // A title that relaunched itself: the old process must be gone first.
     victory_hle::modules::lifecycle::wait_for_previous();
@@ -815,4 +855,29 @@ mod cpu_check_tests {
 #[cfg(not(windows))]
 pub fn run(_: &Path, _: Unimplemented, _: bool, _: bool, _: Console) -> Result<()> {
     anyhow::bail!("running titles requires Windows")
+}
+
+#[cfg(test)]
+mod series_s_output_tests {
+    use super::series_s_output;
+
+    #[test]
+    fn unset_gets_1080p() {
+        assert_eq!(series_s_output(None), Ok(Some("1920x1080".into())));
+        assert_eq!(series_s_output(Some(" ")), Ok(Some("1920x1080".into())));
+    }
+
+    #[test]
+    fn sizes_up_to_1080p_are_left_alone() {
+        for asked in ["1920x1080", "1664x936", "1280x720"] {
+            assert_eq!(series_s_output(Some(asked)), Ok(None), "{asked}");
+        }
+    }
+
+    #[test]
+    fn larger_sizes_are_named() {
+        for asked in ["2560x1440", "3840x2160"] {
+            assert!(series_s_output(Some(asked)).is_err(), "{asked}");
+        }
+    }
 }

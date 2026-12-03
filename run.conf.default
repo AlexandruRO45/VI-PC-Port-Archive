@@ -54,7 +54,7 @@ VICTORY_PRESET=
 # choices: series-x|series-s
 CONSOLE=series-x
 
-# Output size. With FSR 4: 3840x2160 unless set.
+# Output size. With FSR 4: 3840x2160 unless set. Series S: 1920x1080 unless set, and no larger.
 # choices: 1280x720|1664x936|1920x1080|2560x1440|3840x2160
 VICTORY_OUTPUT=2560x1440
 

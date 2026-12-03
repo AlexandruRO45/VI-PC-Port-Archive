@@ -92,7 +92,7 @@ existing `local/menu.conf` is migrated once, with a backup at
 |---|---|---|
 | `CONSOLE` | `series-x` | `series-x` or `series-s` |
 | `VICTORY_PRESET` | unset | `potato`, `low`, `medium`, `high`, `ultra` |
-| `VICTORY_OUTPUT` | `2560x1440` | Output size; with FSR 4, 3840x2160 unless set |
+| `VICTORY_OUTPUT` | `2560x1440` | Output size; with FSR 4, 3840x2160 unless set; Series S: 1920x1080 unless set, and no larger ([#66](https://github.com/lobomfz/VIctory-xmem/issues/66)) |
 | `VICTORY_FULLSCREEN` | unset | `1`: borderless fullscreen |
 | `VICTORY_FRAME_INTERVAL_MS` | unset | 16.667 is 60 fps, 33.333 is 30 fps, 0 is no wait |
 | `VICTORY_FSR_4K` | unset | FSR 4 to the output size; requires `CONSOLE=series-x` and `./setup.sh fsr4` |
