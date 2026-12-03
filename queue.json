@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T07:04:42Z",
+  "generated_at": "2026-12-03T07:08:38Z",
   "counts": {
     "total_open_scanned": 897,
     "gate_passing_candidates": 431,
@@ -1585,6 +1585,41 @@
         "Diff is truncated; the end of the subprocess-based cache test and the remaining hunks could not be reviewed.",
         "Subprocess test depends on env vars and OnceLock state, so it may be slow or flaky in CI.",
         "Widens visibility of prelude and waterfall modules to pub(crate) to support tests."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3584,
+      "title": "Recompiler: float16 params reach the PS as the floats of their halves",
+      "url": "https://github.com/xcl-dev/xcl/pull/3584",
+      "author": "CharlyRien",
+      "base": "main",
+      "head_sha": "7de960d31e2c0b101db6d675d124c5c385e19196",
+      "updated_at": "2026-12-03T07:06:57Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify float16 PS inputs interpolate per half for both flag-1 (one half per dword) and flag-3 (packed) params across direct and HLSL VS/PS pairings, with DXC present. Confirm unset halves read 0.",
+      "red_flags": [
+        "Ports GPL-3.0-or-later code from a fork; confirm license compatibility and attribution before merge.",
+        "Stacked PR with three conflict resolutions against main; the diff is truncated, so the full change cannot be fully reviewed here.",
+        "Commit 44b3dcd0 description is cut off mid-sentence, leaving the zero-read behavior for undeclared halves underspecified."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3239,39 +3274,6 @@
         "Fast path reuses gpu::shader::SMALL_RANGE_PAGES, coupling the read path to pages_readable's small-range semantics",
         "New test does not cover a guard or no-access page inside the fast-path range, which the guard-survival claim depends on",
         "Region-query counter is a test-only thread_local incremented inside the production loop"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3584,
-      "title": "Recompiler: float16 params reach the PS as the floats of their halves",
-      "url": "https://github.com/xcl-dev/xcl/pull/3584",
-      "author": "CharlyRien",
-      "base": "main",
-      "head_sha": "7de960d31e2c0b101db6d675d124c5c385e19196",
-      "updated_at": "2026-12-02T15:03:40Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12",
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify float16 PS inputs interpolate per half for both flag-1 (one half per dword) and flag-3 (packed) params across direct and HLSL VS/PS pairings, with DXC present. Confirm unset halves read 0.",
-      "red_flags": [
-        "Ports GPL-3.0-or-later code from a fork; confirm license compatibility and attribution before merge.",
-        "Stacked PR with three conflict resolutions against main; the diff is truncated, so the full change cannot be fully reviewed here.",
-        "Commit 44b3dcd0 description is cut off mid-sentence, leaving the zero-read behavior for undeclared halves underspecified."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
