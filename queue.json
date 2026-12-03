@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T14:49:31Z",
+  "generated_at": "2026-12-03T14:51:17Z",
   "counts": {
     "total_open_scanned": 901,
     "gate_passing_candidates": 441,
@@ -1192,7 +1192,7 @@
       "author": "Raul-Paiva",
       "base": "main",
       "head_sha": "6010258fb178ae6322517da55eca215c688f11a0",
-      "updated_at": "2026-12-03T14:48:00Z",
+      "updated_at": "2026-12-03T14:48:15Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
