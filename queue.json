@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T11:14:23Z",
+  "generated_at": "2026-12-03T11:16:15Z",
   "counts": {
     "total_open_scanned": 902,
-    "gate_passing_candidates": 430,
-    "needing_tests": 159,
+    "gate_passing_candidates": 431,
+    "needing_tests": 160,
     "ready_to_merge": 14,
-    "llm_cached": 158,
-    "llm_calls_this_run": 0
+    "llm_cached": 160,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -660,41 +660,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3505,
-      "title": "D3D12.X: pipelines not built yet share the copies of equal shaders",
-      "url": "https://github.com/xcl-dev/xcl/pull/3505",
-      "author": "ArtuArtaza",
-      "base": "main",
-      "head_sha": "12713ec6a4f0f87320f7ee7206d64796ec69421f",
-      "updated_at": "2026-12-02T19:05:20Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:shaders"
-      ],
-      "safe_checks": 2,
-      "not_yet_checks": 2,
-      "checked_by": [
-        "saintwolf",
-        "tiagonleal"
-      ],
-      "disagrees": true,
-      "testing_hint": "Verify that equal shader bytes across graphics, stream, and compute descriptions share one pool copy, that copies outlive their descriptions, and that compute build keys remain stable after the Vec change.",
-      "red_flags": [
-        "New test checks Windows page state via VirtualQuery and retries up to 8 times, so it may be timing- or heap-dependent and flaky.",
-        "Compute build key now derives from shader_set_key over slices, which may change persisted cache keys and invalidate existing entries.",
-        "Diff is truncated; the full own_graphics and compute paths and their test coverage could not be fully reviewed."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3482,
       "title": "D3D12.X: compare the pages a mapping changed under a texture before upload",
       "url": "https://github.com/xcl-dev/xcl/pull/3482",
@@ -1284,6 +1249,42 @@
       "red_flags": [
         "Index field follows the opcode table M0[9:0] rather than the spec's printed M0[7:0] in table 25; the discrepancy is noted but not resolved.",
         "Behavior change for an RDNA2-specific instruction that no known compiler emits, so real-workload impact is likely minimal and the test cover"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3743,
+      "title": "Tests: fix four CI flakes that fail unrelated pull requests",
+      "url": "https://github.com/xcl-dev/xcl/pull/3743",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "86462821686cc7830f8da54c4a5baf9ad327d3cd",
+      "updated_at": "2026-12-03T11:13:36Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:memory",
+        "area:tests"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the xcl lib tests (frame_clock, eh thread-dump tests) repeatedly on Windows without a GPU and confirm no 0xc0000005 crash, hang, or frame_clock timeout failure. Check the process-end dump path too.",
+      "red_flags": [
+        "The diff is truncated mid-statement in the new unwinding-thunk test, so it may not compile as submitted.",
+        "unwind() breaks out of the walk when a frame's module can't be pinned, which may silently shorten thread dumps.",
+        "dump_threads_inner(false) at process end depends on GetModuleHandleExW behaviour under the loader lock; not verified on all Windows versions"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -4598,6 +4599,38 @@
         "Diff is truncated; late_release.rs and pso_async.rs changes cannot be fully reviewed.",
         "record_generation was removed from PreparedNativePipeline; confirm no remaining call sites.",
         "Fallback COM references via retain_com must be released on every reset and retirement path to avoid leaks."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 2302,
+      "title": "Recompiler: replace tn[4]/id[4] local arrays in bvh_intersect with scalars",
+      "url": "https://github.com/xcl-dev/xcl/pull/2302",
+      "author": "fixgep",
+      "base": "main",
+      "head_sha": "b1d353e4464987c0bc7f4f0eda36f8d1da0ee393",
+      "updated_at": "2026-12-03T11:13:22Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": false,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify ray-BVH intersection results for box (type 4/5) and triangle nodes, sorted and unsorted, match pre-change output on both GPU vendors. Confirm generated shaders compile at -O0, -O1, and default.",
+      "red_flags": [
+        "Triangle-path select() and pick4() now evaluate both operands unconditionally; confirm all loads stay in bounds for every node type.",
+        "DXIL test returns early without failing when the DXC location is missing, so it can pass silently; the zero-alloca assertion is not visible ",
+        "The new source-string test only checks for substrings like 'tn[' and 'child[k]', which is a weak guard for the no-local-array property."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
