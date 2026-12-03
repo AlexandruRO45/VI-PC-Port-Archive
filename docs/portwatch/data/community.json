@@ -1,10 +1,10 @@
 {
-  "updated": "2026-12-03T16:13:33.375Z",
+  "updated": "2026-12-03T18:20:32.807Z",
   "note": "Scores from PortWatch Lab reports. Since 2026-11-30 they are the site's main progress bar and race.",
   "reference": "an RTX 4070 / Ryzen 7 7700X-class PC at 1440p upscaled to 4K",
   "totals": {
-    "testers": 2309,
-    "reports": 4026
+    "testers": 2336,
+    "reports": 4101
   },
   "builds": {
     "foxhound": {
@@ -19,25 +19,25 @@
         "menu": 1,
         "world": 1,
         "playable": 1,
-        "render": 0.61,
+        "render": 0.62,
         "fps": 15.7,
         "vramGb": 14,
         "ramGb": 28
       },
       "lab": {
-        "score": 64.9,
+        "score": 65.1,
         "reached": "playable",
         "tracks": {
           "perf": 0.5233333333333333,
-          "render": 0.61,
-          "renderCounted": 0.47884999999999994,
+          "render": 0.62,
+          "renderCounted": 0.48669999999999997,
           "memory": 0.49
         },
         "playable": true
       },
-      "testers": 690,
-      "reports": 565,
-      "withEvidence": 102,
+      "testers": 692,
+      "reports": 567,
+      "withEvidence": 103,
       "fpsRange": [
         15.2,
         16.2
@@ -63,7 +63,7 @@
         "water": 0.78,
         "sky": 0.83,
         "reflections": 0.49,
-        "raytracing": 0.1,
+        "raytracing": 0.09,
         "vehicles": 0.77,
         "hud": 0.88
       },
@@ -73,7 +73,7 @@
           "fps": 15.5
         },
         "AMD": {
-          "reports": 51,
+          "reports": 53,
           "fps": 16.2
         },
         "Intel": {
@@ -83,46 +83,46 @@
       },
       "byOs": {
         "Windows": {
-          "reports": 499,
-          "fps": 15.7
+          "reports": 501,
+          "fps": 15.6
         },
         "Linux": {
           "reports": 3,
-          "fps": 5.7
+          "fps": 5.6
         }
       },
       "burst": false,
       "rt": "off",
       "modes": {
         "off": {
-          "score": 64.9,
+          "score": 65.1,
           "fps": 15.7,
-          "render": 0.61,
+          "render": 0.62,
           "gta": {
             "loads": 1,
             "boots": 1,
             "menu": 1,
             "world": 1,
             "playable": 1,
-            "render": 0.61,
+            "render": 0.62,
             "fps": 15.7,
             "vramGb": 14,
             "ramGb": 28
           },
           "lab": {
-            "score": 64.9,
+            "score": 65.1,
             "reached": "playable",
             "tracks": {
               "perf": 0.5233333333333333,
-              "render": 0.61,
-              "renderCounted": 0.47884999999999994,
+              "render": 0.62,
+              "renderCounted": 0.48669999999999997,
               "memory": 0.49
             },
             "playable": true
           },
-          "testers": 565,
-          "reports": 565,
-          "withEvidence": 102,
+          "testers": 567,
+          "reports": 567,
+          "withEvidence": 103,
           "fpsRange": [
             15.2,
             16.2
@@ -145,7 +145,7 @@
               "fps": 15.5
             },
             "AMD": {
-              "reports": 51,
+              "reports": 53,
               "fps": 16.2
             },
             "Intel": {
@@ -155,19 +155,19 @@
           },
           "byOs": {
             "Windows": {
-              "reports": 499,
-              "fps": 15.7
+              "reports": 501,
+              "fps": 15.6
             },
             "Linux": {
               "reports": 3,
-              "fps": 5.7
+              "fps": 5.6
             }
           },
           "burst": false
         },
         "on": {
-          "score": 58.4,
-          "fps": 14.1,
+          "score": 58.5,
+          "fps": 14.2,
           "render": 0.75,
           "gta": {
             "loads": 1,
@@ -176,17 +176,17 @@
             "world": 1,
             "playable": 1,
             "render": 0.75,
-            "fps": 14.1,
+            "fps": 14.2,
             "vramGb": 26.4,
             "ramGb": 53
           },
           "lab": {
-            "score": 58.4,
+            "score": 58.5,
             "reached": "playable",
             "tracks": {
-              "perf": 0.47,
+              "perf": 0.47333333333333333,
               "render": 0.75,
-              "renderCounted": 0.5287499999999999,
+              "renderCounted": 0.5325,
               "memory": 0.027500000000000004
             },
             "playable": true
@@ -195,7 +195,7 @@
           "reports": 143,
           "withEvidence": 27,
           "fpsRange": [
-            13.1,
+            13.2,
             15.2
           ],
           "need": {
@@ -217,7 +217,7 @@
             },
             "AMD": {
               "reports": 29,
-              "fps": 15.7
+              "fps": 15.8
             }
           },
           "byOs": {
@@ -258,7 +258,7 @@
         },
         "playable": true
       },
-      "testers": 61,
+      "testers": 62,
       "reports": 25,
       "withEvidence": 14,
       "fpsRange": [
@@ -272,7 +272,7 @@
         "memory": 0
       },
       "worksShare": 0.52,
-      "crashesPerHour": 2.85,
+      "crashesPerHour": 2.88,
       "memoryAtLeast": {
         "vram": false,
         "ram": false
@@ -280,7 +280,7 @@
       "features": {
         "lighting": 0.72,
         "shadows": 0.68,
-        "textures": 0.79,
+        "textures": 0.8,
         "characters": 0.72,
         "vegetation": 0.71,
         "water": 0.72,
@@ -353,7 +353,7 @@
             "memory": 0
           },
           "worksShare": 0.52,
-          "crashesPerHour": 2.85,
+          "crashesPerHour": 2.88,
           "memoryAtLeast": {
             "vram": false,
             "ram": false
@@ -406,12 +406,12 @@
             },
             "playable": true
           },
-          "testers": 41,
-          "reports": 41,
+          "testers": 42,
+          "reports": 42,
           "withEvidence": 15,
           "fpsRange": [
-            2.9,
-            4.1
+            3,
+            4
           ],
           "need": {
             "perf": 0,
@@ -419,8 +419,8 @@
             "render": 0,
             "memory": 0
           },
-          "worksShare": 0.68,
-          "crashesPerHour": 0.1,
+          "worksShare": 0.67,
+          "crashesPerHour": 0.09,
           "memoryAtLeast": {
             "vram": false,
             "ram": false
@@ -428,21 +428,21 @@
           "byVendor": {
             "NVIDIA": {
               "reports": 16,
-              "fps": 3.4
+              "fps": 3.5
             },
             "AMD": {
               "reports": 12,
-              "fps": 14.3
+              "fps": 14.4
             }
           },
           "byOs": {
             "Windows": {
               "reports": 20,
-              "fps": 3.4
+              "fps": 3.5
             },
             "Linux": {
               "reports": 8,
-              "fps": 21.8
+              "fps": 21.9
             }
           },
           "burst": false
@@ -462,27 +462,27 @@
         "world": 1,
         "playable": 1,
         "render": 0.64,
-        "fps": 15.8,
+        "fps": 15.9,
         "vramGb": 13.1,
         "ramGb": 27
       },
       "lab": {
-        "score": 66.5,
+        "score": 66.7,
         "reached": "playable",
         "tracks": {
-          "perf": 0.5266666666666667,
+          "perf": 0.53,
           "render": 0.64,
-          "renderCounted": 0.5056,
+          "renderCounted": 0.5088,
           "memory": 0.5455
         },
         "playable": true
       },
-      "testers": 299,
-      "reports": 250,
-      "withEvidence": 61,
+      "testers": 301,
+      "reports": 252,
+      "withEvidence": 62,
       "fpsRange": [
-        15,
-        16.6
+        15.1,
+        16.7
       ],
       "need": {
         "perf": 0,
@@ -491,20 +491,20 @@
         "memory": 0
       },
       "worksShare": 0.88,
-      "crashesPerHour": 0.22,
+      "crashesPerHour": 0.23,
       "memoryAtLeast": {
         "vram": false,
         "ram": false
       },
       "features": {
         "lighting": 0.66,
-        "shadows": 0.69,
+        "shadows": 0.68,
         "textures": 0.61,
         "characters": 0.81,
-        "vegetation": 0.72,
+        "vegetation": 0.71,
         "water": 0.8,
         "sky": 0.83,
-        "reflections": 0.57,
+        "reflections": 0.58,
         "raytracing": 0.1,
         "vehicles": 0.79,
         "hud": 0.87
@@ -515,14 +515,14 @@
           "fps": 6.3
         },
         "AMD": {
-          "reports": 224,
-          "fps": 15.9
+          "reports": 226,
+          "fps": 16.2
         }
       },
       "byOs": {
         "Windows": {
-          "reports": 226,
-          "fps": 15.9
+          "reports": 228,
+          "fps": 16
         },
         "Linux": {
           "reports": 5,
@@ -533,8 +533,8 @@
       "rt": "off",
       "modes": {
         "off": {
-          "score": 66.5,
-          "fps": 15.8,
+          "score": 66.7,
+          "fps": 15.9,
           "render": 0.64,
           "gta": {
             "loads": 1,
@@ -543,27 +543,27 @@
             "world": 1,
             "playable": 1,
             "render": 0.64,
-            "fps": 15.8,
+            "fps": 15.9,
             "vramGb": 13.1,
             "ramGb": 27
           },
           "lab": {
-            "score": 66.5,
+            "score": 66.7,
             "reached": "playable",
             "tracks": {
-              "perf": 0.5266666666666667,
+              "perf": 0.53,
               "render": 0.64,
-              "renderCounted": 0.5056,
+              "renderCounted": 0.5088,
               "memory": 0.5455
             },
             "playable": true
           },
-          "testers": 250,
-          "reports": 250,
-          "withEvidence": 61,
+          "testers": 252,
+          "reports": 252,
+          "withEvidence": 62,
           "fpsRange": [
-            15,
-            16.6
+            15.1,
+            16.7
           ],
           "need": {
             "perf": 0,
@@ -572,7 +572,7 @@
             "memory": 0
           },
           "worksShare": 0.88,
-          "crashesPerHour": 0.22,
+          "crashesPerHour": 0.23,
           "memoryAtLeast": {
             "vram": false,
             "ram": false
@@ -583,14 +583,14 @@
               "fps": 6.3
             },
             "AMD": {
-              "reports": 224,
-              "fps": 15.9
+              "reports": 226,
+              "fps": 16.2
             }
           },
           "byOs": {
             "Windows": {
-              "reports": 226,
-              "fps": 15.9
+              "reports": 228,
+              "fps": 16
             },
             "Linux": {
               "reports": 5,
@@ -600,8 +600,8 @@
           "burst": false
         },
         "on": {
-          "score": 50.4,
-          "fps": 7.7,
+          "score": 50.6,
+          "fps": 7.8,
           "render": 0.62,
           "gta": {
             "loads": 1,
@@ -610,17 +610,17 @@
             "world": 1,
             "playable": 1,
             "render": 0.62,
-            "fps": 7.7,
+            "fps": 7.8,
             "vramGb": 13.9,
             "ramGb": 30
           },
           "lab": {
-            "score": 50.4,
+            "score": 50.6,
             "reached": "playable",
             "tracks": {
-              "perf": 0.25666666666666665,
+              "perf": 0.26,
               "render": 0.62,
-              "renderCounted": 0.2387,
+              "renderCounted": 0.24180000000000001,
               "memory": 0.46449999999999997
             },
             "playable": true
@@ -629,7 +629,7 @@
           "reports": 65,
           "withEvidence": 23,
           "fpsRange": [
-            6.9,
+            7,
             8.6
           ],
           "need": {
@@ -647,17 +647,17 @@
           "byVendor": {
             "NVIDIA": {
               "reports": 3,
-              "fps": 1.7
+              "fps": 1.6
             },
             "AMD": {
               "reports": 52,
-              "fps": 7.8
+              "fps": 7.9
             }
           },
           "byOs": {
             "Windows": {
               "reports": 55,
-              "fps": 7.8
+              "fps": 7.9
             }
           },
           "burst": false
@@ -677,26 +677,26 @@
         "world": 1,
         "playable": 1,
         "render": 0.78,
-        "fps": 18.5,
+        "fps": 18.6,
         "vramGb": 13.3,
         "ramGb": 12
       },
       "lab": {
-        "score": 77.3,
+        "score": 77.5,
         "reached": "playable",
         "tracks": {
-          "perf": 0.6166666666666667,
+          "perf": 0.62,
           "render": 0.78,
-          "renderCounted": 0.7215,
+          "renderCounted": 0.7254,
           "memory": 0.7015
         },
         "playable": true
       },
-      "testers": 154,
+      "testers": 156,
       "reports": 78,
       "withEvidence": 23,
       "fpsRange": [
-        17.1,
+        17.2,
         20.1
       ],
       "need": {
@@ -706,7 +706,7 @@
         "memory": 0
       },
       "worksShare": 0.9,
-      "crashesPerHour": 0.4,
+      "crashesPerHour": 0.39,
       "memoryAtLeast": {
         "vram": false,
         "ram": false
@@ -714,15 +714,15 @@
       "features": {
         "lighting": 0.8,
         "shadows": 0.79,
-        "textures": 0.7,
-        "characters": 0.81,
+        "textures": 0.71,
+        "characters": 0.82,
         "vegetation": 0.78,
         "water": 0.94,
         "sky": 0.91,
         "reflections": 0.74,
         "raytracing": 0.67,
         "vehicles": 0.87,
-        "hud": 0.92
+        "hud": 0.93
       },
       "byVendor": {
         "NVIDIA": {
@@ -741,15 +741,15 @@
         },
         "Linux": {
           "reports": 60,
-          "fps": 18.1
+          "fps": 18.2
         }
       },
       "burst": true,
       "rt": "on",
       "modes": {
         "off": {
-          "score": 77.1,
-          "fps": 19.9,
+          "score": 77.4,
+          "fps": 20.1,
           "render": 0.68,
           "gta": {
             "loads": 1,
@@ -758,27 +758,27 @@
             "world": 1,
             "playable": 1,
             "render": 0.68,
-            "fps": 19.9,
+            "fps": 20.1,
             "vramGb": 13,
             "ramGb": 18
           },
           "lab": {
-            "score": 77.1,
+            "score": 77.4,
             "reached": "playable",
             "tracks": {
-              "perf": 0.6633333333333333,
+              "perf": 0.67,
               "render": 0.68,
-              "renderCounted": 0.6766,
+              "renderCounted": 0.68,
               "memory": 0.685
             },
             "playable": true
           },
-          "testers": 89,
-          "reports": 89,
+          "testers": 91,
+          "reports": 91,
           "withEvidence": 22,
           "fpsRange": [
-            18.5,
-            21.5
+            18.7,
+            21.6
           ],
           "need": {
             "perf": 0,
@@ -786,7 +786,7 @@
             "render": 0,
             "memory": 0
           },
-          "worksShare": 0.9,
+          "worksShare": 0.89,
           "crashesPerHour": 0.48,
           "memoryAtLeast": {
             "vram": false,
@@ -794,25 +794,25 @@
           },
           "byVendor": {
             "AMD": {
-              "reports": 73,
-              "fps": 20.8
+              "reports": 75,
+              "fps": 20.9
             }
           },
           "byOs": {
             "Windows": {
-              "reports": 24,
+              "reports": 25,
               "fps": 20.9
             },
             "Linux": {
-              "reports": 52,
-              "fps": 19.8
+              "reports": 53,
+              "fps": 20.1
             }
           },
-          "burst": true
+          "burst": false
         },
         "on": {
-          "score": 77.3,
-          "fps": 18.5,
+          "score": 77.5,
+          "fps": 18.6,
           "render": 0.78,
           "gta": {
             "loads": 1,
@@ -821,17 +821,17 @@
             "world": 1,
             "playable": 1,
             "render": 0.78,
-            "fps": 18.5,
+            "fps": 18.6,
             "vramGb": 13.3,
             "ramGb": 12
           },
           "lab": {
-            "score": 77.3,
+            "score": 77.5,
             "reached": "playable",
             "tracks": {
-              "perf": 0.6166666666666667,
+              "perf": 0.62,
               "render": 0.78,
-              "renderCounted": 0.7215,
+              "renderCounted": 0.7254,
               "memory": 0.7015
             },
             "playable": true
@@ -840,7 +840,7 @@
           "reports": 78,
           "withEvidence": 23,
           "fpsRange": [
-            17.1,
+            17.2,
             20.1
           ],
           "need": {
@@ -850,7 +850,7 @@
             "memory": 0
           },
           "worksShare": 0.9,
-          "crashesPerHour": 0.4,
+          "crashesPerHour": 0.39,
           "memoryAtLeast": {
             "vram": false,
             "ram": false
@@ -872,7 +872,7 @@
             },
             "Linux": {
               "reports": 60,
-              "fps": 18.1
+              "fps": 18.2
             }
           },
           "burst": true
@@ -891,28 +891,28 @@
         "menu": 1,
         "world": 1,
         "playable": 1,
-        "render": 0.5,
-        "fps": 10.2,
-        "vramGb": 13.2,
-        "ramGb": 20
+        "render": 0.59,
+        "fps": 2.5,
+        "vramGb": 13.4,
+        "ramGb": 25
       },
       "lab": {
-        "score": 55.7,
+        "score": 42.3,
         "reached": "playable",
         "tracks": {
-          "perf": 0.33999999999999997,
-          "render": 0.5,
-          "renderCounted": 0.255,
-          "memory": 0.646
+          "perf": 0.08333333333333333,
+          "render": 0.59,
+          "renderCounted": 0.07375,
+          "memory": 0.5619999999999999
         },
         "playable": true
       },
       "testers": 63,
-      "reports": 35,
-      "withEvidence": 9,
+      "reports": 33,
+      "withEvidence": 15,
       "fpsRange": [
-        8.3,
-        12.5
+        2.2,
+        2.9
       ],
       "need": {
         "perf": 0,
@@ -920,43 +920,43 @@
         "render": 0,
         "memory": 0
       },
-      "worksShare": 0.26,
-      "crashesPerHour": 0.3,
+      "worksShare": 0.64,
+      "crashesPerHour": 0.61,
       "memoryAtLeast": {
-        "vram": true,
+        "vram": false,
         "ram": false
       },
       "features": {
-        "lighting": 0.57,
-        "shadows": 0.55,
-        "textures": 0.38,
-        "characters": 0.54,
-        "vegetation": 0.59,
-        "water": 0.76,
-        "sky": 0.72,
-        "reflections": 0.48,
-        "raytracing": 0.18,
-        "vehicles": 0.81,
-        "hud": 0.78
+        "lighting": 0.64,
+        "shadows": 0.64,
+        "textures": 0.58,
+        "characters": 0.45,
+        "vegetation": 0.73,
+        "water": 0.73,
+        "sky": 0.8,
+        "reflections": 0.64,
+        "raytracing": 0.51,
+        "vehicles": 0.69,
+        "hud": 0.79
       },
       "byVendor": {
         "NVIDIA": {
-          "reports": 26,
-          "fps": 11.1
+          "reports": 24,
+          "fps": 2.9
         }
       },
       "byOs": {
         "Windows": {
-          "reports": 25,
-          "fps": 11.1
+          "reports": 24,
+          "fps": 2.9
         }
       },
       "burst": false,
-      "rt": "off",
+      "rt": "on",
       "modes": {
         "off": {
-          "score": 55.7,
-          "fps": 10.2,
+          "score": 39,
+          "fps": null,
           "render": 0.5,
           "gta": {
             "loads": 1,
@@ -965,17 +965,16 @@
             "world": 1,
             "playable": 1,
             "render": 0.5,
-            "fps": 10.2,
             "vramGb": 13.2,
             "ramGb": 20
           },
           "lab": {
-            "score": 55.7,
+            "score": 39,
             "reached": "playable",
             "tracks": {
-              "perf": 0.33999999999999997,
+              "perf": 0,
               "render": 0.5,
-              "renderCounted": 0.255,
+              "renderCounted": 0,
               "memory": 0.646
             },
             "playable": true
@@ -983,18 +982,15 @@
           "testers": 35,
           "reports": 35,
           "withEvidence": 9,
-          "fpsRange": [
-            8.3,
-            12.5
-          ],
+          "fpsRange": null,
           "need": {
-            "perf": 0,
+            "perf": 1,
             "cards": 0,
             "render": 0,
             "memory": 0
           },
           "worksShare": 0.26,
-          "crashesPerHour": 0.3,
+          "crashesPerHour": 0.29,
           "memoryAtLeast": {
             "vram": true,
             "ram": false
@@ -1014,8 +1010,8 @@
           "burst": false
         },
         "on": {
-          "score": 42.4,
-          "fps": 2.6,
+          "score": 42.3,
+          "fps": 2.5,
           "render": 0.59,
           "gta": {
             "loads": 1,
@@ -1024,17 +1020,17 @@
             "world": 1,
             "playable": 1,
             "render": 0.59,
-            "fps": 2.6,
+            "fps": 2.5,
             "vramGb": 13.4,
             "ramGb": 25
           },
           "lab": {
-            "score": 42.4,
+            "score": 42.3,
             "reached": "playable",
             "tracks": {
-              "perf": 0.08666666666666667,
+              "perf": 0.08333333333333333,
               "render": 0.59,
-              "renderCounted": 0.0767,
+              "renderCounted": 0.07375,
               "memory": 0.5619999999999999
             },
             "playable": true
@@ -1043,7 +1039,7 @@
           "reports": 33,
           "withEvidence": 15,
           "fpsRange": [
-            2.3,
+            2.2,
             2.9
           ],
           "need": {
@@ -1087,24 +1083,24 @@
         "world": 1,
         "playable": 1,
         "render": 0.7,
-        "fps": 10.2
+        "fps": 10.3
       },
       "lab": {
-        "score": 49.5,
+        "score": 49.7,
         "reached": "playable",
         "tracks": {
-          "perf": 0.33999999999999997,
+          "perf": 0.3433333333333334,
           "render": 0.7,
-          "renderCounted": 0.357,
+          "renderCounted": 0.3605,
           "memory": 0
         },
         "playable": true
       },
-      "testers": 90,
+      "testers": 91,
       "reports": 42,
       "withEvidence": 4,
       "fpsRange": [
-        8.7,
+        8.8,
         12
       ],
       "need": {
@@ -1114,13 +1110,13 @@
         "memory": 2
       },
       "worksShare": 0.62,
-      "crashesPerHour": 3.41,
+      "crashesPerHour": 3.43,
       "memoryAtLeast": {
         "vram": false,
         "ram": true
       },
       "features": {
-        "lighting": 0.62,
+        "lighting": 0.61,
         "shadows": 0.64,
         "textures": 0.73,
         "characters": 0.81,
@@ -1135,13 +1131,13 @@
       "byVendor": {
         "AMD": {
           "reports": 21,
-          "fps": 9.9
+          "fps": 10
         }
       },
       "byOs": {
         "Windows": {
           "reports": 22,
-          "fps": 9.9
+          "fps": 10
         }
       },
       "burst": false,
@@ -1173,8 +1169,8 @@
             },
             "playable": true
           },
-          "testers": 51,
-          "reports": 51,
+          "testers": 52,
+          "reports": 52,
           "withEvidence": 8,
           "fpsRange": [
             5.6,
@@ -1186,8 +1182,8 @@
             "render": 0,
             "memory": 0
           },
-          "worksShare": 0.52,
-          "crashesPerHour": 1.11,
+          "worksShare": 0.51,
+          "crashesPerHour": 1.1,
           "memoryAtLeast": {
             "vram": false,
             "ram": true
@@ -1195,20 +1191,20 @@
           "byVendor": {
             "AMD": {
               "reports": 27,
-              "fps": 6.3
+              "fps": 6.4
             }
           },
           "byOs": {
             "Windows": {
               "reports": 28,
-              "fps": 6.3
+              "fps": 6.4
             }
           },
           "burst": false
         },
         "off": {
-          "score": 49.5,
-          "fps": 10.2,
+          "score": 49.7,
+          "fps": 10.3,
           "render": 0.7,
           "gta": {
             "loads": 1,
@@ -1217,15 +1213,15 @@
             "world": 1,
             "playable": 1,
             "render": 0.7,
-            "fps": 10.2
+            "fps": 10.3
           },
           "lab": {
-            "score": 49.5,
+            "score": 49.7,
             "reached": "playable",
             "tracks": {
-              "perf": 0.33999999999999997,
+              "perf": 0.3433333333333334,
               "render": 0.7,
-              "renderCounted": 0.357,
+              "renderCounted": 0.3605,
               "memory": 0
             },
             "playable": true
@@ -1234,7 +1230,7 @@
           "reports": 42,
           "withEvidence": 4,
           "fpsRange": [
-            8.7,
+            8.8,
             12
           ],
           "need": {
@@ -1244,7 +1240,7 @@
             "memory": 2
           },
           "worksShare": 0.62,
-          "crashesPerHour": 3.41,
+          "crashesPerHour": 3.43,
           "memoryAtLeast": {
             "vram": false,
             "ram": true
@@ -1252,13 +1248,13 @@
           "byVendor": {
             "AMD": {
               "reports": 21,
-              "fps": 9.9
+              "fps": 10
             }
           },
           "byOs": {
             "Windows": {
               "reports": 22,
-              "fps": 9.9
+              "fps": 10
             }
           },
           "burst": false
@@ -1278,17 +1274,17 @@
         "world": 1,
         "playable": 1,
         "render": 0.63,
-        "fps": 12.7,
+        "fps": 12.6,
         "vramGb": 13.6,
         "ramGb": 27
       },
       "lab": {
-        "score": 60.4,
+        "score": 60.2,
         "reached": "playable",
         "tracks": {
-          "perf": 0.4233333333333333,
+          "perf": 0.42,
           "render": 0.63,
-          "renderCounted": 0.40005,
+          "renderCounted": 0.39690000000000003,
           "memory": 0.523
         },
         "playable": true
@@ -1298,7 +1294,7 @@
       "withEvidence": 17,
       "fpsRange": [
         11.5,
-        14
+        13.9
       ],
       "need": {
         "perf": 0,
@@ -1306,8 +1302,8 @@
         "render": 0,
         "memory": 0
       },
-      "worksShare": 0.8,
-      "crashesPerHour": 1.09,
+      "worksShare": 0.79,
+      "crashesPerHour": 1.07,
       "memoryAtLeast": {
         "vram": false,
         "ram": false
@@ -1328,13 +1324,13 @@
       "byVendor": {
         "NVIDIA": {
           "reports": 54,
-          "fps": 13.3
+          "fps": 13.2
         }
       },
       "byOs": {
         "Windows": {
           "reports": 54,
-          "fps": 13.4
+          "fps": 13.5
         }
       },
       "burst": false,
@@ -1400,8 +1396,8 @@
           "burst": false
         },
         "off": {
-          "score": 60.4,
-          "fps": 12.7,
+          "score": 60.2,
+          "fps": 12.6,
           "render": 0.63,
           "gta": {
             "loads": 1,
@@ -1410,17 +1406,17 @@
             "world": 1,
             "playable": 1,
             "render": 0.63,
-            "fps": 12.7,
+            "fps": 12.6,
             "vramGb": 13.6,
             "ramGb": 27
           },
           "lab": {
-            "score": 60.4,
+            "score": 60.2,
             "reached": "playable",
             "tracks": {
-              "perf": 0.4233333333333333,
+              "perf": 0.42,
               "render": 0.63,
-              "renderCounted": 0.40005,
+              "renderCounted": 0.39690000000000003,
               "memory": 0.523
             },
             "playable": true
@@ -1430,7 +1426,7 @@
           "withEvidence": 17,
           "fpsRange": [
             11.5,
-            14
+            13.9
           ],
           "need": {
             "perf": 0,
@@ -1438,8 +1434,8 @@
             "render": 0,
             "memory": 0
           },
-          "worksShare": 0.8,
-          "crashesPerHour": 1.09,
+          "worksShare": 0.79,
+          "crashesPerHour": 1.07,
           "memoryAtLeast": {
             "vram": false,
             "ram": false
@@ -1447,13 +1443,13 @@
           "byVendor": {
             "NVIDIA": {
               "reports": 54,
-              "fps": 13.3
+              "fps": 13.2
             }
           },
           "byOs": {
             "Windows": {
               "reports": 54,
-              "fps": 13.4
+              "fps": 13.5
             }
           },
           "burst": false
@@ -1502,10 +1498,10 @@
       },
       "features": {
         "lighting": 0.66,
-        "shadows": 0.78,
+        "shadows": 0.79,
         "textures": 1,
         "characters": 0.66,
-        "vegetation": 0.67,
+        "vegetation": 0.69,
         "water": 0.57,
         "sky": 1,
         "reflections": 0.5,
@@ -1516,11 +1512,11 @@
       "byVendor": {
         "NVIDIA": {
           "reports": 3,
-          "fps": 2.3
+          "fps": 2.2
         },
         "AMD": {
           "reports": 3,
-          "fps": 9.7
+          "fps": 9.8
         }
       },
       "byOs": {
@@ -1573,11 +1569,11 @@
           "byVendor": {
             "NVIDIA": {
               "reports": 3,
-              "fps": 2.3
+              "fps": 2.2
             },
             "AMD": {
               "reports": 3,
-              "fps": 9.7
+              "fps": 9.8
             }
           },
           "byOs": {
@@ -1629,7 +1625,7 @@
           "byVendor": {
             "NVIDIA": {
               "reports": 3,
-              "fps": 3.3
+              "fps": 3.2
             },
             "AMD": {
               "reports": 4,
@@ -1659,17 +1655,17 @@
         "world": 1,
         "playable": 1,
         "render": 0.61,
-        "fps": 12.7,
+        "fps": 12.8,
         "vramGb": 11.2,
         "ramGb": 23
       },
       "lab": {
-        "score": 62.5,
+        "score": 62.7,
         "reached": "playable",
         "tracks": {
-          "perf": 0.4233333333333333,
+          "perf": 0.4266666666666667,
           "render": 0.61,
-          "renderCounted": 0.38734999999999997,
+          "renderCounted": 0.3904,
           "memory": 0.7030000000000001
         },
         "playable": true
@@ -1678,7 +1674,7 @@
       "reports": 48,
       "withEvidence": 13,
       "fpsRange": [
-        11.1,
+        11.2,
         14.6
       ],
       "need": {
@@ -1697,13 +1693,13 @@
         "lighting": 0.62,
         "shadows": 0.61,
         "textures": 0.46,
-        "characters": 0.57,
+        "characters": 0.58,
         "vegetation": 0.64,
         "water": 0.58,
-        "sky": 0.83,
+        "sky": 0.84,
         "reflections": 0.47,
-        "raytracing": 0.1,
-        "vehicles": 0.71,
+        "raytracing": 0.09,
+        "vehicles": 0.72,
         "hud": 0.81
       },
       "byVendor": {
@@ -1726,8 +1722,8 @@
       "rt": "off",
       "modes": {
         "on": {
-          "score": 56.7,
-          "fps": 11.3,
+          "score": 56.9,
+          "fps": 11.4,
           "render": 0.62,
           "gta": {
             "loads": 1,
@@ -1736,17 +1732,17 @@
             "world": 1,
             "playable": 1,
             "render": 0.62,
-            "fps": 11.3,
+            "fps": 11.4,
             "vramGb": 13,
             "ramGb": 35
           },
           "lab": {
-            "score": 56.7,
+            "score": 56.9,
             "reached": "playable",
             "tracks": {
-              "perf": 0.3766666666666667,
+              "perf": 0.38,
               "render": 0.62,
-              "renderCounted": 0.35030000000000006,
+              "renderCounted": 0.35340000000000005,
               "memory": 0.4525
             },
             "playable": true
@@ -1755,7 +1751,7 @@
           "reports": 33,
           "withEvidence": 8,
           "fpsRange": [
-            9.4,
+            9.5,
             13.7
           ],
           "need": {
@@ -1789,8 +1785,8 @@
           "burst": false
         },
         "off": {
-          "score": 62.5,
-          "fps": 12.7,
+          "score": 62.7,
+          "fps": 12.8,
           "render": 0.61,
           "gta": {
             "loads": 1,
@@ -1799,17 +1795,17 @@
             "world": 1,
             "playable": 1,
             "render": 0.61,
-            "fps": 12.7,
+            "fps": 12.8,
             "vramGb": 11.2,
             "ramGb": 23
           },
           "lab": {
-            "score": 62.5,
+            "score": 62.7,
             "reached": "playable",
             "tracks": {
-              "perf": 0.4233333333333333,
+              "perf": 0.4266666666666667,
               "render": 0.61,
-              "renderCounted": 0.38734999999999997,
+              "renderCounted": 0.3904,
               "memory": 0.7030000000000001
             },
             "playable": true
@@ -1818,7 +1814,7 @@
           "reports": 48,
           "withEvidence": 13,
           "fpsRange": [
-            11.1,
+            11.2,
             14.6
           ],
           "need": {
@@ -1881,12 +1877,12 @@
         },
         "playable": true
       },
-      "testers": 198,
-      "reports": 159,
-      "withEvidence": 48,
+      "testers": 199,
+      "reports": 161,
+      "withEvidence": 49,
       "fpsRange": [
         15,
-        17.1
+        17
       ],
       "need": {
         "perf": 0,
@@ -1895,38 +1891,38 @@
         "memory": 0
       },
       "worksShare": 0.83,
-      "crashesPerHour": 0.35,
+      "crashesPerHour": 0.33,
       "memoryAtLeast": {
         "vram": false,
         "ram": false
       },
       "features": {
-        "lighting": 0.63,
-        "shadows": 0.68,
-        "textures": 0.73,
-        "characters": 0.85,
-        "vegetation": 0.82,
-        "water": 0.85,
-        "sky": 0.85,
-        "reflections": 0.62,
-        "raytracing": 0.12,
-        "vehicles": 0.87,
+        "lighting": 0.6,
+        "shadows": 0.67,
+        "textures": 0.74,
+        "characters": 0.86,
+        "vegetation": 0.83,
+        "water": 0.84,
+        "sky": 0.86,
+        "reflections": 0.59,
+        "raytracing": 0.11,
+        "vehicles": 0.88,
         "hud": 0.88
       },
       "byVendor": {
         "NVIDIA": {
           "reports": 20,
-          "fps": 3.4
+          "fps": 4.8
         },
         "AMD": {
-          "reports": 115,
+          "reports": 117,
           "fps": 16.7
         }
       },
       "byOs": {
         "Windows": {
-          "reports": 133,
-          "fps": 16.7
+          "reports": 135,
+          "fps": 16.4
         }
       },
       "burst": false,
@@ -1958,12 +1954,12 @@
             },
             "playable": true
           },
-          "testers": 159,
-          "reports": 159,
-          "withEvidence": 48,
+          "testers": 161,
+          "reports": 161,
+          "withEvidence": 49,
           "fpsRange": [
             15,
-            17.1
+            17
           ],
           "need": {
             "perf": 0,
@@ -1972,7 +1968,7 @@
             "memory": 0
           },
           "worksShare": 0.83,
-          "crashesPerHour": 0.35,
+          "crashesPerHour": 0.33,
           "memoryAtLeast": {
             "vram": false,
             "ram": false
@@ -1980,17 +1976,17 @@
           "byVendor": {
             "NVIDIA": {
               "reports": 20,
-              "fps": 3.4
+              "fps": 4.8
             },
             "AMD": {
-              "reports": 115,
+              "reports": 117,
               "fps": 16.7
             }
           },
           "byOs": {
             "Windows": {
-              "reports": 133,
-              "fps": 16.7
+              "reports": 135,
+              "fps": 16.4
             }
           },
           "burst": false
@@ -2025,7 +2021,7 @@
           "reports": 54,
           "withEvidence": 19,
           "fpsRange": [
-            10.7,
+            10.8,
             14
           ],
           "need": {
@@ -2035,7 +2031,7 @@
             "memory": 0
           },
           "worksShare": 0.79,
-          "crashesPerHour": 0.06,
+          "crashesPerHour": 0.05,
           "memoryAtLeast": {
             "vram": false,
             "ram": false
@@ -2072,25 +2068,25 @@
         "menu": 1,
         "world": 1,
         "playable": 1,
-        "render": 0.71,
-        "fps": 16.4,
+        "render": 0.72,
+        "fps": 16.5,
         "vramGb": 12,
         "ramGb": 26
       },
       "lab": {
-        "score": 70.1,
+        "score": 70.6,
         "reached": "playable",
         "tracks": {
-          "perf": 0.5466666666666666,
-          "render": 0.71,
-          "renderCounted": 0.5821999999999999,
+          "perf": 0.55,
+          "render": 0.72,
+          "renderCounted": 0.594,
           "memory": 0.61
         },
         "playable": true
       },
-      "testers": 276,
-      "reports": 234,
-      "withEvidence": 49,
+      "testers": 278,
+      "reports": 236,
+      "withEvidence": 50,
       "fpsRange": [
         15.6,
         17.4
@@ -2109,65 +2105,65 @@
       },
       "features": {
         "lighting": 0.72,
-        "shadows": 0.69,
-        "textures": 0.66,
-        "characters": 0.79,
+        "shadows": 0.7,
+        "textures": 0.67,
+        "characters": 0.8,
         "vegetation": 0.79,
         "water": 0.8,
         "sky": 0.86,
-        "reflections": 0.53,
-        "raytracing": 0.17,
+        "reflections": 0.54,
+        "raytracing": 0.18,
         "vehicles": 0.86,
         "hud": 0.9
       },
       "byVendor": {
         "NVIDIA": {
-          "reports": 185,
-          "fps": 16.9
+          "reports": 186,
+          "fps": 16.8
         },
         "AMD": {
-          "reports": 9,
-          "fps": 13.2
+          "reports": 10,
+          "fps": 13.3
         }
       },
       "byOs": {
         "Windows": {
-          "reports": 195,
-          "fps": 16.7
+          "reports": 197,
+          "fps": 16.8
         }
       },
       "burst": true,
       "rt": "off",
       "modes": {
         "off": {
-          "score": 70.1,
-          "fps": 16.4,
-          "render": 0.71,
+          "score": 70.6,
+          "fps": 16.5,
+          "render": 0.72,
           "gta": {
             "loads": 1,
             "boots": 1,
             "menu": 1,
             "world": 1,
             "playable": 1,
-            "render": 0.71,
-            "fps": 16.4,
+            "render": 0.72,
+            "fps": 16.5,
             "vramGb": 12,
             "ramGb": 26
           },
           "lab": {
-            "score": 70.1,
+            "score": 70.6,
             "reached": "playable",
             "tracks": {
-              "perf": 0.5466666666666666,
-              "render": 0.71,
-              "renderCounted": 0.5821999999999999,
+              "perf": 0.55,
+              "render": 0.72,
+              "renderCounted": 0.594,
               "memory": 0.61
             },
             "playable": true
           },
-          "testers": 234,
-          "reports": 234,
-          "withEvidence": 49,
+          "testers": 236,
+          "reports": 236,
+          "withEvidence": 50,
           "fpsRange": [
             15.6,
             17.4
@@ -2186,25 +2182,25 @@
           },
           "byVendor": {
             "NVIDIA": {
-              "reports": 185,
-              "fps": 16.9
+              "reports": 186,
+              "fps": 16.8
             },
             "AMD": {
-              "reports": 9,
-              "fps": 13.2
+              "reports": 10,
+              "fps": 13.3
             }
           },
           "byOs": {
             "Windows": {
-              "reports": 195,
-              "fps": 16.7
+              "reports": 197,
+              "fps": 16.8
             }
           },
           "burst": true
         },
         "on": {
-          "score": 58.1,
-          "fps": 9.4,
+          "score": 58.3,
+          "fps": 9.5,
           "render": 0.84,
           "gta": {
             "loads": 1,
@@ -2213,17 +2209,17 @@
             "world": 1,
             "playable": 1,
             "render": 0.84,
-            "fps": 9.4,
+            "fps": 9.5,
             "vramGb": 12.4,
             "ramGb": 26
           },
           "lab": {
-            "score": 58.1,
+            "score": 58.3,
             "reached": "playable",
             "tracks": {
-              "perf": 0.31333333333333335,
+              "perf": 0.31666666666666665,
               "render": 0.84,
-              "renderCounted": 0.3948,
+              "renderCounted": 0.39899999999999997,
               "memory": 0.592
             },
             "playable": true
@@ -2232,8 +2228,8 @@
           "reports": 53,
           "withEvidence": 19,
           "fpsRange": [
-            8.3,
-            10.6
+            8.4,
+            10.7
           ],
           "need": {
             "perf": 0,
@@ -2242,7 +2238,7 @@
             "memory": 0
           },
           "worksShare": 0.89,
-          "crashesPerHour": 1.15,
+          "crashesPerHour": 1.13,
           "memoryAtLeast": {
             "vram": false,
             "ram": false
@@ -2250,13 +2246,13 @@
           "byVendor": {
             "NVIDIA": {
               "reports": 40,
-              "fps": 8.9
+              "fps": 9.8
             }
           },
           "byOs": {
             "Windows": {
               "reports": 42,
-              "fps": 10.1
+              "fps": 10.6
             }
           },
           "burst": false
@@ -2450,7 +2446,7 @@
       "withEvidence": 21,
       "fpsRange": [
         12.6,
-        17.1
+        17
       ],
       "need": {
         "perf": 0,
@@ -2466,7 +2462,7 @@
       },
       "features": {
         "lighting": 0.76,
-        "shadows": 0.66,
+        "shadows": 0.67,
         "textures": 0.6,
         "characters": 0.91,
         "vegetation": 0.79,
@@ -2495,20 +2491,21 @@
         "on": {
           "score": 30,
           "fps": null,
-          "render": null,
+          "render": 0.76,
           "gta": {
             "loads": 1,
             "boots": 1,
             "menu": 1,
             "world": 1,
-            "playable": 1
+            "playable": 1,
+            "render": 0.76
           },
           "lab": {
             "score": 30,
             "reached": "playable",
             "tracks": {
               "perf": 0,
-              "render": 0,
+              "render": 0.76,
               "renderCounted": 0,
               "memory": 0
             },
@@ -2521,11 +2518,11 @@
           "need": {
             "perf": 3,
             "cards": 0,
-            "render": 1,
-            "memory": 3
+            "render": 0,
+            "memory": 2
           },
-          "worksShare": 0.85,
-          "crashesPerHour": 1.59,
+          "worksShare": 0.83,
+          "crashesPerHour": 1.8,
           "memoryAtLeast": {
             "vram": false,
             "ram": false
@@ -2575,7 +2572,7 @@
           "withEvidence": 21,
           "fpsRange": [
             12.6,
-            17.1
+            17
           ],
           "need": {
             "perf": 0,
@@ -2638,7 +2635,7 @@
       "withEvidence": 13,
       "fpsRange": [
         11,
-        15.6
+        15.5
       ],
       "need": {
         "perf": 0,
@@ -2668,13 +2665,13 @@
       "byVendor": {
         "NVIDIA": {
           "reports": 21,
-          "fps": 12.5
+          "fps": 12.4
         }
       },
       "byOs": {
         "Windows": {
           "reports": 19,
-          "fps": 12.5
+          "fps": 12.4
         }
       },
       "burst": false,
@@ -2763,7 +2760,7 @@
           "withEvidence": 13,
           "fpsRange": [
             11,
-            15.6
+            15.5
           ],
           "need": {
             "perf": 0,
@@ -2780,13 +2777,13 @@
           "byVendor": {
             "NVIDIA": {
               "reports": 21,
-              "fps": 12.5
+              "fps": 12.4
             }
           },
           "byOs": {
             "Windows": {
               "reports": 19,
-              "fps": 12.5
+              "fps": 12.4
             }
           },
           "burst": false
@@ -2826,7 +2823,7 @@
       "withEvidence": 37,
       "fpsRange": [
         12.9,
-        15.1
+        15
       ],
       "need": {
         "perf": 0,
@@ -2843,7 +2840,7 @@
       "features": {
         "lighting": 0.75,
         "shadows": 0.75,
-        "textures": 0.64,
+        "textures": 0.63,
         "characters": 0.78,
         "vegetation": 0.72,
         "water": 0.8,
@@ -2856,7 +2853,7 @@
       "byVendor": {
         "NVIDIA": {
           "reports": 110,
-          "fps": 14.6
+          "fps": 14.4
         },
         "AMD": {
           "reports": 3,
@@ -2866,7 +2863,7 @@
       "byOs": {
         "Windows": {
           "reports": 111,
-          "fps": 15.1
+          "fps": 14.8
         }
       },
       "burst": false,
@@ -2903,7 +2900,7 @@
           "withEvidence": 37,
           "fpsRange": [
             12.9,
-            15.1
+            15
           ],
           "need": {
             "perf": 0,
@@ -2920,7 +2917,7 @@
           "byVendor": {
             "NVIDIA": {
               "reports": 110,
-              "fps": 14.6
+              "fps": 14.4
             },
             "AMD": {
               "reports": 3,
@@ -2930,33 +2927,33 @@
           "byOs": {
             "Windows": {
               "reports": 111,
-              "fps": 15.1
+              "fps": 14.8
             }
           },
           "burst": false
         },
         "on": {
-          "score": 51.4,
-          "fps": 7.7,
-          "render": 0.76,
+          "score": 51.1,
+          "fps": 7.6,
+          "render": 0.75,
           "gta": {
             "loads": 1,
             "boots": 1,
             "menu": 1,
             "world": 1,
             "playable": 1,
-            "render": 0.76,
-            "fps": 7.7,
+            "render": 0.75,
+            "fps": 7.6,
             "vramGb": 17.6,
             "ramGb": 23
           },
           "lab": {
-            "score": 51.4,
+            "score": 51.1,
             "reached": "playable",
             "tracks": {
-              "perf": 0.25666666666666665,
-              "render": 0.76,
-              "renderCounted": 0.2926,
+              "perf": 0.2533333333333333,
+              "render": 0.75,
+              "renderCounted": 0.28500000000000003,
               "memory": 0.42699999999999994
             },
             "playable": true
@@ -2965,8 +2962,8 @@
           "reports": 40,
           "withEvidence": 19,
           "fpsRange": [
-            6.7,
-            8.9
+            6.6,
+            8.8
           ],
           "need": {
             "perf": 0,
@@ -2975,7 +2972,7 @@
             "memory": 0
           },
           "worksShare": 0.95,
-          "crashesPerHour": 0.33,
+          "crashesPerHour": 0.34,
           "memoryAtLeast": {
             "vram": true,
             "ram": false
@@ -2992,7 +2989,7 @@
               "fps": 8
             }
           },
-          "burst": true
+          "burst": false
         }
       }
     },
@@ -3031,7 +3028,7 @@
         "memory": 4
       },
       "worksShare": 0.72,
-      "crashesPerHour": 1.88,
+      "crashesPerHour": 1.89,
       "memoryAtLeast": {
         "vram": false,
         "ram": false
@@ -3062,7 +3059,7 @@
       "byOs": {
         "Windows": {
           "reports": 3,
-          "fps": 17.5
+          "fps": 17.6
         },
         "Linux": {
           "reports": 3,
@@ -3147,7 +3144,7 @@
             "memory": 4
           },
           "worksShare": 0.72,
-          "crashesPerHour": 1.88,
+          "crashesPerHour": 1.89,
           "memoryAtLeast": {
             "vram": false,
             "ram": false
@@ -3165,7 +3162,7 @@
           "byOs": {
             "Windows": {
               "reports": 3,
-              "fps": 17.5
+              "fps": 17.6
             },
             "Linux": {
               "reports": 3,
@@ -3200,7 +3197,7 @@
         },
         "playable": true
       },
-      "testers": 9,
+      "testers": 11,
       "reports": 8,
       "withEvidence": 4,
       "fpsRange": null,
@@ -3210,7 +3207,7 @@
         "render": 3,
         "memory": 3
       },
-      "worksShare": 0.66,
+      "worksShare": 0.65,
       "crashesPerHour": null,
       "memoryAtLeast": {
         "vram": false,
@@ -3219,7 +3216,7 @@
       "features": {
         "lighting": 0.63,
         "shadows": 0.59,
-        "textures": 0.56,
+        "textures": 0.57,
         "characters": 0.43,
         "vegetation": 0.58,
         "water": 0.92,
@@ -3232,7 +3229,7 @@
       "byVendor": {
         "AMD": {
           "reports": 4,
-          "fps": 14.5
+          "fps": 14.6
         }
       },
       "byOs": {},
@@ -3271,7 +3268,7 @@
             "render": 3,
             "memory": 3
           },
-          "worksShare": 0.66,
+          "worksShare": 0.65,
           "crashesPerHour": null,
           "memoryAtLeast": {
             "vram": false,
@@ -3280,7 +3277,7 @@
           "byVendor": {
             "AMD": {
               "reports": 4,
-              "fps": 14.5
+              "fps": 14.6
             }
           },
           "byOs": {},
@@ -3308,8 +3305,8 @@
             },
             "playable": false
           },
-          "testers": 4,
-          "reports": 4,
+          "testers": 6,
+          "reports": 6,
           "withEvidence": 2,
           "fpsRange": null,
           "need": {
@@ -3368,7 +3365,7 @@
       "withEvidence": 33,
       "fpsRange": [
         11.4,
-        14
+        13.9
       ],
       "need": {
         "perf": 0,
@@ -3384,13 +3381,13 @@
       },
       "features": {
         "lighting": 0.64,
-        "shadows": 0.61,
+        "shadows": 0.62,
         "textures": 0.52,
         "characters": 0.78,
         "vegetation": 0.75,
         "water": 0.81,
         "sky": 0.83,
-        "reflections": 0.54,
+        "reflections": 0.53,
         "raytracing": 0.02,
         "vehicles": 0.8,
         "hud": 0.9
@@ -3402,21 +3399,21 @@
         },
         "AMD": {
           "reports": 4,
-          "fps": 30
+          "fps": 30.1
         }
       },
       "byOs": {
         "Windows": {
           "reports": 61,
-          "fps": 12.6
+          "fps": 12.5
         }
       },
       "burst": true,
       "rt": "off",
       "modes": {
         "on": {
-          "score": 43.8,
-          "fps": 3.6,
+          "score": 43.6,
+          "fps": 3.5,
           "render": 0.6,
           "gta": {
             "loads": 1,
@@ -3425,17 +3422,17 @@
             "world": 1,
             "playable": 1,
             "render": 0.6,
-            "fps": 3.6,
+            "fps": 3.5,
             "vramGb": 11.5,
             "ramGb": 35
           },
           "lab": {
-            "score": 43.8,
+            "score": 43.6,
             "reached": "playable",
             "tracks": {
-              "perf": 0.12000000000000001,
+              "perf": 0.11666666666666667,
               "render": 0.6,
-              "renderCounted": 0.108,
+              "renderCounted": 0.105,
               "memory": 0.5275000000000001
             },
             "playable": true
@@ -3445,7 +3442,7 @@
           "withEvidence": 14,
           "fpsRange": [
             3,
-            4.3
+            4.2
           ],
           "need": {
             "perf": 0,
@@ -3453,8 +3450,8 @@
             "render": 0,
             "memory": 0
           },
-          "worksShare": 0.73,
-          "crashesPerHour": 1.61,
+          "worksShare": 0.72,
+          "crashesPerHour": 1.59,
           "memoryAtLeast": {
             "vram": false,
             "ram": true
@@ -3462,7 +3459,7 @@
           "byVendor": {
             "NVIDIA": {
               "reports": 15,
-              "fps": 3.6
+              "fps": 3.5
             }
           },
           "byOs": {
@@ -3504,7 +3501,7 @@
           "withEvidence": 33,
           "fpsRange": [
             11.4,
-            14
+            13.9
           ],
           "need": {
             "perf": 0,
@@ -3525,13 +3522,13 @@
             },
             "AMD": {
               "reports": 4,
-              "fps": 30
+              "fps": 30.1
             }
           },
           "byOs": {
             "Windows": {
               "reports": 61,
-              "fps": 12.6
+              "fps": 12.5
             }
           },
           "burst": true
@@ -3562,14 +3559,14 @@
         },
         "playable": false
       },
-      "testers": 5,
-      "reports": 5,
-      "withEvidence": 4,
+      "testers": 6,
+      "reports": 2,
+      "withEvidence": 1,
       "fpsRange": null,
       "need": {
-        "perf": 4,
-        "cards": 0,
-        "render": 3,
+        "perf": 5,
+        "cards": 2,
+        "render": 4,
         "memory": 4
       },
       "worksShare": 0,
@@ -3579,32 +3576,22 @@
         "ram": false
       },
       "features": {
-        "lighting": 0.5,
-        "shadows": 0,
-        "textures": 0,
-        "characters": 0.5,
-        "vegetation": 1,
-        "water": 0,
-        "sky": 0.5,
-        "reflections": 1,
-        "raytracing": 0.5,
-        "vehicles": 0,
-        "hud": 1
+        "lighting": null,
+        "shadows": null,
+        "textures": null,
+        "characters": null,
+        "vegetation": null,
+        "water": null,
+        "sky": null,
+        "reflections": null,
+        "raytracing": null,
+        "vehicles": null,
+        "hud": null
       },
-      "byVendor": {
-        "NVIDIA": {
-          "reports": 4,
-          "fps": 10.2
-        }
-      },
-      "byOs": {
-        "Windows": {
-          "reports": 4,
-          "fps": 10.2
-        }
-      },
+      "byVendor": {},
+      "byOs": {},
       "burst": false,
-      "rt": "off",
+      "rt": "on",
       "modes": {
         "off": {
           "score": 3,
@@ -3647,30 +3634,30 @@
           "byVendor": {
             "NVIDIA": {
               "reports": 4,
-              "fps": 10.2
+              "fps": 10.1
             }
           },
           "byOs": {
             "Windows": {
               "reports": 4,
-              "fps": 10.2
+              "fps": 10.1
             }
           },
           "burst": false
         },
         "on": {
-          "score": 0,
+          "score": 3,
           "fps": null,
           "render": null,
           "gta": {
-            "loads": 0,
+            "loads": 0.5,
             "boots": 0,
             "menu": 0,
             "world": 0,
             "playable": 0
           },
           "lab": {
-            "score": 0,
+            "score": 3,
             "reached": "groundwork",
             "tracks": {
               "perf": 0,
@@ -3680,8 +3667,8 @@
             },
             "playable": false
           },
-          "testers": 1,
-          "reports": 1,
+          "testers": 2,
+          "reports": 2,
           "withEvidence": 1,
           "fpsRange": null,
           "need": {
@@ -3730,12 +3717,12 @@
         },
         "playable": true
       },
-      "testers": 26,
-      "reports": 26,
-      "withEvidence": 8,
+      "testers": 27,
+      "reports": 27,
+      "withEvidence": 9,
       "fpsRange": [
         8.6,
-        12.5
+        12.4
       ],
       "need": {
         "perf": 0,
@@ -3743,24 +3730,24 @@
         "render": 0,
         "memory": 0
       },
-      "worksShare": 0.62,
+      "worksShare": 0.5,
       "crashesPerHour": 0.31,
       "memoryAtLeast": {
         "vram": false,
         "ram": false
       },
       "features": {
-        "lighting": 0.67,
-        "shadows": 0.51,
-        "textures": 0.14,
-        "characters": 0.61,
-        "vegetation": 0.47,
-        "water": 0.51,
-        "sky": 0.48,
-        "reflections": 0.21,
+        "lighting": 0.68,
+        "shadows": 0.52,
+        "textures": 0.15,
+        "characters": 0.62,
+        "vegetation": 0.48,
+        "water": 0.5,
+        "sky": 0.49,
+        "reflections": 0.22,
         "raytracing": 0.02,
-        "vehicles": 0.5,
-        "hud": 0.55
+        "vehicles": 0.52,
+        "hud": 0.54
       },
       "byVendor": {
         "NVIDIA": {
@@ -3807,12 +3794,12 @@
             },
             "playable": true
           },
-          "testers": 26,
-          "reports": 26,
-          "withEvidence": 8,
+          "testers": 27,
+          "reports": 27,
+          "withEvidence": 9,
           "fpsRange": [
             8.6,
-            12.5
+            12.4
           ],
           "need": {
             "perf": 0,
@@ -3820,7 +3807,7 @@
             "render": 0,
             "memory": 0
           },
-          "worksShare": 0.62,
+          "worksShare": 0.5,
           "crashesPerHour": 0.31,
           "memoryAtLeast": {
             "vram": false,
@@ -3866,9 +3853,9 @@
             },
             "playable": false
           },
-          "testers": 3,
-          "reports": 3,
-          "withEvidence": 2,
+          "testers": 4,
+          "reports": 4,
+          "withEvidence": 3,
           "fpsRange": null,
           "need": {
             "perf": 5,
@@ -3876,7 +3863,7 @@
             "render": 3,
             "memory": 4
           },
-          "worksShare": 1,
+          "worksShare": 0.55,
           "crashesPerHour": null,
           "memoryAtLeast": {
             "vram": false,
@@ -3910,28 +3897,28 @@
         "menu": 1,
         "world": 1,
         "playable": 1,
-        "render": 0.75,
-        "fps": 12.1,
+        "render": 0.74,
+        "fps": 12.6,
         "vramGb": 13.3,
         "ramGb": 25
       },
       "lab": {
-        "score": 61.9,
+        "score": 62.7,
         "reached": "playable",
         "tracks": {
-          "perf": 0.4033333333333333,
-          "render": 0.75,
-          "renderCounted": 0.45375,
+          "perf": 0.42,
+          "render": 0.74,
+          "renderCounted": 0.4662,
           "memory": 0.5665
         },
         "playable": true
       },
-      "testers": 39,
+      "testers": 40,
       "reports": 35,
       "withEvidence": 20,
       "fpsRange": [
-        10.3,
-        14.2
+        10.8,
+        14.6
       ],
       "need": {
         "perf": 0,
@@ -3939,29 +3926,29 @@
         "render": 0,
         "memory": 0
       },
-      "worksShare": 0.79,
-      "crashesPerHour": 1.73,
+      "worksShare": 0.78,
+      "crashesPerHour": 1.76,
       "memoryAtLeast": {
         "vram": false,
         "ram": false
       },
       "features": {
         "lighting": 0.89,
-        "shadows": 0.63,
-        "textures": 0.72,
-        "characters": 0.72,
+        "shadows": 0.6,
+        "textures": 0.7,
+        "characters": 0.74,
         "vegetation": 0.93,
-        "water": 0.81,
-        "sky": 0.9,
-        "reflections": 0.65,
+        "water": 0.84,
+        "sky": 0.89,
+        "reflections": 0.67,
         "raytracing": 0.05,
-        "vehicles": 0.88,
-        "hud": 0.95
+        "vehicles": 0.87,
+        "hud": 0.94
       },
       "byVendor": {
         "NVIDIA": {
           "reports": 27,
-          "fps": 12.7
+          "fps": 14
         }
       },
       "byOs": {
@@ -3995,8 +3982,8 @@
             },
             "playable": true
           },
-          "testers": 8,
-          "reports": 8,
+          "testers": 9,
+          "reports": 9,
           "withEvidence": 3,
           "fpsRange": null,
           "need": {
@@ -4005,7 +3992,7 @@
             "render": 3,
             "memory": 4
           },
-          "worksShare": 0.94,
+          "worksShare": 0.91,
           "crashesPerHour": 0,
           "memoryAtLeast": {
             "vram": true,
@@ -4026,27 +4013,27 @@
           "burst": false
         },
         "off": {
-          "score": 61.9,
-          "fps": 12.1,
-          "render": 0.75,
+          "score": 62.7,
+          "fps": 12.6,
+          "render": 0.74,
           "gta": {
             "loads": 1,
             "boots": 1,
             "menu": 1,
             "world": 1,
             "playable": 1,
-            "render": 0.75,
-            "fps": 12.1,
+            "render": 0.74,
+            "fps": 12.6,
             "vramGb": 13.3,
             "ramGb": 25
           },
           "lab": {
-            "score": 61.9,
+            "score": 62.7,
             "reached": "playable",
             "tracks": {
-              "perf": 0.4033333333333333,
-              "render": 0.75,
-              "renderCounted": 0.45375,
+              "perf": 0.42,
+              "render": 0.74,
+              "renderCounted": 0.4662,
               "memory": 0.5665
             },
             "playable": true
@@ -4055,8 +4042,8 @@
           "reports": 35,
           "withEvidence": 20,
           "fpsRange": [
-            10.3,
-            14.2
+            10.8,
+            14.6
           ],
           "need": {
             "perf": 0,
@@ -4064,8 +4051,8 @@
             "render": 0,
             "memory": 0
           },
-          "worksShare": 0.79,
-          "crashesPerHour": 1.73,
+          "worksShare": 0.78,
+          "crashesPerHour": 1.76,
           "memoryAtLeast": {
             "vram": false,
             "ram": false
@@ -4073,7 +4060,7 @@
           "byVendor": {
             "NVIDIA": {
               "reports": 27,
-              "fps": 12.7
+              "fps": 14
             }
           },
           "byOs": {
@@ -4110,49 +4097,53 @@
         },
         "playable": true
       },
-      "testers": 21,
-      "reports": 8,
-      "withEvidence": 3,
+      "testers": 23,
+      "reports": 18,
+      "withEvidence": 9,
       "fpsRange": null,
       "need": {
-        "perf": 4,
+        "perf": 3,
         "cards": 0,
-        "render": 2,
-        "memory": 4
+        "render": 1,
+        "memory": 2
       },
-      "worksShare": 0.71,
-      "crashesPerHour": 0.31,
+      "worksShare": 0.79,
+      "crashesPerHour": 0.1,
       "memoryAtLeast": {
         "vram": false,
         "ram": false
       },
       "features": {
-        "lighting": 0.89,
-        "shadows": 0.72,
-        "textures": 0.69,
-        "characters": 1,
-        "vegetation": 0.61,
-        "water": 0.65,
-        "sky": 0.65,
-        "reflections": 0.39,
-        "raytracing": 0.5,
-        "vehicles": 0.3,
-        "hud": 0.85
+        "lighting": 0.62,
+        "shadows": 0.57,
+        "textures": 0.57,
+        "characters": 0.74,
+        "vegetation": 0.54,
+        "water": 0.71,
+        "sky": 0.8,
+        "reflections": 0.51,
+        "raytracing": 0.04,
+        "vehicles": 0.74,
+        "hud": 1
       },
       "byVendor": {
+        "NVIDIA": {
+          "reports": 3,
+          "fps": 13.5
+        },
         "AMD": {
-          "reports": 4,
-          "fps": 7
+          "reports": 11,
+          "fps": 6.8
         }
       },
       "byOs": {
         "Windows": {
-          "reports": 6,
-          "fps": 7
+          "reports": 13,
+          "fps": 13.5
         }
       },
-      "burst": false,
-      "rt": "on",
+      "burst": true,
+      "rt": "off",
       "modes": {
         "off": {
           "score": 30,
@@ -4176,8 +4167,8 @@
             },
             "playable": true
           },
-          "testers": 15,
-          "reports": 15,
+          "testers": 18,
+          "reports": 18,
           "withEvidence": 9,
           "fpsRange": null,
           "need": {
@@ -4186,8 +4177,8 @@
             "render": 1,
             "memory": 2
           },
-          "worksShare": 0.84,
-          "crashesPerHour": 0,
+          "worksShare": 0.79,
+          "crashesPerHour": 0.1,
           "memoryAtLeast": {
             "vram": false,
             "ram": false
@@ -4198,39 +4189,39 @@
               "fps": 13.5
             },
             "AMD": {
-              "reports": 9,
-              "fps": 7.8
+              "reports": 11,
+              "fps": 6.8
             }
           },
           "byOs": {
             "Windows": {
-              "reports": 11,
+              "reports": 13,
               "fps": 13.5
             }
           },
           "burst": true
         },
         "on": {
-          "score": 30,
+          "score": 9,
           "fps": null,
           "render": null,
           "gta": {
             "loads": 1,
-            "boots": 1,
-            "menu": 1,
-            "world": 1,
-            "playable": 1
+            "boots": 0.5,
+            "menu": 0,
+            "world": 0,
+            "playable": 0
           },
           "lab": {
-            "score": 30,
-            "reached": "playable",
+            "score": 9,
+            "reached": "loads",
             "tracks": {
               "perf": 0,
               "render": 0,
               "renderCounted": 0,
               "memory": 0
             },
-            "playable": true
+            "playable": false
           },
           "testers": 8,
           "reports": 8,
@@ -4242,8 +4233,8 @@
             "render": 2,
             "memory": 4
           },
-          "worksShare": 0.71,
-          "crashesPerHour": 0.31,
+          "worksShare": 0.97,
+          "crashesPerHour": null,
           "memoryAtLeast": {
             "vram": false,
             "ram": false
@@ -4251,13 +4242,13 @@
           "byVendor": {
             "AMD": {
               "reports": 4,
-              "fps": 7
+              "fps": 4.3
             }
           },
           "byOs": {
             "Windows": {
               "reports": 6,
-              "fps": 7
+              "fps": 7.5
             }
           },
           "burst": false
@@ -4292,12 +4283,12 @@
         },
         "playable": true
       },
-      "testers": 34,
-      "reports": 25,
-      "withEvidence": 13,
+      "testers": 37,
+      "reports": 27,
+      "withEvidence": 14,
       "fpsRange": [
         14.5,
-        19.9
+        19.8
       ],
       "need": {
         "perf": 0,
@@ -4305,39 +4296,39 @@
         "render": 0,
         "memory": 0
       },
-      "worksShare": 0.95,
-      "crashesPerHour": 0.39,
+      "worksShare": 0.94,
+      "crashesPerHour": 0.38,
       "memoryAtLeast": {
         "vram": false,
         "ram": true
       },
       "features": {
-        "lighting": 0.8,
-        "shadows": 0.85,
+        "lighting": 0.79,
+        "shadows": 0.84,
         "textures": 0.59,
-        "characters": 0.83,
+        "characters": 0.82,
         "vegetation": 0.69,
-        "water": 0.91,
+        "water": 0.9,
         "sky": 0.95,
-        "reflections": 0.79,
-        "raytracing": 0.04,
+        "reflections": 0.78,
+        "raytracing": 0.05,
         "vehicles": 0.8,
         "hud": 0.97
       },
       "byVendor": {
         "NVIDIA": {
-          "reports": 18,
-          "fps": 17.6
+          "reports": 20,
+          "fps": 17.5
         },
         "AMD": {
           "reports": 3,
-          "fps": 19
+          "fps": 19.1
         }
       },
       "byOs": {
         "Windows": {
-          "reports": 21,
-          "fps": 17.6
+          "reports": 23,
+          "fps": 17.5
         }
       },
       "burst": false,
@@ -4369,12 +4360,12 @@
             },
             "playable": true
           },
-          "testers": 25,
-          "reports": 25,
-          "withEvidence": 13,
+          "testers": 27,
+          "reports": 27,
+          "withEvidence": 14,
           "fpsRange": [
             14.5,
-            19.9
+            19.8
           ],
           "need": {
             "perf": 0,
@@ -4382,78 +4373,82 @@
             "render": 0,
             "memory": 0
           },
-          "worksShare": 0.95,
-          "crashesPerHour": 0.39,
+          "worksShare": 0.94,
+          "crashesPerHour": 0.38,
           "memoryAtLeast": {
             "vram": false,
             "ram": true
           },
           "byVendor": {
             "NVIDIA": {
-              "reports": 18,
-              "fps": 17.6
+              "reports": 20,
+              "fps": 17.5
             },
             "AMD": {
               "reports": 3,
-              "fps": 19
+              "fps": 19.1
             }
           },
           "byOs": {
             "Windows": {
-              "reports": 21,
-              "fps": 17.6
+              "reports": 23,
+              "fps": 17.5
             }
           },
           "burst": false
         },
         "on": {
-          "score": 30,
-          "fps": null,
-          "render": 0.81,
+          "score": 56.7,
+          "fps": 13,
+          "render": 0.8,
           "gta": {
             "loads": 1,
             "boots": 1,
             "menu": 1,
             "world": 1,
             "playable": 1,
-            "render": 0.81
+            "render": 0.8,
+            "fps": 13
           },
           "lab": {
-            "score": 30,
+            "score": 56.7,
             "reached": "playable",
             "tracks": {
-              "perf": 0,
-              "render": 0.81,
-              "renderCounted": 0,
+              "perf": 0.43333333333333335,
+              "render": 0.8,
+              "renderCounted": 0.52,
               "memory": 0
             },
             "playable": true
           },
-          "testers": 17,
-          "reports": 17,
-          "withEvidence": 9,
-          "fpsRange": null,
+          "testers": 18,
+          "reports": 18,
+          "withEvidence": 10,
+          "fpsRange": [
+            10.8,
+            15.7
+          ],
           "need": {
-            "perf": 1,
+            "perf": 0,
             "cards": 0,
             "render": 0,
-            "memory": 2
+            "memory": 1
           },
           "worksShare": 0.96,
-          "crashesPerHour": 0.01,
+          "crashesPerHour": 0,
           "memoryAtLeast": {
-            "vram": false,
-            "ram": false
+            "vram": true,
+            "ram": true
           },
           "byVendor": {
             "NVIDIA": {
-              "reports": 13,
-              "fps": 14
+              "reports": 14,
+              "fps": 13.1
             }
           },
           "byOs": {
             "Windows": {
-              "reports": 14,
+              "reports": 15,
               "fps": 12.8
             }
           },
@@ -4468,14 +4463,14 @@
       "status": "testing",
       "siteScore": null,
       "gta": {
-        "loads": 0,
+        "loads": 0.5,
         "boots": 0,
         "menu": 0,
         "world": 0,
         "playable": 0
       },
       "lab": {
-        "score": 0,
+        "score": 3,
         "reached": "groundwork",
         "tracks": {
           "perf": 0,
@@ -4485,14 +4480,14 @@
         },
         "playable": false
       },
-      "testers": 3,
-      "reports": 1,
-      "withEvidence": 0,
+      "testers": 5,
+      "reports": 5,
+      "withEvidence": 2,
       "fpsRange": null,
       "need": {
-        "perf": 6,
-        "cards": 3,
-        "render": 5,
+        "perf": 5,
+        "cards": 2,
+        "render": 4,
         "memory": 5
       },
       "worksShare": 0,
@@ -4517,21 +4512,21 @@
       "byVendor": {},
       "byOs": {},
       "burst": false,
-      "rt": "on",
+      "rt": "off",
       "modes": {
         "off": {
-          "score": 0,
+          "score": 3,
           "fps": null,
           "render": null,
           "gta": {
-            "loads": 0,
+            "loads": 0.5,
             "boots": 0,
             "menu": 0,
             "world": 0,
             "playable": 0
           },
           "lab": {
-            "score": 0,
+            "score": 3,
             "reached": "groundwork",
             "tracks": {
               "perf": 0,
@@ -4541,9 +4536,9 @@
             },
             "playable": false
           },
-          "testers": 3,
-          "reports": 3,
-          "withEvidence": 1,
+          "testers": 5,
+          "reports": 5,
+          "withEvidence": 2,
           "fpsRange": null,
           "need": {
             "perf": 5,
@@ -4583,8 +4578,8 @@
             },
             "playable": false
           },
-          "testers": 1,
-          "reports": 1,
+          "testers": 2,
+          "reports": 2,
           "withEvidence": 0,
           "fpsRange": null,
           "need": {
@@ -4629,7 +4624,7 @@
         },
         "playable": true
       },
-      "testers": 15,
+      "testers": 18,
       "reports": 8,
       "withEvidence": 5,
       "fpsRange": null,
@@ -4646,28 +4641,28 @@
         "ram": false
       },
       "features": {
-        "lighting": 0.85,
-        "shadows": 0.9,
+        "lighting": 0.86,
+        "shadows": 0.91,
         "textures": 0.85,
         "characters": 0.85,
-        "vegetation": 0.94,
+        "vegetation": 0.93,
         "water": 1,
         "sky": 1,
-        "reflections": 0.74,
-        "raytracing": 0.83,
+        "reflections": 0.76,
+        "raytracing": 0.84,
         "vehicles": 1,
         "hud": 0.97
       },
       "byVendor": {
         "AMD": {
           "reports": 4,
-          "fps": 11.5
+          "fps": 11.6
         }
       },
       "byOs": {
         "Windows": {
           "reports": 6,
-          "fps": 11.5
+          "fps": 11.6
         }
       },
       "burst": false,
@@ -4714,13 +4709,13 @@
           "byVendor": {
             "AMD": {
               "reports": 4,
-              "fps": 11.5
+              "fps": 11.6
             }
           },
           "byOs": {
             "Windows": {
               "reports": 6,
-              "fps": 11.5
+              "fps": 11.6
             }
           },
           "burst": false
@@ -4747,17 +4742,17 @@
             },
             "playable": true
           },
-          "testers": 10,
-          "reports": 10,
+          "testers": 13,
+          "reports": 13,
           "withEvidence": 4,
           "fpsRange": null,
           "need": {
-            "perf": 4,
+            "perf": 3,
             "cards": 0,
             "render": 1,
             "memory": 3
           },
-          "worksShare": 0.89,
+          "worksShare": 0.8,
           "crashesPerHour": 0.01,
           "memoryAtLeast": {
             "vram": false,
@@ -4765,14 +4760,14 @@
           },
           "byVendor": {
             "AMD": {
-              "reports": 6,
+              "reports": 7,
               "fps": 20.3
             }
           },
           "byOs": {
             "Windows": {
-              "reports": 6,
-              "fps": 20.3
+              "reports": 7,
+              "fps": 18.1
             }
           },
           "burst": false
@@ -4804,9 +4799,9 @@
         },
         "playable": true
       },
-      "testers": 11,
-      "reports": 9,
-      "withEvidence": 6,
+      "testers": 12,
+      "reports": 10,
+      "withEvidence": 7,
       "fpsRange": null,
       "need": {
         "perf": 1,
@@ -4814,7 +4809,7 @@
         "render": 0,
         "memory": 1
       },
-      "worksShare": 0.88,
+      "worksShare": 0.66,
       "crashesPerHour": 0.75,
       "memoryAtLeast": {
         "vram": false,
@@ -4836,13 +4831,13 @@
       "byVendor": {
         "NVIDIA": {
           "reports": 6,
-          "fps": 17.4
+          "fps": 17.3
         }
       },
       "byOs": {
         "Windows": {
           "reports": 7,
-          "fps": 16.3
+          "fps": 16.2
         }
       },
       "burst": false,
@@ -4871,9 +4866,9 @@
             },
             "playable": true
           },
-          "testers": 9,
-          "reports": 9,
-          "withEvidence": 6,
+          "testers": 10,
+          "reports": 10,
+          "withEvidence": 7,
           "fpsRange": null,
           "need": {
             "perf": 1,
@@ -4881,7 +4876,7 @@
             "render": 0,
             "memory": 1
           },
-          "worksShare": 0.88,
+          "worksShare": 0.66,
           "crashesPerHour": 0.75,
           "memoryAtLeast": {
             "vram": false,
@@ -4890,31 +4885,31 @@
           "byVendor": {
             "NVIDIA": {
               "reports": 6,
-              "fps": 17.4
+              "fps": 17.3
             }
           },
           "byOs": {
             "Windows": {
               "reports": 7,
-              "fps": 16.3
+              "fps": 16.2
             }
           },
           "burst": false
         },
         "on": {
-          "score": 9,
+          "score": 15,
           "fps": null,
           "render": null,
           "gta": {
             "loads": 1,
-            "boots": 0.5,
-            "menu": 0,
+            "boots": 1,
+            "menu": 0.5,
             "world": 0,
             "playable": 0
           },
           "lab": {
-            "score": 9,
-            "reached": "loads",
+            "score": 15,
+            "reached": "boots",
             "tracks": {
               "perf": 0,
               "render": 0,
@@ -4923,9 +4918,9 @@
             },
             "playable": false
           },
-          "testers": 3,
-          "reports": 3,
-          "withEvidence": 2,
+          "testers": 4,
+          "reports": 4,
+          "withEvidence": 3,
           "fpsRange": null,
           "need": {
             "perf": 5,
@@ -4933,7 +4928,7 @@
             "render": 4,
             "memory": 4
           },
-          "worksShare": 1,
+          "worksShare": 0.98,
           "crashesPerHour": null,
           "memoryAtLeast": {
             "vram": false,
@@ -4986,15 +4981,15 @@
         "ram": false
       },
       "features": {
-        "lighting": 0.89,
-        "shadows": 0.89,
-        "textures": 0.89,
+        "lighting": 0.88,
+        "shadows": 0.88,
+        "textures": 0.88,
         "characters": 0.5,
         "vegetation": 1,
         "water": 1,
         "sky": 1,
         "reflections": 1,
-        "raytracing": 0.11,
+        "raytracing": 0.12,
         "vehicles": 1,
         "hud": 1
       },
@@ -5114,48 +5109,48 @@
         "playable": true
       },
       "testers": 14,
-      "reports": 10,
-      "withEvidence": 6,
+      "reports": 6,
+      "withEvidence": 3,
       "fpsRange": null,
       "need": {
-        "perf": 3,
+        "perf": 5,
         "cards": 0,
-        "render": 2,
-        "memory": 3
+        "render": 4,
+        "memory": 4
       },
       "worksShare": 0.93,
-      "crashesPerHour": 0.65,
+      "crashesPerHour": null,
       "memoryAtLeast": {
-        "vram": true,
+        "vram": false,
         "ram": false
       },
       "features": {
-        "lighting": 0.89,
-        "shadows": 0.86,
-        "textures": 0.87,
-        "characters": 0.82,
+        "lighting": 0.61,
+        "shadows": 0.5,
+        "textures": 0.5,
+        "characters": 0.61,
         "vegetation": 0.58,
-        "water": 0.88,
-        "sky": 0.66,
-        "reflections": 0.57,
-        "raytracing": 0.18,
-        "vehicles": 0.92,
-        "hud": 0.96
+        "water": 0.61,
+        "sky": 0.63,
+        "reflections": 0.47,
+        "raytracing": 0.5,
+        "vehicles": 0.53,
+        "hud": 1
       },
       "byVendor": {
         "NVIDIA": {
-          "reports": 8,
-          "fps": 19.5
+          "reports": 3,
+          "fps": 16.1
         }
       },
       "byOs": {
         "Windows": {
-          "reports": 8,
-          "fps": 20.5
+          "reports": 3,
+          "fps": 16.1
         }
       },
       "burst": false,
-      "rt": "off",
+      "rt": "on",
       "modes": {
         "off": {
           "score": 30,
@@ -5184,13 +5179,13 @@
           "withEvidence": 6,
           "fpsRange": null,
           "need": {
-            "perf": 3,
+            "perf": 2,
             "cards": 0,
-            "render": 2,
+            "render": 1,
             "memory": 3
           },
-          "worksShare": 0.93,
-          "crashesPerHour": 0.65,
+          "worksShare": 0.92,
+          "crashesPerHour": 0.76,
           "memoryAtLeast": {
             "vram": true,
             "ram": false
@@ -5198,30 +5193,349 @@
           "byVendor": {
             "NVIDIA": {
               "reports": 8,
-              "fps": 19.5
+              "fps": 20.4
             }
           },
           "byOs": {
             "Windows": {
               "reports": 8,
-              "fps": 20.5
+              "fps": 20.4
             }
           },
           "burst": false
         },
         "on": {
-          "score": 3,
+          "score": 30,
           "fps": null,
           "render": null,
           "gta": {
-            "loads": 0.5,
+            "loads": 1,
+            "boots": 1,
+            "menu": 1,
+            "world": 1,
+            "playable": 1
+          },
+          "lab": {
+            "score": 30,
+            "reached": "playable",
+            "tracks": {
+              "perf": 0,
+              "render": 0,
+              "renderCounted": 0,
+              "memory": 0
+            },
+            "playable": true
+          },
+          "testers": 6,
+          "reports": 6,
+          "withEvidence": 3,
+          "fpsRange": null,
+          "need": {
+            "perf": 5,
+            "cards": 0,
+            "render": 4,
+            "memory": 4
+          },
+          "worksShare": 0.93,
+          "crashesPerHour": null,
+          "memoryAtLeast": {
+            "vram": false,
+            "ram": false
+          },
+          "byVendor": {
+            "NVIDIA": {
+              "reports": 3,
+              "fps": 16.1
+            }
+          },
+          "byOs": {
+            "Windows": {
+              "reports": 3,
+              "fps": 16.1
+            }
+          },
+          "burst": false
+        }
+      }
+    },
+    "darner": {
+      "name": "Darner",
+      "repo": null,
+      "effortId": null,
+      "status": "testing",
+      "siteScore": null,
+      "gta": {
+        "loads": 1,
+        "boots": 1,
+        "menu": 1,
+        "world": 1,
+        "playable": 1,
+        "render": 0.74,
+        "fps": 19.6,
+        "vramGb": 12.9,
+        "ramGb": 27
+      },
+      "lab": {
+        "score": 76.4,
+        "reached": "playable",
+        "tracks": {
+          "perf": 0.6533333333333334,
+          "render": 0.74,
+          "renderCounted": 0.7252000000000001,
+          "memory": 0.5545
+        },
+        "playable": true
+      },
+      "testers": 267,
+      "reports": 228,
+      "withEvidence": 45,
+      "fpsRange": [
+        18.6,
+        20.5
+      ],
+      "need": {
+        "perf": 0,
+        "cards": 0,
+        "render": 0,
+        "memory": 0
+      },
+      "worksShare": 0.91,
+      "crashesPerHour": 0.36,
+      "memoryAtLeast": {
+        "vram": false,
+        "ram": false
+      },
+      "features": {
+        "lighting": 0.74,
+        "shadows": 0.74,
+        "textures": 0.66,
+        "characters": 0.84,
+        "vegetation": 0.73,
+        "water": 0.85,
+        "sky": 0.89,
+        "reflections": 0.6,
+        "raytracing": 0.1,
+        "vehicles": 0.84,
+        "hud": 0.95
+      },
+      "byVendor": {
+        "NVIDIA": {
+          "reports": 190,
+          "fps": 19.2
+        },
+        "AMD": {
+          "reports": 21,
+          "fps": 18.8
+        }
+      },
+      "byOs": {
+        "Windows": {
+          "reports": 208,
+          "fps": 19.2
+        }
+      },
+      "burst": true,
+      "rt": "off",
+      "modes": {
+        "on": {
+          "score": 67.4,
+          "fps": 15.3,
+          "render": 0.76,
+          "gta": {
+            "loads": 1,
+            "boots": 1,
+            "menu": 1,
+            "world": 1,
+            "playable": 1,
+            "render": 0.76,
+            "fps": 15.3,
+            "vramGb": 14,
+            "ramGb": 28
+          },
+          "lab": {
+            "score": 67.4,
+            "reached": "playable",
+            "tracks": {
+              "perf": 0.51,
+              "render": 0.76,
+              "renderCounted": 0.5814,
+              "memory": 0.49
+            },
+            "playable": true
+          },
+          "testers": 60,
+          "reports": 60,
+          "withEvidence": 23,
+          "fpsRange": [
+            13.7,
+            17
+          ],
+          "need": {
+            "perf": 0,
+            "cards": 0,
+            "render": 0,
+            "memory": 0
+          },
+          "worksShare": 0.91,
+          "crashesPerHour": 1.25,
+          "memoryAtLeast": {
+            "vram": false,
+            "ram": false
+          },
+          "byVendor": {
+            "NVIDIA": {
+              "reports": 53,
+              "fps": 13.2
+            },
+            "AMD": {
+              "reports": 5,
+              "fps": 20.5
+            }
+          },
+          "byOs": {
+            "Windows": {
+              "reports": 57,
+              "fps": 13.2
+            }
+          },
+          "burst": false
+        },
+        "off": {
+          "score": 76.4,
+          "fps": 19.6,
+          "render": 0.74,
+          "gta": {
+            "loads": 1,
+            "boots": 1,
+            "menu": 1,
+            "world": 1,
+            "playable": 1,
+            "render": 0.74,
+            "fps": 19.6,
+            "vramGb": 12.9,
+            "ramGb": 27
+          },
+          "lab": {
+            "score": 76.4,
+            "reached": "playable",
+            "tracks": {
+              "perf": 0.6533333333333334,
+              "render": 0.74,
+              "renderCounted": 0.7252000000000001,
+              "memory": 0.5545
+            },
+            "playable": true
+          },
+          "testers": 228,
+          "reports": 228,
+          "withEvidence": 45,
+          "fpsRange": [
+            18.6,
+            20.5
+          ],
+          "need": {
+            "perf": 0,
+            "cards": 0,
+            "render": 0,
+            "memory": 0
+          },
+          "worksShare": 0.91,
+          "crashesPerHour": 0.36,
+          "memoryAtLeast": {
+            "vram": false,
+            "ram": false
+          },
+          "byVendor": {
+            "NVIDIA": {
+              "reports": 190,
+              "fps": 19.2
+            },
+            "AMD": {
+              "reports": 21,
+              "fps": 18.8
+            }
+          },
+          "byOs": {
+            "Windows": {
+              "reports": 208,
+              "fps": 19.2
+            }
+          },
+          "burst": true
+        }
+      }
+    },
+    "victory-intel": {
+      "name": "VIctory-INTEL",
+      "repo": "djesseazy/VIctory-INTEL",
+      "effortId": null,
+      "status": "testing",
+      "siteScore": null,
+      "gta": {
+        "loads": 0,
+        "boots": 0,
+        "menu": 0,
+        "world": 0,
+        "playable": 0
+      },
+      "lab": {
+        "score": 0,
+        "reached": "groundwork",
+        "tracks": {
+          "perf": 0,
+          "render": 0,
+          "renderCounted": 0,
+          "memory": 0
+        },
+        "playable": false
+      },
+      "testers": 1,
+      "reports": 1,
+      "withEvidence": 1,
+      "fpsRange": null,
+      "need": {
+        "perf": 5,
+        "cards": 2,
+        "render": 4,
+        "memory": 4
+      },
+      "worksShare": 0,
+      "crashesPerHour": null,
+      "memoryAtLeast": {
+        "vram": false,
+        "ram": false
+      },
+      "features": {
+        "lighting": 1,
+        "shadows": null,
+        "textures": 0.5,
+        "characters": 0.5,
+        "vegetation": 1,
+        "water": 1,
+        "sky": 1,
+        "reflections": null,
+        "raytracing": 0,
+        "vehicles": null,
+        "hud": 1
+      },
+      "byVendor": {},
+      "byOs": {},
+      "burst": false,
+      "rt": "off",
+      "modes": {
+        "off": {
+          "score": 0,
+          "fps": null,
+          "render": null,
+          "gta": {
+            "loads": 0,
             "boots": 0,
             "menu": 0,
             "world": 0,
             "playable": 0
           },
           "lab": {
-            "score": 3,
+            "score": 0,
             "reached": "groundwork",
             "tracks": {
               "perf": 0,
@@ -5231,13 +5545,13 @@
             },
             "playable": false
           },
-          "testers": 5,
-          "reports": 5,
-          "withEvidence": 2,
+          "testers": 1,
+          "reports": 1,
+          "withEvidence": 1,
           "fpsRange": null,
           "need": {
             "perf": 5,
-            "cards": 1,
+            "cards": 2,
             "render": 4,
             "memory": 4
           },
@@ -5253,212 +5567,23 @@
         }
       }
     },
-    "darner": {
-      "name": "Darner",
-      "repo": "git.gtahub.st/github/codefloe.com--TrustNo1--Darner/releases",
+    "victory-nvidia-fire": {
+      "name": "VIctory-Nvidia-Fire",
+      "repo": "HmzMoha/VIctory-Nvidia-Fire",
       "effortId": null,
       "status": "testing",
       "siteScore": null,
-      "gta": {
-        "loads": 1,
-        "boots": 1,
-        "menu": 1,
-        "world": 1,
-        "playable": 1,
-        "render": 0.74,
-        "fps": 19.6,
-        "vramGb": 12.8,
-        "ramGb": 26
-      },
-      "lab": {
-        "score": 76.6,
-        "reached": "playable",
-        "tracks": {
-          "perf": 0.6533333333333334,
-          "render": 0.74,
-          "renderCounted": 0.7252000000000001,
-          "memory": 0.574
-        },
-        "playable": true
-      },
-      "testers": 228,
-      "reports": 197,
-      "withEvidence": 42,
-      "fpsRange": [
-        18.5,
-        20.7
-      ],
-      "need": {
-        "perf": 0,
-        "cards": 0,
-        "render": 0,
-        "memory": 0
-      },
-      "worksShare": 0.93,
-      "crashesPerHour": 0.36,
-      "memoryAtLeast": {
-        "vram": false,
-        "ram": false
-      },
-      "features": {
-        "lighting": 0.74,
-        "shadows": 0.75,
-        "textures": 0.67,
-        "characters": 0.84,
-        "vegetation": 0.73,
-        "water": 0.85,
-        "sky": 0.89,
-        "reflections": 0.6,
-        "raytracing": 0.1,
-        "vehicles": 0.84,
-        "hud": 0.96
-      },
-      "byVendor": {
-        "NVIDIA": {
-          "reports": 165,
-          "fps": 19.3
-        },
-        "AMD": {
-          "reports": 18,
-          "fps": 20.8
-        }
-      },
-      "byOs": {
-        "Windows": {
-          "reports": 181,
-          "fps": 19.4
-        }
-      },
-      "burst": true,
-      "rt": "off",
-      "modes": {
-        "on": {
-          "score": 66.3,
-          "fps": 15.1,
-          "render": 0.78,
-          "gta": {
-            "loads": 1,
-            "boots": 1,
-            "menu": 1,
-            "world": 1,
-            "playable": 1,
-            "render": 0.78,
-            "fps": 15.1,
-            "vramGb": 14,
-            "ramGb": 35
-          },
-          "lab": {
-            "score": 66.3,
-            "reached": "playable",
-            "tracks": {
-              "perf": 0.5033333333333333,
-              "render": 0.78,
-              "renderCounted": 0.5889,
-              "memory": 0.4075
-            },
-            "playable": true
-          },
-          "testers": 50,
-          "reports": 50,
-          "withEvidence": 21,
-          "fpsRange": [
-            13.4,
-            17.1
-          ],
-          "need": {
-            "perf": 0,
-            "cards": 0,
-            "render": 0,
-            "memory": 0
-          },
-          "worksShare": 0.9,
-          "crashesPerHour": 1.64,
-          "memoryAtLeast": {
-            "vram": false,
-            "ram": true
-          },
-          "byVendor": {
-            "NVIDIA": {
-              "reports": 44,
-              "fps": 13
-            },
-            "AMD": {
-              "reports": 4,
-              "fps": 15.9
-            }
-          },
-          "byOs": {
-            "Windows": {
-              "reports": 47,
-              "fps": 13
-            }
-          },
-          "burst": false
-        },
-        "off": {
-          "score": 76.6,
-          "fps": 19.6,
-          "render": 0.74,
-          "gta": {
-            "loads": 1,
-            "boots": 1,
-            "menu": 1,
-            "world": 1,
-            "playable": 1,
-            "render": 0.74,
-            "fps": 19.6,
-            "vramGb": 12.8,
-            "ramGb": 26
-          },
-          "lab": {
-            "score": 76.6,
-            "reached": "playable",
-            "tracks": {
-              "perf": 0.6533333333333334,
-              "render": 0.74,
-              "renderCounted": 0.7252000000000001,
-              "memory": 0.574
-            },
-            "playable": true
-          },
-          "testers": 197,
-          "reports": 197,
-          "withEvidence": 42,
-          "fpsRange": [
-            18.5,
-            20.7
-          ],
-          "need": {
-            "perf": 0,
-            "cards": 0,
-            "render": 0,
-            "memory": 0
-          },
-          "worksShare": 0.93,
-          "crashesPerHour": 0.36,
-          "memoryAtLeast": {
-            "vram": false,
-            "ram": false
-          },
-          "byVendor": {
-            "NVIDIA": {
-              "reports": 165,
-              "fps": 19.3
-            },
-            "AMD": {
-              "reports": 18,
-              "fps": 20.8
-            }
-          },
-          "byOs": {
-            "Windows": {
-              "reports": 181,
-              "fps": 19.4
-            }
-          },
-          "burst": true
-        }
-      }
+      "testers": 0,
+      "reports": 0
+    },
+    "launcher-anizz": {
+      "name": "Launcher-AnizZ",
+      "repo": "anizz123/Launcher-AnizZ",
+      "effortId": null,
+      "status": "testing",
+      "siteScore": null,
+      "testers": 0,
+      "reports": 0
     }
   }
 }

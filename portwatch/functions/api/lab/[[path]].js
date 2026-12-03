@@ -635,7 +635,7 @@ async function flagBuild(req, env, user, ctx) {
   const pts = sum?.pts || 0;
   const held = pts >= FLAGS_TO_HOLD && !build.effort_id;
   if (held) await env.LAB_DB.prepare("UPDATE builds SET status = 'held' WHERE id = ?").bind(build.id).run();
-  const text = `🚩 **${user.name}** flagged **${build.name}** (${/^[^/]+\.[^/]+\//.test(build.repo || '') ? build.repo : `github.com/${build.repo}`}): ${FLAG_REASONS[reason]}.${note ? ` "${note}"` : ''} ${pts} flag point${pts === 1 ? '' : 's'}.`
+  const text = `🚩 **${user.name}** flagged **${build.name}** (${String(build.repo || "").split("/").length === 3 ? build.repo : `github.com/${build.repo}`}): ${FLAG_REASONS[reason]}.${note ? ` "${note}"` : ''} ${pts} flag point${pts === 1 ? '' : 's'}.`
     + (held ? ` It's now **on hold**: \`!open ${build.id}\` or \`!reject ${build.id}\`.` : build.effort_id ? ' It\'s on PortWatch, so it stays open.' : '');
   ctx.waitUntil(fluxer(env, `/channels/${STAFF_CHANNEL(env)}/messages`, { method: 'POST', body: JSON.stringify({ content: text.slice(0, 1900), allowed_mentions: { parse: [] } }) }).catch(() => {}));
   return json({ ok: true, points: pts, held });
@@ -948,6 +948,9 @@ async function adminAction(req, env) {
       ON CONFLICT(id) DO UPDATE SET name = CASE WHEN excluded.name = excluded.id THEN builds.name ELSE excluded.name END, repo = COALESCE(excluded.repo, builds.repo), source = COALESCE(excluded.source, builds.source), effort_id = COALESCE(excluded.effort_id, builds.effort_id),
         exe_name = COALESCE(excluded.exe_name, builds.exe_name), status = excluded.status, testing_at = CASE WHEN excluded.status = 'testing' THEN COALESCE(builds.testing_at, excluded.testing_at) ELSE builds.testing_at END`)
       .bind(b.id, b.name || b.id, b.repo || null, b.source == null ? null : String(b.source).trim().slice(0, 200), b.effortId || null, b.exeName || null, b.status || 'testing', now, now).run();
+    // repo: left out keeps the old link, "" removes it (2026-12-03: Darner's only copy left was on a site that
+    // hands out the leaked game files, so it has no link).
+    if (b.repo === '') await env.LAB_DB.prepare('UPDATE builds SET repo = NULL WHERE id = ?').bind(b.id).run();
     // Who nominated it, so staff can deal with a joke nomination they've just rejected.
     const by = await env.LAB_DB.prepare('SELECT b.nominated_by AS id, u.name FROM builds b LEFT JOIN users u ON u.id = b.nominated_by WHERE b.id = ?').bind(b.id).first();
     return json({ ok: true, nominatedBy: by?.id ? { id: by.id, name: by.name } : null });

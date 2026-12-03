@@ -12,24 +12,17 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 // automated scout reading untrusted repos, so every string is escaped.
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-// A Lab build whose official code isn't on GitHub has `host/owner/name` as its repo, optionally followed by a page
-// such as /releases. 2026-12-02: Darner moved to codefloe.com/TrustNo1/Darner (its GitHub copy is an unofficial
-// mirror); 2026-12-03: that's gone, so it links to GTA HUB's mirror,
-// git.gtahub.st/github/codefloe.com--TrustNo1--Darner/releases (owner's ask).
-const HOST_REPO_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/[A-Za-z0-9_.-]+){2,4}$/i;
-// A mirror named after its source (GTA HUB's `codefloe.com--TrustNo1--Darner`): its account isn't the author.
-const MIRROR_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+--([A-Za-z0-9_.-]+?)--[A-Za-z0-9_.-]+$/i;
+// A Lab build whose official code isn't on GitHub has `host/owner/name` as its repo (2026-12-02: Darner moved
+// to codefloe.com/TrustNo1/Darner; its GitHub copy is an unofficial mirror).
+const HOST_REPO_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/i;
 const repoHost = (repo) => (HOST_REPO_RE.test(repo || '') ? repo.split('/')[0].toLowerCase() : 'github.com');
-// "codefloe.com" → "Codefloe", for the card's link button; a host that goes by another name is named here.
-const HOST_NAMES = { 'github.com': 'GitHub', 'git.gtahub.st': 'GTA HUB' };
-const hostName = (host) => HOST_NAMES[host] || host.replace(/^(?:git|www)\./, '').replace(/\.[^.]+$/, '').replace(/^./, (c) => c.toUpperCase());
+// "codefloe.com" → "Codefloe", for the card's link button.
+const hostName = (host) => (host === 'github.com' ? 'GitHub' : host.replace(/\.[^.]+$/, '').replace(/^./, (c) => c.toUpperCase()));
 const repoUrl = (repo, branch) => (REPO_RE.test(repo || '') ? `https://github.com/${repo}${branch && branch !== 'main' && branch !== 'master' ? `/tree/${encodeURIComponent(branch)}` : ''}` : '#');
-const hostMirror = (repo) => (HOST_REPO_RE.test(repo || '') ? repo.split('/')[2].match(MIRROR_RE) : null);
-const owner = (repo) => (HOST_REPO_RE.test(repo || '') ? hostMirror(repo)?.[1] || repo.split('/')[1] : (repo || '').split('/')[0]);
-// Forgejo and Gitea hosts (Codefloe, Codeberg) also serve a user's avatar at /<owner>.png. A mirror's account
-// isn't the author's, so a mirrored build shows its initials instead.
+const owner = (repo) => (HOST_REPO_RE.test(repo || '') ? repo.split('/')[1] : (repo || '').split('/')[0]);
+// Forgejo and Gitea hosts (Codefloe, Codeberg) also serve a user's avatar at /<owner>.png.
 const avatar = (repo) => (REPO_RE.test(repo || '') ? `https://github.com/${encodeURIComponent(owner(repo))}.png?size=88`
-  : HOST_REPO_RE.test(repo || '') && !hostMirror(repo) ? `https://${repoHost(repo)}/${encodeURIComponent(owner(repo))}.png` : '');
+  : HOST_REPO_RE.test(repo || '') ? `https://${repoHost(repo)}/${encodeURIComponent(owner(repo))}.png` : '');
 // Efforts with no public code have `repo: null`. They may give a local `avatar` image.
 const effortAvatar = (e) => (/^assets\/img\/[\w/.-]+$/.test(e.avatar || '') ? e.avatar : avatar(e.repo));
 const safeHttp = (u) => (/^https:\/\//.test(u || '') ? u : '#');
