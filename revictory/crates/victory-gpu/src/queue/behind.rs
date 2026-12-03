@@ -1408,6 +1408,28 @@ pub(super) fn present(
 }
 
 /// For the frame-rate line.
+/// Per-frame wait breakdown `(empty_ms, thin_ms)` for the 5-second FPS line.
+/// When `reset` is true (non-stats runs where [`line`] is not called), drains
+/// `STOOD` so counters stay scoped to the 1-second window.
+pub(super) fn stood_ms(frames: f64, reset: bool) -> (f64, f64) {
+    let read = |idx: usize| {
+        let us = if reset {
+            STOOD[idx].swap(0, Relaxed)
+        } else {
+            STOOD[idx].load(Relaxed)
+        };
+        us as f64 / 1000.0 / frames
+    };
+    let empty = read(STOOD_EMPTY);
+    let thin = read(STOOD_LISTS);
+    if reset {
+        STOOD[STOOD_FENCE].store(0, Relaxed);
+        STOOD[STOOD_VALUE].store(0, Relaxed);
+        STOOD[STOOD_OTHER].store(0, Relaxed);
+    }
+    (empty, thin)
+}
+
 pub(super) fn line(frames: f64) {
     let s: Vec<f64> = STATS.iter().map(|s| s.swap(0, Relaxed) as f64).collect();
     let ms = |i: usize| s[i] / 1000.0 / frames;

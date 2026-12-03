@@ -1003,6 +1003,23 @@ impl Player {
                 "{unknown} root views name memory in no known buffer: they are null in the replay"
             ));
         }
+        let views = self
+            .commands
+            .iter()
+            .flatten()
+            .map(|c| match c {
+                Cmd::VertexBuffers { views: Some(all), .. } => {
+                    all.iter().filter(|(va, _, _)| matches!(va, Va::Unknown { .. })).count()
+                }
+                Cmd::IndexBuffer { view: Some((Va::Unknown { .. }, _, _)) } => 1,
+                _ => 0,
+            })
+            .sum::<usize>();
+        if views > 0 {
+            self.note(format!(
+                "{views} vertex or index buffer views name memory in no known buffer: they are empty in the replay (read as zeros)"
+            ));
+        }
         // Arguments of indirect calls that are addresses: the replay's
         // buffers lie elsewhere, so they would name memory of nothing.
         let addressed: HashSet<u32> = self
@@ -3515,10 +3532,14 @@ impl Player {
                 Cmd::IndexBuffer { view } => {
                     let v = view
                         .as_ref()
-                        .map(|(va, size, format)| D3D12_INDEX_BUFFER_VIEW {
-                            BufferLocation: self.va(va),
-                            SizeInBytes: *size,
-                            Format: DXGI_FORMAT(*format),
+                        .map(|(va, size, format)| {
+                            let at = self.va(va);
+                            D3D12_INDEX_BUFFER_VIEW {
+                                BufferLocation: at,
+                                // (Of memory in no buffer: none, read as zeros.)
+                                SizeInBytes: empty_unless(at, *size),
+                                Format: DXGI_FORMAT(*format),
+                            }
                         });
                     l.IASetIndexBuffer(v.as_ref().map(|v| v as *const _));
                 }
@@ -3530,10 +3551,18 @@ impl Player {
                     Some(views) => {
                         let all: Vec<D3D12_VERTEX_BUFFER_VIEW> = views
                             .iter()
-                            .map(|(va, size, stride)| D3D12_VERTEX_BUFFER_VIEW {
-                                BufferLocation: self.va(va),
-                                SizeInBytes: *size,
-                                StrideInBytes: *stride,
+                            .map(|(va, size, stride)| {
+                                let at = self.va(va);
+                                // A view of memory in no buffer the capture has
+                                // (made where the recorder did not see it) is an
+                                // empty one, which reads zeros. With its size and
+                                // no address, the card read from address 0 and
+                                // stopped (capture-17, the grass trail map).
+                                D3D12_VERTEX_BUFFER_VIEW {
+                                    BufferLocation: at,
+                                    SizeInBytes: empty_unless(at, *size),
+                                    StrideInBytes: empty_unless(at, *stride),
+                                }
                             })
                             .collect();
                         l.IASetVertexBuffers(*start, Some(&all));
@@ -4530,9 +4559,20 @@ fn debug_messages(q: &ID3D12InfoQueue) -> Vec<String> {
         .collect()
 }
 
+/// `value` for a view of memory at `at`; 0 for one of no memory (an empty view).
+fn empty_unless(at: u64, value: u32) -> u32 {
+    if at == 0 { 0 } else { value }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_view_of_no_memory_is_empty() {
+        assert_eq!(empty_unless(0, 4080), 0);
+        assert_eq!(empty_unless(0x1_0000, 4080), 4080);
+    }
 
     #[test]
     fn programs_are_named() {

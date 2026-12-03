@@ -1077,5 +1077,9 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
         assert_eq!(super::super::pillarbox((3840, 2160), (3754, 2112)), None);
         assert_eq!(super::super::pillarbox((3840, 2160), (2560, 1440)), None);
         assert_eq!(super::super::pillarbox((3840, 2160), (5120, 1440)), None);
+        // Same-aspect lower resolutions scale to fill the borderless screen.
+        assert_eq!(super::super::pillarbox((1920, 1080), (3840, 2160)), None);
+        assert_eq!(super::super::pillarbox((2560, 1440), (3840, 2160)), None);
+        assert_eq!(super::super::pillarbox((3440, 1440), (5120, 2160)), None);
     }
 }

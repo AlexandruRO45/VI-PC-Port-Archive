@@ -103,6 +103,10 @@ pub struct Title {
     /// Game saves live beside it ([`Title::saves`]).
     pub storage: PathBuf,
     pub storage_bytes: u64,
+    /// Active save profile's root folder (empty = legacy `storage/../saves`).
+    pub saves_dir: PathBuf,
+    /// Active save profile display name (empty = `"Default"`).
+    pub save_profile: String,
 }
 
 impl Title {
@@ -123,13 +127,27 @@ impl Title {
             store_id: get("Game/StoreId").unwrap_or_default().to_owned(),
             storage: PathBuf::new(),
             storage_bytes: storage_mb.unwrap_or(0) << 20,
+            saves_dir: PathBuf::new(),
+            save_profile: String::new(),
         }
     }
 
-    /// Where game saves live: next to persistent local storage, under the
-    /// data directory, never the cache.
+    /// Root data folder for this title (`<data_dir>/<TitleId:08X>`).
+    pub fn data_dir(&self) -> Option<PathBuf> {
+        self.storage
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+    }
+
+    /// Where game saves live: the active profile's saves folder, or next to
+    /// persistent local storage (`<data_dir>/<TitleId>/saves`) for `"Default"`.
     pub fn saves(&self) -> PathBuf {
-        self.storage.with_file_name("saves")
+        if !self.saves_dir.as_os_str().is_empty() {
+            self.saves_dir.clone()
+        } else {
+            self.storage.with_file_name("saves")
+        }
     }
 }
 

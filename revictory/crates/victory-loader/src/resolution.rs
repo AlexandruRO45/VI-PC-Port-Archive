@@ -1,7 +1,7 @@
-//! The title's output size and render scale (`VICTORY_OUTPUT`,
-//! `VICTORY_RENDER_SCALE`, `VICTORY_FFX_SCALE`, `VICTORY_UPSCALER`; each off
-//! without it): places
-//! in the title's code changed at load, each compared byte for byte first
+//! The title's output size, ultrawide aspect-ratio patch, and render scale
+//! (`VICTORY_OUTPUT`, `VICTORY_ULTRAWIDE`, `VICTORY_RENDER_SCALE`,
+//! `VICTORY_FFX_SCALE`, `VICTORY_UPSCALER`; each off without it): places in
+//! the title's code/rodata changed at load, each compared byte for byte first
 //! and left alone, said so, if it differs (another build of the title).
 //!
 //! What the title does (game_scarlett_master.exe 1.0.2.1, image offsets):
@@ -19,11 +19,23 @@
 //!   DXGI output's, which is why `VICTORY_DISPLAY_MODE` changes nothing.
 //!   Here that block becomes: write the size asked for into the settings
 //!   (+0x204/+0x208), then the title's own else-path (screen size set,
-//!   +0xd8c3a0 if the height changed). Everything that reads the settings
-//!   after it (the device parameters +0x1e0fb30, the render size +0x7b4e10)
-//!   sees the same size. The back buffers' pool (64 MB on Series X) is
-//!   checked to be used up but for 2 MB (+0x247af25, an `int3`); for another
-//!   size that check is jumped over.
+//!   +0xd8c3a0 if the height changed). For resolutions outside the stock
+//!   16:9 entries, slot 1 (`1664x936` at +0x615c0d0, referenced solely by
+//!   +0x5a38a31) is replaced with `[width, height, 60, 1]` so mode matching
+//!   (`+0x5c46eb0`) finds an exact match while keeping `3840x2160` (+0x615c100)
+//!   intact for 4K capability checks and `fsr_4k.rs`. The back buffers' pool
+//!   (64 MB on Series X, +0x247ad4a) is checked to be used up but for 2 MB
+//!   (+0x247af25, an `int3`); for another size that check is jumped over, and
+//!   for sizes above 4K pixels (e.g. 5120x2160) the pool is grown to 96 MB.
+//! - **Ultrawide / true aspect ratio.** `+0x22434a0` already computes the true
+//!   aspect ratio `width / height` into `DAT_14a943960` and `+0x1e0fb30` stores
+//!   it into `deviceParams+0x1a8`, which feeds Hor+ perspective (`+0x51d15d0`:
+//!   `tan(hfov/2) = aspect * tan(vfov/2)`). However, on first initialization
+//!   `+0x5e131e0` calls `+0x0875aa0` (which copies true aspect into
+//!   `DAT_148013340`) and then immediately overwrites `DAT_148013340` at
+//!   `+0x5e13216` with a hardcoded 4:3 / 16:9 table (`+0x617c1f8`). NOP-ing
+//!   that single 8-byte store preserves true Hor+ aspect ratio for 16:10, 21:9,
+//!   and 32:9 displays.
 //! - **Render scale.** The upscaler the title picks (+0x7e93f0: 6, its own,
 //!   except on Series S with a flag, 7, AMD FidelityFX) gives the render
 //!   size from the output size (+0x7e92f0 → the upscaler's +0x50 method):
@@ -40,24 +52,81 @@
 
 use crate::frame_rate::Patched;
 
-/// Sizes the title has a display mode for (its own list, +0x615c0c0).
+/// Sizes the title natively lists in its built-in mode table (+0x615c0c0).
 pub const MODES: [(u32, u32); 5] = [(1280, 720), (1664, 936), (1920, 1080), (2560, 1440), (3840, 2160)];
 
-/// `VICTORY_OUTPUT=<w>x<h>`: one of [`MODES`]. `None` if unset or not one
-/// (said why).
+/// Stock modes left untouched when slot 1 (`1664x936`) is repurposed for a
+/// custom or ultrawide resolution.
+const KEPT_STOCK_MODES: [(u32, u32); 4] = [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)];
+
+/// Returns the primary desktop monitor's `(width, height)` on Windows (even-rounded).
+#[cfg(windows)]
+pub fn primary_monitor_size() -> Option<(u32, u32)> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+    // SAFETY: plain system metric queries.
+    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    if w >= 640 && h >= 360 {
+        let w = (w as u32) & !1;
+        let h = (h as u32) & !1;
+        if (640..=7680).contains(&w) && (360..=4320).contains(&h) {
+            return Some((w, h));
+        }
+    }
+    None
+}
+
+#[cfg(not(windows))]
+pub fn primary_monitor_size() -> Option<(u32, u32)> {
+    None
+}
+
+/// True when `(w, h)` differs meaningfully from 16:9 (16:10, 21:9, 32:9, etc.).
+pub fn is_non_16_9(w: u32, h: u32) -> bool {
+    if w == 0 || h == 0 {
+        return false;
+    }
+    let aspect = w as f64 / h as f64;
+    (aspect - (16.0 / 9.0)).abs() > 0.02
+}
+
+/// `VICTORY_OUTPUT=<w>x<h>` or `native`/`auto`: any even resolution in
+/// `640x360..=7680x4320` (16:9, 16:10, 21:9, 32:9, etc.). `None` if unset or invalid.
 pub fn asked_output() -> Option<(u32, u32)> {
     let spec = std::env::var("VICTORY_OUTPUT").ok()?;
-    let size = parse_output(&spec);
+    let trimmed = spec.trim();
+    if trimmed.is_empty() || trimmed == "0" {
+        return None;
+    }
+    if trimmed.eq_ignore_ascii_case("native") || trimmed.eq_ignore_ascii_case("auto") {
+        let size = primary_monitor_size();
+        if size.is_none() {
+            eprintln!("VIctory: VICTORY_OUTPUT={spec}: could not query primary monitor size");
+        }
+        return size;
+    }
+    let size = parse_output(trimmed);
     if size.is_none() {
-        eprintln!("VIctory: VICTORY_OUTPUT={spec}: expected one of the title's modes: 1920x1080, 2560x1440, 1280x720, 1664x936, 3840x2160");
+        eprintln!(
+            "VIctory: VICTORY_OUTPUT={spec}: expected WxH (even dimensions in 640x360..=7680x4320, e.g. 2560x1440, 3440x1440) or native"
+        );
     }
     size
 }
 
+/// Parses an even `WxH` output resolution in `640x360..=7680x4320`.
 pub fn parse_output(spec: &str) -> Option<(u32, u32)> {
     let (w, h) = spec.trim().split_once(['x', 'X'])?;
-    let size = (w.trim().parse().ok()?, h.trim().parse().ok()?);
-    MODES.contains(&size).then_some(size)
+    let (w, h): (u32, u32) = (w.trim().parse().ok()?, h.trim().parse().ok()?);
+    ((640..=7680).contains(&w) && (360..=4320).contains(&h) && w.is_multiple_of(2) && h.is_multiple_of(2))
+        .then_some((w, h))
+}
+
+/// Whether `VICTORY_ULTRAWIDE=1` explicitly requests the true-aspect-ratio
+/// patch (also enabled automatically whenever `VICTORY_OUTPUT` is non-16:9).
+pub fn asked_ultrawide() -> bool {
+    std::env::var("VICTORY_ULTRAWIDE")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes"))
 }
 
 /// `VICTORY_RENDER_SCALE=<s>`, 0.5 to 1.0 (0.5: half the output's width and
@@ -149,6 +218,84 @@ pub fn pool_check_code() -> Vec<u8> {
     let mut c = POOL_CHECK.bytes[..8].to_vec();
     c[6] = 0xeb;
     c
+}
+
+/// `+0x247ad4a` inside `vic_CreateSwapChainBackBuffers`: `mov ecx, 0x04000000`
+/// (Series X back-buffer pool = 64 MiB). Grown to 96 MiB for resolutions larger
+/// than 4K pixels (such as `5120x2160` 5K2K ultrawide).
+pub const POOL_SIZE: Site = Site {
+    at: 0x247ad4a,
+    what: "Series X back-buffer pool size",
+    bytes: &[0xb9, 0x00, 0x00, 0x00, 0x04], // mov ecx, 0x04000000
+};
+
+/// What goes at [`POOL_SIZE`] for `bytes` (e.g. `0x0600_0000` = 96 MiB).
+pub fn pool_size_code(bytes: u32) -> Vec<u8> {
+    let mut c = vec![0xb9];
+    c.extend(bytes.to_le_bytes());
+    c
+}
+
+/// `+0x1d488b1` inside `FUN_141d488a0`: `mov esi, 0x2c60` (Series X transient
+/// render-target alias pool = 11,360 × 64 KiB pages = 710 MiB, backed by the
+/// compiled-in static page array `DAT_1475eaee0[16384]` spanning `0x20000`
+/// bytes up to `DAT_14760aee0`). Resolutions wider/taller than 4K (such as
+/// `5120x2160` 5K2K ultrawide, which needs ~803 MiB = `0x3236` pages) overflow
+/// 710 MiB and trip `int3` at `+0x2473e88`. Growing to `0x4000` pages (1,024
+/// MiB) uses the exact compiled capacity of `DAT_1475eaee0[16384]` with zero
+/// out-of-bounds writes.
+pub const RT_ALIAS_POOL: Site = Site {
+    at: 0x1d488b1,
+    what: "Series X render-target alias pool size",
+    bytes: &[0xbe, 0x60, 0x2c, 0x00, 0x00], // mov esi, 0x2c60
+};
+
+/// What goes at [`RT_ALIAS_POOL`] for `pages` (64 KiB pages; max `0x4000` = 1024 MiB).
+pub fn rt_alias_pool_code(pages: u32) -> Vec<u8> {
+    let mut c = vec![0xbe];
+    c.extend(pages.min(0x4000).to_le_bytes());
+    c
+}
+
+/// Slot 1 (`1664x936 @ 60 Hz`) of the title's built-in 5-entry display mode
+/// table (`+0x615c0c0`, read solely by `FUN_145a38910` at `+0x5a38a31`).
+/// Repurposed for custom/ultrawide resolutions so `FUN_145c46eb0` finds an
+/// exact mode match while leaving `3840x2160` (`+0x615c100`) untouched.
+pub const CUSTOM_MODE: Site = Site {
+    at: 0x615c0d0,
+    what: "display mode table slot 1 (custom/ultrawide mode)",
+    bytes: &[
+        0x80, 0x06, 0x00, 0x00, // width = 1664
+        0xa8, 0x03, 0x00, 0x00, // height = 936
+        0x3c, 0x00, 0x00, 0x00, // refreshNum = 60
+        0x01, 0x00, 0x00, 0x00, // refreshDen = 1
+    ],
+};
+
+/// What goes at [`CUSTOM_MODE`] for `width` x `height` @ 60 Hz.
+pub fn custom_mode_code(width: u32, height: u32) -> Vec<u8> {
+    let mut c = Vec::with_capacity(16);
+    c.extend(width.to_le_bytes());
+    c.extend(height.to_le_bytes());
+    c.extend(60u32.to_le_bytes());
+    c.extend(1u32.to_le_bytes());
+    c
+}
+
+/// `+0x5e13216` inside `FUN_145e131e0`: `vmovss [DAT_148013340], xmm0` —
+/// overwrites the true `width / height` aspect ratio (just written by
+/// `FUN_140875aa0`) with a hardcoded 4:3 / 16:9 float from `+0x617c1f8`.
+/// NOP-ing this 8-byte store preserves true Hor+ aspect ratio for 16:10,
+/// 21:9, and 32:9 ultrawide resolutions.
+pub const ASPECT_SNAP: Site = Site {
+    at: 0x5e13216,
+    what: "ultrawide aspect-ratio snap (keep true width/height)",
+    bytes: &[0xc5, 0xfa, 0x11, 0x05, 0x22, 0x01, 0x20, 0x02],
+};
+
+/// What goes at [`ASPECT_SNAP`]: 8 NOP bytes so `DAT_148013340` keeps true aspect.
+pub fn aspect_snap_nop() -> Vec<u8> {
+    vec![0x90; ASPECT_SNAP.bytes.len()]
 }
 
 /// The title's own upscaler, its method +0x28f1e70: `mov dword [rcx+90h],
@@ -292,26 +439,57 @@ pub unsafe fn write(base: usize, size: usize, site: &Site, code: &[u8]) -> Patch
 /// Applies what the switches ask for; a line each in the log and on
 /// standard output.
 ///
+/// `allow_upscaler_override` controls whether `VICTORY_RENDER_SCALE`,
+/// `VICTORY_FFX_SCALE`, and `VICTORY_UPSCALER` are applied (disabled when
+/// `fsr_4k` has already patched the upscaler picker and FidelityFX scale).
+/// Output resolution (`VICTORY_OUTPUT`) and the ultrawide aspect-ratio patch
+/// (`VICTORY_ULTRAWIDE`) are always applied regardless of upscaler mode.
+///
 /// # Safety
 /// The image of `size` bytes at `base` stays mapped and no thread runs its
 /// code yet.
 #[cfg(windows)]
-pub unsafe fn apply_asked(base: usize, size: usize) {
+pub unsafe fn apply_asked(base: usize, size: usize, allow_upscaler_override: bool) {
     let mut asked: Vec<(&Site, Vec<u8>, String)> = Vec::new();
+    let mut patch_aspect = asked_ultrawide();
     if let Some((w, h)) = asked_output() {
         asked.push((&OUTPUT, output_code(w, h), format!("{w}x{h}")));
         if (w, h) != (3840, 2160) {
             asked.push((&POOL_CHECK, pool_check_code(), format!("{w}x{h}")));
         }
+        let pixels = u64::from(w) * u64::from(h);
+        if pixels > 3840u64 * 2160u64 {
+            // 5K2K / larger than 4K back-buffer pool: grow from 64 MiB so 2-3 back buffers
+            // plus optional second plane fit with headroom (FUN_1456a2a60 int3s on overflow).
+            let pool_bytes = if pixels > 14_000_000 { 0x0c00_0000 } else { 0x0a00_0000 };
+            asked.push((&POOL_SIZE, pool_size_code(pool_bytes), format!("{} MiB for {w}x{h}", pool_bytes >> 20)));
+        }
+        if pixels > 3840u64 * 2160u64 || w > 3840 || h > 2160 {
+            // Grow the Series X transient render-target alias pool from 710 MiB (0x2c60 pages)
+            // to 1024 MiB (0x4000 pages, the exact size of DAT_1475eaee0[16384]) so >4K /
+            // 5120-wide render targets do not hit the int3 overflow check at +0x2473e88.
+            asked.push((&RT_ALIAS_POOL, rt_alias_pool_code(0x4000), format!("1024 MiB for {w}x{h}")));
+        }
+        if !KEPT_STOCK_MODES.contains(&(w, h)) && (w, h) != (1664, 936) {
+            asked.push((&CUSTOM_MODE, custom_mode_code(w, h), format!("{w}x{h}")));
+        }
+        if is_non_16_9(w, h) {
+            patch_aspect = true;
+        }
     }
-    if let Some(s) = asked_render_scale() {
-        asked.push((&OWN_SCALE, own_scale_code(s), format!("{s}")));
+    if patch_aspect {
+        asked.push((&ASPECT_SNAP, aspect_snap_nop(), "true Hor+ aspect".into()));
     }
-    if let Some(s) = asked_ffx_scale() {
-        asked.push((&FFX_SCALE, ffx_scale_code(s), format!("{s}")));
-    }
-    if let Some(kind) = asked_upscaler() {
-        asked.push((&PICKER, picker_code(kind), format!("returns {kind}")));
+    if allow_upscaler_override {
+        if let Some(s) = asked_render_scale() {
+            asked.push((&OWN_SCALE, own_scale_code(s), format!("{s}")));
+        }
+        if let Some(s) = asked_ffx_scale() {
+            asked.push((&FFX_SCALE, ffx_scale_code(s), format!("{s}")));
+        }
+        if let Some(kind) = asked_upscaler() {
+            asked.push((&PICKER, picker_code(kind), format!("returns {kind}")));
+        }
     }
     for (site, code, value) in asked {
         // SAFETY: the caller's promise.
@@ -334,8 +512,25 @@ mod tests {
     fn switches_parse() {
         assert_eq!(parse_output("1920x1080"), Some((1920, 1080)));
         assert_eq!(parse_output(" 2560X1440 "), Some((2560, 1440)));
-        assert_eq!(parse_output("1600x900"), None);
+        assert_eq!(parse_output("3440x1440"), Some((3440, 1440)));
+        assert_eq!(parse_output("2560x1080"), Some((2560, 1080)));
+        assert_eq!(parse_output("5120x1440"), Some((5120, 1440)));
+        assert_eq!(parse_output("5120x2160"), Some((5120, 2160)));
+        assert_eq!(parse_output("1921x1080"), None); // odd width rejected
+        assert_eq!(parse_output("320x240"), None); // below 640x360
         assert_eq!(parse_output("1080p"), None);
+        assert!(!is_non_16_9(1920, 1080));
+        assert!(!is_non_16_9(2560, 1440));
+        assert!(!is_non_16_9(3840, 2160));
+        assert!(is_non_16_9(2560, 1600));
+        assert!(is_non_16_9(2560, 1080));
+        assert!(is_non_16_9(3440, 1440));
+        assert!(is_non_16_9(5120, 1440));
+        assert_eq!(custom_mode_code(3440, 1440).len(), CUSTOM_MODE.bytes.len());
+        assert_eq!(aspect_snap_nop(), vec![0x90; 8]);
+        assert_eq!(pool_size_code(0x0600_0000), [0xb9, 0x00, 0x00, 0x00, 0x06]);
+        assert_eq!(rt_alias_pool_code(0x4000), [0xbe, 0x00, 0x40, 0x00, 0x00]);
+        assert_eq!(rt_alias_pool_code(0x9999), [0xbe, 0x00, 0x40, 0x00, 0x00]);
         assert_eq!(parse_render_scale("0.67"), Some(0.67));
         assert_eq!(parse_render_scale("0.5"), Some(0.5));
         assert_eq!(parse_render_scale("1"), Some(1.0));

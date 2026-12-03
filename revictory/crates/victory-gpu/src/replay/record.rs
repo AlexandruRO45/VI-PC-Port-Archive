@@ -1623,6 +1623,7 @@ unsafe extern "system" fn create_heap(
             let id = r.id();
             lock(&r.heaps).insert(id, heap_of(id, &*desc));
             r.ids.set(p as usize, id);
+            r.tell_gone(&*borrow::<ID3D12Heap>(p), Gone::Heap { id, ptr: p as usize });
         }
         hr
     }
@@ -1695,6 +1696,10 @@ unsafe extern "system" fn create_placed(
                 r.problem("a heap opened from existing memory: a replay makes one like it");
                 lock(&r.heaps).insert(id, heap_of(id, &d));
                 r.ids.set(heap as usize, id);
+                // (Followed to its end: a heap opened later at the same
+                // address of ours is another one, of its own size. Taken for
+                // this one, its resources did not fit in it in a replay.)
+                r.tell_gone(&*borrow::<ID3D12Heap>(heap), Gone::Heap { id, ptr: heap as usize });
                 id
             });
             r.add(p, Place::Placed { heap, offset }, state.0, clear_of(clear));

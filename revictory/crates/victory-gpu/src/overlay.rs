@@ -20,6 +20,7 @@
 pub mod feed;
 pub mod input;
 pub(crate) mod paint;
+pub mod picker;
 #[cfg(all(test, feature = "diagnostics"))]
 mod shots;
 pub(crate) mod ui;
@@ -31,6 +32,12 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 pub(crate) fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_OVERLAY").is_none_or(|v| v != "0"))
+}
+
+/// Public check for whether the overlay is enabled (used by `XUser` to decide
+/// whether the in-game Account Picker modal can be shown).
+pub fn is_enabled() -> bool {
+    enabled()
 }
 
 /// Whether a card says what the start is doing, from the first present
@@ -101,10 +108,11 @@ pub(crate) fn menu_open() -> bool {
     enabled() && MENU.load(Relaxed)
 }
 
-/// Whether the menu has the keyboard and the mouse: the title must not get
-/// them (its window's input messages and the emulated GameInput's readings).
+/// Whether the menu or in-game Account Picker has the keyboard and the mouse:
+/// the title must not get them (its window's input messages and the emulated
+/// GameInput's readings).
 pub fn captured() -> bool {
-    MENU.load(Relaxed)
+    MENU.load(Relaxed) || picker::is_open()
 }
 
 pub(crate) fn toggle_hud() {

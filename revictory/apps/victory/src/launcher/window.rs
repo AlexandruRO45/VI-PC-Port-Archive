@@ -5,7 +5,7 @@
 //! launch dock with Play on the right.
 
 use std::ffi::c_void;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -32,13 +32,16 @@ use windows_sys::Win32::UI::Shell::{SHCreateMemStream, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::choices::{
-    CAPS, Choices, INPLACE_MODES, PROFILES, THREAD_PROFILES, extra, logical_cpus, thread_counts, threads_for,
+    CAPS, Choices, INPLACE_MODES, OUTPUT_RESOLUTIONS, PROFILES, THREAD_PROFILES, extra, logical_cpus,
+    thread_counts, threads_for,
 };
 use super::pagefile::{self, PagefileHealth, PagefileInfo};
+use super::profile_dialog;
 use super::{
     BUSY, CANCELLED_CODE, CacheHealth, Job, Progress, TITLE, cancel, detected_gpus, fmt_num, home, keep, kept,
-    probe_cache, selected_gpu, start, wide,
+    load_save_profiles, probe_cache, selected_gpu, start, wide,
 };
+use victory_hle::profiles::{self, ProfileInfo};
 use victory_shader::emit::host::{AdapterInfo, GpuVendor};
 
 /// A job is over: its exit code, and what it was.
@@ -134,6 +137,8 @@ enum What {
     FsrVersion,
     Framegen,
     FramegenVersion,
+    Resolution,
+    Ultrawide,
     Cap,
     Console,
     Borderless,
@@ -151,6 +156,12 @@ enum What {
     Defaults,
     // Game & Tools tab
     Browse,
+    SaveProfile,
+    ProfileNew,
+    ProfileDuplicate,
+    ProfileRename,
+    ProfileDelete,
+    ProfileFolder,
     Prepare,
     SkipIntro,
     Shaders,
@@ -186,22 +197,26 @@ struct Widget {
     at: [i32; 4],
 }
 
-const fn row(what: What, tab: Tab, kind: Kind, label: &'static str, y: i32, help: &'static str) -> Widget {
-    Widget { what, scope: Scope::Tab(tab), kind, label, help, at: [42, y, 640, 40] }
+const fn gfx_row(what: What, kind: Kind, label: &'static str, y: i32, help: &'static str) -> Widget {
+    Widget { what, scope: Scope::Tab(Tab::Graphics), kind, label, help, at: [42, y, 640, 36] }
 }
 
 const fn perf_row(what: What, kind: Kind, label: &'static str, y: i32, help: &'static str) -> Widget {
     Widget { what, scope: Scope::Tab(Tab::Performance), kind, label, help, at: [42, y, 640, 34] }
 }
 
+const fn tools_row(what: What, kind: Kind, label: &'static str, y: i32, help: &'static str) -> Widget {
+    Widget { what, scope: Scope::Tab(Tab::Tools), kind, label, help, at: [42, y, 640, 36] }
+}
+
 const fn button(what: What, scope: Scope, label: &'static str, at: [i32; 4], help: &'static str) -> Widget {
     Widget { what, scope, kind: Kind::Button, label, help, at }
 }
 
-const WIDGETS: [Widget; 37] = [
+const WIDGETS: [Widget; 45] = [
     // --- Global top bar ---
     Widget { what: What::TabHome, scope: Scope::Global, kind: Kind::Tab, label: "HOME", help: "Launcher home screen.", at: [331, 12, 96, 28] },
-    Widget { what: What::TabGraphics, scope: Scope::Global, kind: Kind::Tab, label: "GRAPHICS", help: "Upscaling, frame generation, frame cap, and display options.", at: [429, 12, 116, 28] },
+    Widget { what: What::TabGraphics, scope: Scope::Global, kind: Kind::Tab, label: "GRAPHICS", help: "Upscaling, frame generation, output resolution, ultrawide, and display options.", at: [429, 12, 116, 28] },
     Widget { what: What::TabPerformance, scope: Scope::Global, kind: Kind::Tab, label: "PERFORMANCE", help: "Renderer optimizations, presets, and launch overrides.", at: [547, 12, 136, 28] },
     Widget { what: What::TabTools, scope: Scope::Global, kind: Kind::Tab, label: "GAME & TOOLS", help: "Game executable location, shader translation, and pipeline warming.", at: [685, 12, 136, 28] },
     Widget { what: What::GpuSelect, scope: Scope::Global, kind: Kind::GpuPill, label: "GPU", help: "Detected GPU (NVIDIA mode is set automatically; click to switch on multi-GPU PCs). NVIDIA support is work in progress and may have bugs.", at: [838, 13, 218, 26] },
@@ -211,15 +226,17 @@ const WIDGETS: [Widget; 37] = [
     Widget { what: What::HomeSummary, scope: Scope::Tab(Tab::Home), kind: Kind::HomePill, label: "Profile", help: "Click to configure Graphics and Performance settings.", at: [266, 456, 620, 40] },
     Widget { what: What::HomePagefile, scope: Scope::Tab(Tab::Home), kind: Kind::HomePill, label: "Pagefile warning", help: "Windows pagefile is below 32 GB — click for guided or automatic setup.", at: [266, 504, 620, 34] },
     // --- Graphics tab ---
-    row(What::Fsr, Tab::Graphics, Kind::Step, "Upscaler", 104, "PC upscaler in place of the game's own (NVIDIA DLSS or AMD FSR). Lower profiles free up the graphics card, not the processor."),
-    row(What::FsrVersion, Tab::Graphics, Kind::Step, "Upscaler engine", 146, "NVIDIA DLSS (RTX GPUs via Streamline), AMD FSR 4 where supported, or AMD FSR 3.1. FSR versions can also switch in game (F1)."),
-    row(What::Framegen, Tab::Graphics, Kind::Switch, "Frame generation", 188, "Generated frames between the game's real frames (NVIDIA DLSS FG + Reflex, or AMD FSR FG). Needs a PC upscaler. Can be switched in game (F1)."),
-    row(What::FramegenVersion, Tab::Graphics, Kind::Step, "Generated by", 230, "NVIDIA DLSS Frame Generation (2x on RTX 40+, 3x/4x Multi Frame Gen on RTX 50+ with Reflex), or AMD FSR 4 / FSR 3.1."),
-    row(What::Cap, Tab::Graphics, Kind::Step, "Frame cap", 320, "The game's frame rate. Can be changed in game (F1), and is kept."),
-    row(What::Console, Tab::Graphics, Kind::Step, "Console", 362, "The console the game believes it runs on: it picks its resolution and memory by it."),
-    row(What::Borderless, Tab::Graphics, Kind::Switch, "Borderless full screen", 404, "The picture over the whole screen, without a window frame."),
-    row(What::RayTracing, Tab::Graphics, Kind::Switch, "Ray-traced lighting", 446, "The game's own ray-traced indirect light: better lit interiors, about a third slower."),
-    row(What::PcQuality, Tab::Graphics, Kind::Switch, "PC High quality preset", 488, "Applies tuned PC High quality levels (shadows, volumetrics, raymarch, water, decals, compute scratch), small-object cull 1.35, and LOD scale 0.85 for higher native FPS."),
+    gfx_row(What::Fsr, Kind::Step, "Upscaler", 84, "PC upscaler in place of the game's own (NVIDIA DLSS or AMD FSR). Lower profiles free up the graphics card, not the processor."),
+    gfx_row(What::FsrVersion, Kind::Step, "Upscaler engine", 122, "NVIDIA DLSS (RTX GPUs via Streamline), AMD FSR 4 where supported, or AMD FSR 3.1. FSR versions can also switch in game (F1)."),
+    gfx_row(What::Framegen, Kind::Switch, "Frame generation", 160, "Generated frames between the game's real frames (NVIDIA DLSS FG + Reflex, or AMD FSR FG). Needs a PC upscaler. Can be switched in game (F1)."),
+    gfx_row(What::FramegenVersion, Kind::Step, "Generated by", 198, "NVIDIA DLSS Frame Generation (2x on RTX 40+, 3x/4x Multi Frame Gen on RTX 50+ with Reflex), or AMD FSR 4 / FSR 3.1."),
+    gfx_row(What::Resolution, Kind::Step, "Output resolution", 272, "Game presentation resolution (default 4K, native monitor, 16:9, 16:10, 21:9, or 32:9). Lower resolutions reduce GPU load; non-16:9 modes automatically enable the Hor+ ultrawide patch."),
+    gfx_row(What::Ultrawide, Kind::Switch, "Ultrawide aspect patch", 310, "Removes the console 16:9 aspect-ratio snap so the camera renders true Hor+ perspective for 16:10, 21:9, and 32:9 displays without stretching."),
+    gfx_row(What::Cap, Kind::Step, "Frame cap", 348, "The game's frame rate. Can be changed in game (F1), and is kept."),
+    gfx_row(What::Console, Kind::Step, "Console", 386, "The console the game believes it runs on: it picks its resolution and memory by it."),
+    gfx_row(What::Borderless, Kind::Switch, "Borderless full screen", 424, "The picture over the whole screen, without a window frame."),
+    gfx_row(What::RayTracing, Kind::Switch, "Ray-traced lighting", 462, "The game's own ray-traced indirect light: better lit interiors, about a third slower."),
+    gfx_row(What::PcQuality, Kind::Switch, "PC High quality preset", 500, "Applies tuned PC High quality levels (shadows, volumetrics, raymarch, water, decals, compute scratch), small-object cull 1.35, and LOD scale 0.85 for higher native FPS."),
     // --- Performance tab ---
     perf_row(What::Fast, Kind::Switch, "Fast renderer", 84, "The renderer settings measured to save time. Recommended."),
     perf_row(What::Stream, Kind::Switch, "Larger streaming limits", 119, "The game's streaming limits raised from the console's. Recommended."),
@@ -231,14 +248,20 @@ const WIDGETS: [Widget; 37] = [
     button(What::Safe, Scope::Tab(Tab::Performance), "SAFE SETTINGS", [42, 370, 312, 36], "Turns the newer, faster ways off: the first thing to try when something is wrong."),
     button(What::Defaults, Scope::Tab(Tab::Performance), "RESTORE DEFAULTS", [370, 370, 312, 36], "Everything as it is recommended for your GPU. The game's place stays."),
     // --- Game & Tools tab ---
-    button(What::Browse, Scope::Tab(Tab::Tools), "BROWSE", [572, 106, 110, 40], "Where the game is. Found by itself if this program is in the game's folder."),
-    row(What::Prepare, Tab::Tools, Kind::Switch, "Translate and warm before playing", 198, "Does both before every start. Quick when there is nothing new."),
-    row(What::SkipIntro, Tab::Tools, Kind::Switch, "Skip starting intro", 240, "Skips only the game's 4K startup intro movie. In-game cutscenes, TVs, phone calls, and menu backgrounds still play normally."),
-    button(What::Shaders, Scope::Tab(Tab::Tools), "TRANSLATE", [42, 336, 204, 42], "Translates the game's shaders ahead of time. Once after each update; may take a while."),
-    button(What::Warm, Scope::Tab(Tab::Tools), "WARM USED", [260, 336, 204, 42], "Compiles what you have met so far, so it does not stutter next time."),
-    button(What::WarmAll, Scope::Tab(Tab::Tools), "WARM ALL", [478, 336, 204, 42], "Compiles everything ever recorded. Long the first time; goes on where it was stopped."),
-    button(What::ToolsLogs, Scope::Tab(Tab::Tools), "OPEN LOGS FOLDER", [42, 438, 240, 40], "Opens the folder where run logs and launcher output are kept."),
-    button(What::ToolsPagefile, Scope::Tab(Tab::Tools), "PAGEFILE SETUP", [294, 438, 240, 40], "Checks your Windows pagefile (32 GB+ recommended to prevent 1.5s streaming stutter spikes and out-of-memory crashes) and helps configure it automatically or manually."),
+    button(What::Browse, Scope::Tab(Tab::Tools), "BROWSE", [572, 84, 110, 36], "Where the game is. Found by itself if this program is in the game's folder."),
+    tools_row(What::SaveProfile, Kind::Step, "Save profile", 158, "Separate save-game profiles for playthroughs and testing. Default keeps your existing saves untouched; also switchable in-game via Account Picker (Y)."),
+    button(What::ProfileNew, Scope::Tab(Tab::Tools), "NEW PROFILE", [42, 200, 122, 34], "Creates a new isolated save profile (empty for a fresh save, or copied from the active profile)."),
+    button(What::ProfileDuplicate, Scope::Tab(Tab::Tools), "DUPLICATE", [171, 200, 122, 34], "Copies the active profile's saves into a new profile so you can test or branch safely."),
+    button(What::ProfileRename, Scope::Tab(Tab::Tools), "RENAME", [300, 200, 122, 34], "Renames the selected custom save profile without losing its saves. The Default profile is protected."),
+    button(What::ProfileDelete, Scope::Tab(Tab::Tools), "DELETE", [429, 200, 122, 34], "Deletes the selected custom save profile. The Default profile is protected and cannot be deleted."),
+    button(What::ProfileFolder, Scope::Tab(Tab::Tools), "OPEN FOLDER", [558, 200, 124, 34], "Opens the active save profile's folder in Explorer."),
+    tools_row(What::Prepare, Kind::Switch, "Translate and warm before playing", 272, "Does both before every start. Quick when there is nothing new."),
+    tools_row(What::SkipIntro, Kind::Switch, "Skip starting intro", 310, "Skips only the game's 4K startup intro movie. In-game cutscenes, TVs, phone calls, and menu backgrounds still play normally."),
+    button(What::Shaders, Scope::Tab(Tab::Tools), "TRANSLATE", [42, 388, 204, 38], "Translates the game's shaders ahead of time. Once after each update; may take a while."),
+    button(What::Warm, Scope::Tab(Tab::Tools), "WARM USED", [260, 388, 204, 38], "Compiles what you have met so far, so it does not stutter next time."),
+    button(What::WarmAll, Scope::Tab(Tab::Tools), "WARM ALL", [478, 388, 204, 38], "Compiles everything ever recorded. Long the first time; goes on where it was stopped."),
+    button(What::ToolsLogs, Scope::Tab(Tab::Tools), "OPEN LOGS FOLDER", [42, 470, 240, 36], "Opens the folder where run logs and launcher output are kept."),
+    button(What::ToolsPagefile, Scope::Tab(Tab::Tools), "PAGEFILE SETUP", [294, 470, 240, 36], "Checks your Windows pagefile (32 GB+ recommended to prevent 1.5s streaming stutter spikes and out-of-memory crashes) and helps configure it automatically or manually."),
     // --- Global bottom bar ---
     Widget { what: What::StatusArea, scope: Scope::Global, kind: Kind::BottomLink, label: "System status", help: "Click to open Game & Tools or locate the game executable.", at: [28, 572, 850, 64] },
     button(What::Play, Scope::Global, "PLAY", [896, 578, 228, 52], "Starts the game once warm; when showing WARM FIRST, click to translate shaders and warm used pipelines."),
@@ -299,6 +322,8 @@ struct State {
     gpu: Option<AdapterInfo>,
     gpus: Vec<AdapterInfo>,
     pagefile: PagefileInfo,
+    title_data_dir: Option<PathBuf>,
+    profiles: Vec<ProfileInfo>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -322,11 +347,60 @@ fn first_inspectable(tab: Tab) -> Option<usize> {
     })
 }
 
+fn upscaler_render_size(profile_idx: usize, (w, h): (u32, u32)) -> Option<(u32, u32)> {
+    let scale: f32 = match profile_idx {
+        1 => 2.0 / 3.0,
+        2 => 1.0 / 1.7,
+        3 => 0.5,
+        _ => return None,
+    };
+    Some(((w as f32 * scale) as u32, (h as f32 * scale) as u32))
+}
+
+fn aspect_label(w: u32, h: u32) -> &'static str {
+    let ratio = w as f64 / h.max(1) as f64;
+    if (ratio - 16.0 / 9.0).abs() < 0.03 {
+        "16:9 Standard"
+    } else if (ratio - 16.0 / 10.0).abs() < 0.03 {
+        "16:10 Widescreen"
+    } else if (ratio - 21.0 / 9.0).abs() < 0.12 {
+        "21:9 Ultrawide"
+    } else if (ratio - 32.0 / 9.0).abs() < 0.15 {
+        "32:9 Super Ultrawide"
+    } else if ratio > 16.0 / 9.0 {
+        "Ultrawide"
+    } else {
+        "Custom"
+    }
+}
+
 /// The texts a [`Kind::Step`] goes through, and which is shown.
 fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
+    values_for(what, c, &[])
+}
+
+fn values_for(what: What, c: &Choices, save_profiles: &[ProfileInfo]) -> (Vec<String>, usize) {
     let fixed = |names: &[&str], at: usize| (names.iter().map(|n| (*n).to_owned()).collect(), at);
     match what {
-        What::Fsr => fixed(&PROFILES.map(|(_, name)| name), c.fsr),
+        What::Fsr => {
+            let out = c.effective_output();
+            if out == (3840, 2160) {
+                fixed(&PROFILES.map(|(_, name)| name), c.fsr)
+            } else {
+                let (w, h) = out;
+                let names = PROFILES
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (_, fallback))| match (i, upscaler_render_size(i, out)) {
+                        (1, Some((rw, rh))) => format!("Quality ({rw}\u{00d7}{rh} \u{2192} {w}\u{00d7}{h})"),
+                        (2, Some((rw, rh))) => format!("Balanced ({rw}\u{00d7}{rh} \u{2192} {w}\u{00d7}{h})"),
+                        (3, Some((rw, rh))) => format!("Performance ({rw}\u{00d7}{rh} \u{2192} {w}\u{00d7}{h})"),
+                        _ => (*fallback).to_owned(),
+                    })
+                    .collect();
+                (names, c.fsr.min(PROFILES.len() - 1))
+            }
+        }
         What::FsrVersion => fixed(
             &["FSR 4", "FSR 3.1", "NVIDIA DLSS"],
             if c.dlss { 2 } else { usize::from(!c.fsr4) },
@@ -340,6 +414,35 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
                 _ => usize::from(c.framegen_3),
             },
         ),
+        What::Resolution => {
+            let mut names: Vec<String> = OUTPUT_RESOLUTIONS
+                .iter()
+                .map(|(k, label)| {
+                    if *k == "native"
+                        && let Some((mw, mh)) = victory_loader::resolution::primary_monitor_size()
+                    {
+                        format!("Native ({mw}\u{00d7}{mh})")
+                    } else {
+                        (*label).to_owned()
+                    }
+                })
+                .collect();
+            let cur = c.output.trim();
+            let at = if cur.is_empty() || cur.eq_ignore_ascii_case("3840x2160") {
+                0
+            } else if cur.eq_ignore_ascii_case("auto") {
+                1
+            } else if let Some(pos) = OUTPUT_RESOLUTIONS
+                .iter()
+                .position(|(k, _)| !k.is_empty() && k.eq_ignore_ascii_case(cur))
+            {
+                pos
+            } else {
+                names.push(format!("{cur} (Custom)"));
+                names.len() - 1
+            };
+            (names, at)
+        }
         What::Console => fixed(&["Xbox Series X", "Xbox Series S"], usize::from(c.series_s)),
         What::Inplace => fixed(&INPLACE_MODES, usize::from(c.inplace.min(2))),
         What::Threads => {
@@ -353,6 +456,27 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
                 })
                 .collect();
             (names, c.threads.min(THREAD_PROFILES.len() - 1))
+        }
+        What::SaveProfile => {
+            if save_profiles.is_empty() {
+                return (vec!["Default (Player)".to_owned()], 0);
+            }
+            let names: Vec<String> = save_profiles
+                .iter()
+                .map(|p| {
+                    if p.is_default {
+                        format!("{} ({})", p.name, p.gamertag)
+                    } else {
+                        p.name.clone()
+                    }
+                })
+                .collect();
+            let active = profiles::display_name(&c.save_profile);
+            let at = save_profiles
+                .iter()
+                .position(|p| p.name.eq_ignore_ascii_case(&active))
+                .unwrap_or(0);
+            (names, at)
         }
         What::Cap => {
             let near = |v: &str| matches!((v.parse::<f64>(), c.cap.parse::<f64>()), (Result::Ok(a), Result::Ok(b)) if (a - b).abs() < 0.05);
@@ -372,7 +496,12 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
     }
 }
 
+#[cfg(test)]
 fn choose(what: What, at: usize, c: &mut Choices) {
+    choose_for(what, at, c, &[]);
+}
+
+fn choose_for(what: What, at: usize, c: &mut Choices, save_profiles: &[ProfileInfo]) {
     match what {
         What::Fsr => c.fsr = at.min(PROFILES.len() - 1),
         What::FsrVersion => match at {
@@ -405,9 +534,21 @@ fn choose(what: What, at: usize, c: &mut Choices) {
             }
             _ => {}
         },
+        What::Resolution => {
+            if let Some((key, _)) = OUTPUT_RESOLUTIONS.get(at) {
+                c.output = (*key).to_owned();
+                let (w, h) = c.effective_output();
+                c.ultrawide = victory_loader::resolution::is_non_16_9(w, h);
+            }
+        }
         What::Console => c.series_s = at == 1,
         What::Inplace => c.inplace = at.min(2) as u8,
         What::Threads => c.threads = at.min(THREAD_PROFILES.len() - 1),
+        What::SaveProfile => {
+            if let Some(p) = save_profiles.get(at) {
+                c.save_profile = if p.is_default { String::new() } else { p.name.clone() };
+            }
+        }
         What::Cap => {
             if let Some((v, _)) = CAPS.get(at) {
                 c.cap = (*v).to_owned();
@@ -417,9 +558,18 @@ fn choose(what: What, at: usize, c: &mut Choices) {
     }
 }
 
+fn active_profile<'a>(c: &Choices, save_profiles: &'a [ProfileInfo]) -> Option<&'a ProfileInfo> {
+    let want = profiles::display_name(&c.save_profile);
+    save_profiles
+        .iter()
+        .find(|p| p.name.eq_ignore_ascii_case(&want))
+        .or_else(|| save_profiles.first())
+}
+
 fn switch_of(what: What, c: &mut Choices) -> Option<&mut bool> {
     Some(match what {
         What::Framegen => &mut c.framegen,
+        What::Ultrawide => &mut c.ultrawide,
         What::Borderless => &mut c.borderless,
         What::RayTracing => &mut c.ray_tracing,
         What::PcQuality => &mut c.pc_quality,
@@ -444,6 +594,8 @@ fn usable(what: What, c: &Choices, cache: CacheHealth, has_progress: bool) -> bo
         What::FramegenVersion => !c.series_s && c.fsr != 0 && c.framegen,
         What::Threads => c.fast,
         What::GpuSelect => !BUSY.load(Ordering::Acquire),
+        What::SaveProfile | What::ProfileNew | What::ProfileDuplicate => !BUSY.load(Ordering::Acquire),
+        What::ProfileRename | What::ProfileDelete => !BUSY.load(Ordering::Acquire) && !profiles::is_default_name(&c.save_profile),
         What::Play => (!BUSY.load(Ordering::Acquire) && !matches!(cache, CacheHealth::Checking)) || has_progress,
         What::Shaders | What::Warm | What::WarmAll => !BUSY.load(Ordering::Acquire),
         _ => true,
@@ -529,6 +681,21 @@ fn short_profile_summary(c: &Choices) -> String {
             _ => "FRAME GEN".into(),
         });
     }
+    let (out_w, out_h) = c.effective_output();
+    let custom_out = !c.output.trim().is_empty() && (out_w, out_h) != (3840, 2160);
+    let non_16_9 = victory_loader::resolution::is_non_16_9(out_w, out_h);
+    if custom_out {
+        let res_tag = match (out_w, out_h) {
+            (1280, 720) => "720P".into(),
+            (1920, 1080) => "1080P".into(),
+            (2560, 1440) => "1440P".into(),
+            _ if non_16_9 => format!("{out_w}\u{00d7}{out_h} UW"),
+            _ => format!("{out_w}\u{00d7}{out_h}"),
+        };
+        parts.push(res_tag);
+    } else if c.ultrawide {
+        parts.push("ULTRAWIDE".into());
+    }
     let (caps, cap_i) = values(What::Cap, c);
     if let Some(cap) = caps.get(cap_i) {
         parts.push(cap.to_ascii_uppercase());
@@ -538,6 +705,9 @@ fn short_profile_summary(c: &Choices) -> String {
     }
     if c.nvidia {
         parts.push("NVIDIA".into());
+    }
+    if !profiles::is_default_name(&c.save_profile) {
+        parts.push(format!("SAVE: {}", c.save_profile.trim().to_ascii_uppercase()));
     }
     parts.push(if c.safe() { "SAFE MODE".into() } else { "FAST".into() });
     parts.join("  \u{00b7}  ")
@@ -987,6 +1157,35 @@ fn draw_inspector(c: &Canvas, s: &State, active_idx: Option<usize>) {
                 meta.push(("IN-GAME SYNC", "Shared with F1 menu".into(), ROSE));
             }
         }
+        What::Resolution | What::Ultrawide => {
+            let (out_w, out_h) = s.choices.effective_output();
+            let non_16_9 = victory_loader::resolution::is_non_16_9(out_w, out_h);
+            let uw_active = s.choices.ultrawide || non_16_9;
+            meta.push(("OUTPUT", format!("{out_w}\u{00d7}{out_h}"), INK));
+            meta.push((
+                "ASPECT RATIO",
+                format!("{} ({:.2}:1)", aspect_label(out_w, out_h), out_w as f64 / out_h.max(1) as f64),
+                if non_16_9 { ROSE } else { SUBTEXT },
+            ));
+            meta.push((
+                "HOR+ PATCH",
+                if uw_active {
+                    if non_16_9 { "Active (auto)".into() } else { "Active".into() }
+                } else {
+                    "Off (16:9 stock)".into()
+                },
+                if uw_active { TEAL } else { DIM },
+            ));
+            if let Some((mw, mh)) = victory_loader::resolution::primary_monitor_size() {
+                meta.push(("PRIMARY MONITOR", format!("{mw}\u{00d7}{mh}"), SUBTEXT));
+            }
+            if !s.choices.series_s
+                && let Some((rw, rh)) = upscaler_render_size(s.choices.fsr, (out_w, out_h))
+            {
+                meta.push(("RENDER TARGET", format!("{rw}\u{00d7}{rh}"), TEAL));
+            }
+            meta.push(("SHADER CACHE", "No rebuild needed".into(), TEAL));
+        }
         What::Cap => {
             meta.push(("IN-GAME SYNC", "Shared with F1 menu".into(), ROSE));
         }
@@ -1020,6 +1219,39 @@ fn draw_inspector(c: &Canvas, s: &State, active_idx: Option<usize>) {
             let (thin, wide) = thread_counts(s.choices.threads);
             meta.push(("DETECTED CPUS", format!("{cpus} logical threads"), SUBTEXT));
             meta.push(("ACTIVE POOL", if s.choices.fast { format!("{thin} thin \u{00b7} {wide} wide") } else { "Safe mode (default)".into() }, if s.choices.fast { TEAL } else { DIM }));
+        }
+        What::SaveProfile
+        | What::ProfileNew
+        | What::ProfileDuplicate
+        | What::ProfileRename
+        | What::ProfileDelete
+        | What::ProfileFolder => {
+            if let Some(p) = active_profile(&s.choices, &s.profiles) {
+                meta.push(("ACTIVE PROFILE", p.name.clone(), if p.is_default { TEAL } else { ROSE }));
+                meta.push(("IN-GAME NAME", p.gamertag.clone(), INK));
+                meta.push((
+                    "STORAGE",
+                    if p.is_default {
+                        "Legacy saves/ (protected)".into()
+                    } else {
+                        "Isolated save-profiles/".into()
+                    },
+                    if p.is_default { TEAL } else { SUBTEXT },
+                ));
+                let data_text = if p.files == 0 {
+                    "Empty (new game)".into()
+                } else {
+                    format!(
+                        "{} \u{00b7} {} file{}",
+                        profiles::format_size(p.bytes),
+                        p.files,
+                        if p.files == 1 { "" } else { "s" }
+                    )
+                };
+                meta.push(("SAVE DATA", data_text, SUBTEXT));
+            }
+            meta.push(("PROFILES", format!("{} available", s.profiles.len().max(1)), SUBTEXT));
+            meta.push(("IN-GAME SWITCH", "Account Picker (Y)".into(), ROSE));
         }
         What::SkipIntro => {
             meta.push(("SCOPE", "Startup intro only (4K)".into(), TEAL));
@@ -1078,7 +1310,7 @@ fn draw_inspector(c: &Canvas, s: &State, active_idx: Option<usize>) {
     }
 
     if wgt.kind == Kind::Step {
-        let (all, at) = values(wgt.what, &s.choices);
+        let (all, at) = values_for(wgt.what, &s.choices, &s.profiles);
         if let Some(cur) = all.get(at) {
             meta.push(("CURRENT", cur.clone(), INK));
         }
@@ -1112,8 +1344,8 @@ fn draw_settings_stage(c: &Canvas, s: &State) {
     // Section headings & native EDIT frames per tab.
     match s.tab {
         Tab::Graphics => {
-            c.text("UPSCALING & FRAME GENERATION", [42, 74, 640, 22], 13, 700, INK, LINE);
-            c.text("DISPLAY & CONSOLE", [42, 290, 640, 22], 13, 700, INK, LINE);
+            c.text("UPSCALING & FRAME GENERATION", [42, 60, 640, 20], 13, 700, INK, LINE);
+            c.text("DISPLAY & CONSOLE", [42, 248, 640, 20], 13, 700, INK, LINE);
         }
         Tab::Performance => {
             c.text("RENDERER & STREAMING", [42, 62, 640, 20], 13, 700, INK, LINE);
@@ -1138,14 +1370,26 @@ fn draw_settings_stage(c: &Canvas, s: &State) {
             }
         }
         Tab::Tools => {
-            c.text("GAME EXECUTABLE", [42, 74, 640, 22], 13, 700, INK, LINE);
-            c.round_argb([42, 106, 518, 40], 3, 0xff00_0000 | FIELD_RGB);
-            c.stroke_round_argb([42, 106, 518, 40], 3, 1.0, BORDER_CRISP_ARGB);
-            c.text("BEFORE PLAYING", [42, 170, 640, 22], 13, 700, INK, LINE);
-            c.text("SHADERS & PIPELINE CACHE", [42, 306, 260, 22], 13, 700, INK, LINE);
+            c.text("GAME EXECUTABLE", [42, 60, 640, 20], 13, 700, INK, LINE);
+            c.round_argb([42, 84, 518, 36], 3, 0xff00_0000 | FIELD_RGB);
+            c.stroke_round_argb([42, 84, 518, 36], 3, 1.0, BORDER_CRISP_ARGB);
+            c.text("SAVE PROFILES", [42, 134, 240, 20], 13, 700, INK, LINE);
+            let prof_summary = match active_profile(&s.choices, &s.profiles) {
+                Some(p) => format!(
+                    "{} profile{}  \u{00b7}  {}",
+                    s.profiles.len(),
+                    if s.profiles.len() == 1 { "" } else { "s" },
+                    profiles::format_size(p.bytes)
+                ),
+                None => "1 profile".to_owned(),
+            };
+            let prof_col = if profiles::is_default_name(&s.choices.save_profile) { TEAL } else { ROSE };
+            c.text(&prof_summary, [286, 134, 396, 20], 12, 600, prof_col, LINE | DT_RIGHT);
+            c.text("BEFORE PLAYING", [42, 248, 640, 20], 13, 700, INK, LINE);
+            c.text("SHADERS & PIPELINE CACHE", [42, 362, 260, 20], 13, 700, INK, LINE);
             let (summary, scol) = cache_summary(s.cache);
-            c.text(&summary, [306, 306, 376, 22], 12, 600, scol, LINE | DT_RIGHT);
-            c.text("DIAGNOSTICS", [42, 408, 640, 22], 13, 700, INK, LINE);
+            c.text(&summary, [306, 362, 376, 20], 12, 600, scol, LINE | DT_RIGHT);
+            c.text("DIAGNOSTICS", [42, 444, 640, 20], 13, 700, INK, LINE);
         }
         Tab::Home => return,
     }
@@ -1184,7 +1428,7 @@ fn draw_settings_stage(c: &Canvas, s: &State) {
                 };
                 c.text(w.label, [x + 12, y, 210, h], 14, if highlighted { 600 } else { 400 }, label_col, LINE);
 
-                let (all, at) = values(w.what, &s.choices);
+                let (all, at) = values_for(w.what, &s.choices, &s.profiles);
                 let value = all.get(at).map_or("", String::as_str);
                 let count = format!("{} / {}", at + 1, all.len().max(1));
 
@@ -1349,28 +1593,41 @@ fn draw_bottom_bar(c: &Canvas, s: &State) {
                 gpu_accent(s.gpu.as_ref())
             };
             let gpu_badge = (gpu_label, gpu_col, if gpu_label.len() > 4 { 66 } else { 52 });
-            let mut badges: Vec<(&str, u32, i32)> = vec![
-                cache_badge,
-                if s.choices.safe() { ("SAFE MODE", AMBER, 80) } else { ("FAST MODE", TEAL, 80) },
-                if s.choices.prepare {
-                    ("AUTO-WARM", ROSE, 84)
-                } else if s.choices.log {
-                    ("LOGS ON", SUBTEXT, 68)
+            let mut badges: Vec<(String, u32, i32)> = vec![
+                (cache_badge.0.to_owned(), cache_badge.1, cache_badge.2),
+                if s.choices.safe() {
+                    ("SAFE MODE".to_owned(), AMBER, 80)
                 } else {
-                    ("LOGS OFF", FAINT, 72)
+                    ("FAST MODE".to_owned(), TEAL, 80)
                 },
-                gpu_badge,
+                if s.choices.prepare {
+                    ("AUTO-WARM".to_owned(), ROSE, 84)
+                } else if s.choices.log {
+                    ("LOGS ON".to_owned(), SUBTEXT, 68)
+                } else {
+                    ("LOGS OFF".to_owned(), FAINT, 72)
+                },
+                (gpu_badge.0.to_owned(), gpu_badge.1, gpu_badge.2),
             ];
+            if !profiles::is_default_name(&s.choices.save_profile) {
+                let mut label = format!("SAVE: {}", s.choices.save_profile.trim().to_ascii_uppercase());
+                if label.len() > 18 {
+                    label.truncate(17);
+                    label.push('\u{2026}');
+                }
+                let bw = (label.len() as i32 * 6 + 18).clamp(76, 138);
+                badges.push((label, ROSE, bw));
+            }
             match s.pagefile.health() {
-                PagefileHealth::Low => badges.push(("PAGEFILE <32GB", AMBER, 108)),
-                PagefileHealth::PendingReboot => badges.push(("REBOOT NEEDED", AMBER, 106)),
+                PagefileHealth::Low => badges.push(("PAGEFILE <32GB".to_owned(), AMBER, 108)),
+                PagefileHealth::PendingReboot => badges.push(("REBOOT NEEDED".to_owned(), AMBER, 106)),
                 PagefileHealth::Ok => {}
             }
             for (label, col, bw) in badges {
                 let chip = [cx, row1_y + 1, bw, 20];
                 c.round_argb(chip, 3, 0x2200_0000 | col);
                 c.stroke_round_argb(chip, 3, 1.0, 0x5500_0000 | col);
-                c.text(label, chip, 10, 700, col, LINE | DT_CENTER);
+                c.text(&label, chip, 10, 700, col, LINE | DT_CENTER);
                 cx += bw + 8;
             }
 
@@ -1671,6 +1928,7 @@ fn browse(window: HWND) {
                 s.status = "Ready.".to_owned();
             }
         });
+        refresh_profiles(window);
         again(window);
     }
 }
@@ -1797,12 +2055,28 @@ fn pressed(window: HWND, n: usize, x: i32, back: bool) {
             // Clicking the left arrow (`‹`) steps back; clicking the right arrow (`›`) or value steps forward.
             let left_arrow = x >= w.at[0] + w.at[2] - 50 && x < w.at[0] + w.at[2] - 26;
             let back = back || left_arrow;
-            with(|s| {
+            let save_now = with(|s| {
                 s.selected = Some(n);
-                let (all, at) = values(w.what, &s.choices);
+                let (all, at) = values_for(w.what, &s.choices, &s.profiles);
                 let len = all.len().max(1);
-                choose(w.what, if back { (at + len - 1) % len } else { (at + 1) % len }, &mut s.choices);
-            });
+                choose_for(
+                    w.what,
+                    if back { (at + len - 1) % len } else { (at + 1) % len },
+                    &mut s.choices,
+                    &s.profiles,
+                );
+                if w.what == What::SaveProfile {
+                    let active = profiles::display_name(&s.choices.save_profile);
+                    s.status = format!("Active save profile: {active}");
+                    Some(s.choices.clone())
+                } else {
+                    None
+                }
+            })
+            .flatten();
+            if let Some(c) = save_now {
+                let _ = keep(&c);
+            }
         }
         Kind::Switch => {
             with(|s| {
@@ -1820,19 +2094,12 @@ fn pressed(window: HWND, n: usize, x: i32, back: bool) {
     again(window);
 }
 
-fn open_logs_folder(window: HWND) {
-    let logs = match home() {
-        Result::Ok(h) => h.join("logs"),
-        Err(e) => {
-            say(window, &format!("Could not locate the logs folder: {e:#}"));
-            return;
-        }
-    };
-    if let Err(e) = std::fs::create_dir_all(&logs) {
-        say(window, &format!("Could not create logs folder {}: {e:#}", logs.display()));
+fn open_folder_in_explorer(window: HWND, dir: &Path, label: &str) {
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        say(window, &format!("Could not create {label} folder {}: {e:#}", dir.display()));
         return;
     }
-    let path = logs.to_string_lossy().replace('/', "\\");
+    let path = dir.to_string_lossy().replace('/', "\\");
     let path = path.strip_prefix(r"\\?\").unwrap_or(&path);
     let verb = wide("open");
     let target = wide(path);
@@ -1842,22 +2109,276 @@ fn open_logs_folder(window: HWND) {
         ShellExecuteW(window, verb.as_ptr(), target.as_ptr(), null(), null(), SW_SHOWNORMAL) as isize
     };
     if rc > 32 {
-        status(window, &format!("Opened logs folder: {path}"));
+        status(window, &format!("Opened {label} folder: {path}"));
         return;
     }
     match std::process::Command::new("explorer.exe").arg(path).spawn() {
-        Result::Ok(_) => status(window, &format!("Opened logs folder: {path}")),
-        Err(e) => say(window, &format!("Could not open logs folder ({path}): ShellExecuteW={rc}, explorer={e}")),
+        Result::Ok(_) => status(window, &format!("Opened {label} folder: {path}")),
+        Err(e) => say(window, &format!("Could not open {label} folder ({path}): ShellExecuteW={rc}, explorer={e}")),
     }
+}
+
+fn open_logs_folder(window: HWND) {
+    let logs = match home() {
+        Result::Ok(h) => h.join("logs"),
+        Err(e) => {
+            say(window, &format!("Could not locate the logs folder: {e:#}"));
+            return;
+        }
+    };
+    open_folder_in_explorer(window, &logs, "logs");
+}
+
+fn refresh_profiles(window: HWND) {
+    let exe = with(|s| s.choices.exe.clone()).unwrap_or_default();
+    let (title_dir, list) = load_save_profiles(&exe);
+    with(|s| {
+        s.title_data_dir = title_dir;
+        // If the previously selected custom profile no longer exists on disk, fall back to Default.
+        if !profiles::is_default_name(&s.choices.save_profile)
+            && !list.iter().any(|p| p.name.eq_ignore_ascii_case(&s.choices.save_profile))
+        {
+            s.choices.save_profile.clear();
+        }
+        s.profiles = list;
+    });
+    again(window);
+}
+
+fn require_title_data_dir(window: HWND) -> Option<PathBuf> {
+    refresh_profiles(window);
+    let dir = with(|s| s.title_data_dir.clone()).flatten();
+    if dir.is_none() {
+        say(
+            window,
+            &format!("Locate {TITLE} first so ReVIctory knows which title's save folder to manage."),
+        );
+    }
+    dir
+}
+
+fn create_save_profile(window: HWND, duplicate: bool) {
+    let Some(title_dir) = require_title_data_dir(window) else { return };
+    let (existing, active_name) = with(|s| {
+        let names = s.profiles.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+        let active = profiles::display_name(&s.choices.save_profile);
+        (names, active)
+    })
+    .unwrap_or_else(|| (Vec::new(), profiles::DEFAULT_NAME.to_owned()));
+
+    let (title, subtitle, initial, copy_label, copy_default) = if duplicate {
+        let suggested = {
+            let base = if active_name.len() + 5 <= profiles::MAX_NAME_LEN {
+                format!("{active_name} Copy")
+            } else {
+                "Profile Copy".to_owned()
+            };
+            if existing.iter().any(|p| p.eq_ignore_ascii_case(&base)) {
+                String::new()
+            } else {
+                base
+            }
+        };
+        (
+            "Duplicate Save Profile",
+            format!("Copy all saves from \"{active_name}\" into a new profile:"),
+            suggested,
+            None,
+            true,
+        )
+    } else {
+        (
+            "New Save Profile",
+            "Create a separate save profile (Default saves stay untouched):".to_owned(),
+            String::new(),
+            Some(format!("Copy current saves from \"{active_name}\"")),
+            false,
+        )
+    };
+
+    let Some(res) = profile_dialog::prompt(
+        window,
+        title,
+        &subtitle,
+        &initial,
+        existing,
+        copy_label.as_deref(),
+        copy_default,
+        "Create",
+    ) else {
+        return;
+    };
+
+    let copy_from = (duplicate || res.copy_current).then_some(active_name.as_str());
+    match profiles::create(&title_dir, &res.name, copy_from) {
+        Result::Ok(created) => {
+            let saved = with(|s| {
+                s.choices.save_profile = created.name.clone();
+                s.status = if copy_from.is_some() {
+                    format!("Created \"{}\" (copied from \"{active_name}\").", created.name)
+                } else {
+                    format!("Created empty save profile \"{}\".", created.name)
+                };
+                s.choices.clone()
+            });
+            refresh_profiles(window);
+            if let Some(c) = saved {
+                let _ = keep(&c);
+            }
+        }
+        Err(e) => say(window, &e),
+    }
+}
+
+fn rename_save_profile(window: HWND) {
+    let Some(title_dir) = require_title_data_dir(window) else { return };
+    let (active_name, existing) = with(|s| {
+        let active = profiles::display_name(&s.choices.save_profile);
+        let others: Vec<String> = s
+            .profiles
+            .iter()
+            .filter(|p| !p.name.eq_ignore_ascii_case(&active))
+            .map(|p| p.name.clone())
+            .collect();
+        (active, others)
+    })
+    .unwrap_or_else(|| (profiles::DEFAULT_NAME.to_owned(), Vec::new()));
+
+    if profiles::is_default_name(&active_name) {
+        say(window, "The Default profile is protected and cannot be renamed.");
+        return;
+    }
+
+    let subtitle = format!("Enter a new name for save profile \"{active_name}\":");
+    let Some(res) = profile_dialog::prompt(
+        window,
+        "Rename Save Profile",
+        &subtitle,
+        &active_name,
+        existing,
+        None,
+        false,
+        "Rename",
+    ) else {
+        return;
+    };
+
+    if res.name == active_name {
+        return;
+    }
+
+    match profiles::rename(&title_dir, &active_name, &res.name) {
+        Result::Ok(renamed) => {
+            let saved = with(|s| {
+                s.choices.save_profile = renamed.name.clone();
+                s.status = format!("Renamed save profile \"{active_name}\" to \"{}\".", renamed.name);
+                s.choices.clone()
+            });
+            refresh_profiles(window);
+            if let Some(c) = saved {
+                let _ = keep(&c);
+            }
+        }
+        Err(e) => say(window, &e),
+    }
+}
+
+fn delete_save_profile(window: HWND) {
+    let Some(title_dir) = require_title_data_dir(window) else { return };
+    let (active_name, detail) = with(|s| {
+        let name = profiles::display_name(&s.choices.save_profile);
+        let detail = active_profile(&s.choices, &s.profiles).map(|p| {
+            if p.files == 0 {
+                "empty".to_owned()
+            } else {
+                format!("{}, {} files", profiles::format_size(p.bytes), p.files)
+            }
+        });
+        (name, detail.unwrap_or_default())
+    })
+    .unwrap_or_else(|| (profiles::DEFAULT_NAME.to_owned(), String::new()));
+
+    if profiles::is_default_name(&active_name) {
+        say(window, "The Default profile is protected and cannot be deleted.");
+        return;
+    }
+
+    let prompt = format!(
+        "Permanently delete save profile \"{active_name}\" ({detail})?\n\n\
+         Your Default saves and all other profiles will not be affected."
+    );
+    // SAFETY: standard Win32 Yes/No confirmation box over our window.
+    let answer = unsafe {
+        MessageBoxW(
+            window,
+            wide(&prompt).as_ptr(),
+            wide("Delete Save Profile").as_ptr(),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        )
+    };
+    if answer != IDYES {
+        return;
+    }
+
+    match profiles::delete(&title_dir, &active_name) {
+        Result::Ok(()) => {
+            let saved = with(|s| {
+                s.choices.save_profile.clear();
+                s.status = format!("Deleted save profile \"{active_name}\". Switched to Default.");
+                s.choices.clone()
+            });
+            refresh_profiles(window);
+            if let Some(c) = saved {
+                let _ = keep(&c);
+            }
+        }
+        Err(e) => say(window, &e),
+    }
+}
+
+fn open_profile_folder(window: HWND) {
+    let Some(title_dir) = require_title_data_dir(window) else { return };
+    let active = with(|s| s.choices.save_profile.clone()).unwrap_or_default();
+    let dir = profiles::saves_dir_for(&title_dir, &active);
+    let label = format!("{} save profile", profiles::display_name(&active));
+    open_folder_in_explorer(window, &dir, &label);
 }
 
 fn act(window: HWND, what: What) {
     let jobs = match what {
         What::Browse => return browse(window),
+        What::ProfileNew => {
+            create_save_profile(window, false);
+            return;
+        }
+        What::ProfileDuplicate => {
+            create_save_profile(window, true);
+            return;
+        }
+        What::ProfileRename => {
+            rename_save_profile(window);
+            return;
+        }
+        What::ProfileDelete => {
+            delete_save_profile(window);
+            return;
+        }
+        What::ProfileFolder => {
+            open_profile_folder(window);
+            return;
+        }
         What::Defaults => {
             let cur = chosen(window);
             let vendor = with(|s| s.gpu.as_ref().map(|g| g.vendor)).flatten();
-            show(window, Choices { exe: cur.exe, adapter: cur.adapter, ..Choices::default_for(vendor) });
+            show(
+                window,
+                Choices {
+                    exe: cur.exe,
+                    adapter: cur.adapter,
+                    save_profile: cur.save_profile,
+                    ..Choices::default_for(vendor)
+                },
+            );
             refresh_cache(window);
             return;
         }
@@ -2010,12 +2531,12 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             }
         }
         WM_COMMAND if (w >> 16) as u32 == EN_CHANGE => {
-            // Keep bottom bar status live as the user edits the game path.
+            // Keep bottom bar status and save profile discovery live as the user edits the game path.
             let id = (w & 0xffff) as i32;
             if id == EXE {
                 let exe = text(window, EXE);
                 with(|s| s.choices.exe = exe.trim().trim_matches('"').to_owned());
-                again(window);
+                refresh_profiles(window);
             }
             0
         }
@@ -2044,6 +2565,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
         DONE => {
             let (code, play) = (w as u32, l == Job::Play as LPARAM);
             show(window, kept());
+            refresh_profiles(window);
             refresh_cache(window);
             // SAFETY: our window.
             unsafe {
@@ -2086,7 +2608,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
 /// The two editable fields (shown only on the tab that owns them).
 fn edits(window: HWND) {
     for (id, [x, y, w, h], size, hint) in [
-        (EXE, [54, 117, 494, 18], 14, "game_scarlett_master.exe"),
+        (EXE, [54, 93, 494, 18], 14, "game_scarlett_master.exe"),
         (EXTRA, [54, 456, 616, 18], 13, "VICTORY_NAME=value; VICTORY_OTHER=value"),
     ] {
         // SAFETY: a control in our window, with a font for the process's life.
@@ -2128,7 +2650,13 @@ pub(super) fn run() -> Result<()> {
         DPI.store(GetDpiForSystem().max(96), Ordering::Relaxed);
         anyhow::ensure!(GdiplusStartup(&mut token, &startup, null_mut()) == Ok, "GDI+ could not be started");
     }
-    let first = kept();
+    let mut first = kept();
+    let (title_data_dir, profiles) = load_save_profiles(&first.exe);
+    if !profiles::is_default_name(&first.save_profile)
+        && !profiles.iter().any(|p| p.name.eq_ignore_ascii_case(&first.save_profile))
+    {
+        first.save_profile.clear();
+    }
     let gpus = detected_gpus().to_vec();
     let gpu = selected_gpu(&first.adapter);
     let pf = pagefile::probe();
@@ -2144,6 +2672,8 @@ pub(super) fn run() -> Result<()> {
         gpu,
         gpus,
         pagefile: pf,
+        title_data_dir,
+        profiles,
     });
     let class = wide("ReVIctoryLauncher");
     // SAFETY: a window class and frameless launcher window; messages are handled on this thread.
@@ -2226,6 +2756,8 @@ mod tests {
                 }),
                 gpus: Vec::new(),
                 pagefile: low_pf.clone(),
+                title_data_dir: None,
+                profiles: Vec::new(),
             };
             let visible: Vec<(usize, &Widget)> = WIDGETS
                 .iter()
@@ -2254,6 +2786,7 @@ mod tests {
             What::Fsr,
             What::FsrVersion,
             What::FramegenVersion,
+            What::Resolution,
             What::Cap,
             What::Console,
             What::Inplace,
@@ -2265,6 +2798,16 @@ mod tests {
                 assert_eq!(values(what, &c).1, at, "{what:?}");
             }
         }
+        // Selecting an ultrawide preset turns on the Hor+ ultrawide patch automatically;
+        // returning to default 4K (index 0) turns it back off.
+        let uw_idx = OUTPUT_RESOLUTIONS.iter().position(|(k, _)| *k == "3440x1440").unwrap();
+        choose(What::Resolution, uw_idx, &mut c);
+        assert!(c.ultrawide);
+        choose(What::Resolution, 0, &mut c);
+        assert!(!c.ultrawide);
+        // Custom resolution written manually is shown cleanly.
+        c.output = "3000x2000".into();
+        assert_eq!(values(What::Resolution, &c).0.last().unwrap(), "3000x2000 (Custom)");
         // One of the menu's own is shown, and left by the next press.
         c.cap = "20.000".into();
         assert_eq!(values(What::Cap, &c).0.last().unwrap(), "50 fps");
@@ -2368,6 +2911,27 @@ mod tests {
             free_mb: 120_000,
         };
 
+        let sample_profiles = vec![
+            ProfileInfo {
+                name: "Default".into(),
+                gamertag: "Player".into(),
+                is_default: true,
+                saves_dir: PathBuf::from(r"C:\Data\7952987A\saves"),
+                bytes: 14_800_000,
+                files: 18,
+                modified_secs: None,
+            },
+            ProfileInfo {
+                name: "Testing".into(),
+                gamertag: "Testing".into(),
+                is_default: false,
+                saves_dir: PathBuf::from(r"C:\Data\7952987A\save-profiles\Testing"),
+                bytes: 0,
+                files: 0,
+                modified_secs: None,
+            },
+        ];
+
         for tab in Tab::ALL {
             let state = State {
                 choices: sample.clone(),
@@ -2388,6 +2952,8 @@ mod tests {
                 gpu: amd_gpu.clone(),
                 gpus: vec![amd_gpu.clone().unwrap(), nv_gpu.clone().unwrap()],
                 pagefile: pf_ok.clone(),
+                title_data_dir: Some(PathBuf::from(r"C:\Data\7952987A")),
+                profiles: sample_profiles.clone(),
             };
             // SAFETY: render into a 32-bit DIB section via our exact `draw()` path.
             unsafe {
@@ -2455,10 +3021,13 @@ mod tests {
                 gpu: amd_gpu.clone(),
                 gpus: Vec::new(),
                 pagefile: pf_low.clone(),
+                title_data_dir: None,
+                profiles: sample_profiles.clone(),
             },
             State {
                 choices: Choices {
                     exe: std::env::current_exe().unwrap().to_string_lossy().into_owned(),
+                    save_profile: "Testing".into(),
                     ..sample.clone()
                 },
                 tab: Tab::Home,
@@ -2478,6 +3047,8 @@ mod tests {
                 gpu: amd_gpu,
                 gpus: Vec::new(),
                 pagefile: pf_low,
+                title_data_dir: None,
+                profiles: sample_profiles.clone(),
             },
             State {
                 choices: Choices {
@@ -2493,6 +3064,8 @@ mod tests {
                 gpu: nv_gpu.clone(),
                 gpus: vec![nv_gpu.clone().unwrap()],
                 pagefile: pf_ok.clone(),
+                title_data_dir: None,
+                profiles: sample_profiles.clone(),
             },
             State {
                 choices: Choices {
@@ -2516,6 +3089,8 @@ mod tests {
                 gpu: nv_gpu.clone(),
                 gpus: vec![nv_gpu.clone().unwrap()],
                 pagefile: pf_ok.clone(),
+                title_data_dir: None,
+                profiles: sample_profiles.clone(),
             },
             State {
                 choices: Choices {
@@ -2541,6 +3116,8 @@ mod tests {
                 gpu: nv_gpu.clone(),
                 gpus: vec![nv_gpu.clone().unwrap()],
                 pagefile: pf_ok.clone(),
+                title_data_dir: None,
+                profiles: sample_profiles.clone(),
             },
             State {
                 choices: sample,
@@ -2560,6 +3137,8 @@ mod tests {
                 gpu: nv_gpu,
                 gpus: Vec::new(),
                 pagefile: pf_ok,
+                title_data_dir: None,
+                profiles: sample_profiles,
             },
         ]
         .into_iter()

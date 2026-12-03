@@ -14,6 +14,10 @@ pub(super) fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
 
 pub(super) const BUFFERS: u32 = 3;
 
+/// Microseconds spent inside `IDXGISwapChain::Present` since the last meter
+/// tick (for diagnosing DWM / FFX / driver present stalls in release logs).
+static PRESENT_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub(super) struct Presenter {
     pub(super) swap_chain: IDXGISwapChain3,
     pub(super) allow_tearing: bool,
@@ -45,12 +49,20 @@ pub(super) struct Presenter {
 /// Where the picture (`image`, its size) goes in a window whose client area
 /// is `client`, borderless ([`crate::borderless`]): the buffers the client
 /// area's size and where the picture's top left corner is in them, centred
-/// at its own size, when it fits and the sizes differ (3840x2160 in
-/// 5120x2160: 640 columns each side); else `None`, the buffers the picture's
-/// size, stretched to the window as without the switch.
+/// at its own size, when it fits and the aspect ratios differ (3840x2160 in
+/// 5120x2160: 640 columns each side; 3840x2160 in 3840x2400: 120 rows
+/// top/bottom); else `None`, so same-aspect lower-resolution outputs (e.g.
+/// 1920x1080 on 3840x2160, or 3440x1440 on 5120x2160) scale to fill the
+/// borderless window instead of postage-stamping at 1:1.
 pub(super) fn pillarbox(image: (u32, u32), client: (u32, u32)) -> Option<((u32, u32), (u32, u32))> {
     let fits = client.0 >= image.0 && client.1 >= image.1;
-    (fits && client != image).then(|| (client, ((client.0 - image.0) / 2, (client.1 - image.1) / 2)))
+    let same_aspect = image.0 > 0
+        && image.1 > 0
+        && client.0 > 0
+        && client.1 > 0
+        && ((image.0 as f64 / image.1 as f64) - (client.0 as f64 / client.1 as f64)).abs() < 0.03;
+    (fits && client != image && !same_aspect)
+        .then(|| (client, ((client.0 - image.0) / 2, (client.1 - image.1) / 2)))
 }
 
 /// The client area's size of `hwnd`; (0, 0) if minimized or unknown.
@@ -181,6 +193,8 @@ impl Meter {
             self.logged = std::time::Instant::now();
         }
         let stats = victory_core::logging::stats_enabled();
+        // SAFETY: plain foreground window query on the presenting thread.
+        let focused = unsafe { GetForegroundWindow() } == hwnd;
         #[cfg(feature = "diagnostics")]
         let copy_stats_frames = if five && stats { std::mem::take(&mut self.copy_stats_frames) as f64 } else { 0.0 };
         meter_lines(move || {
@@ -188,6 +202,8 @@ impl Meter {
             let [cpu, gpu] = [0, 1].map(|i| {
                 SUBMISSION_US[i].swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames
             });
+            let present_ms = PRESENT_US.swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames;
+            let (idle_ms, thin_ms) = crate::queue::behind_stood_ms(frames, !stats);
             let [copy_ms, copy_mb, texture_ms, texture_mb] = [0, 1, 2, 3].map(|i| {
                 let scale = if i % 2 == 0 { 1e3 } else { 1e6 };
                 PREPARING[i].swap(0, Ordering::Relaxed) as f64 / scale / frames
@@ -211,7 +227,7 @@ impl Meter {
                     }
                 }
                 tracing::info!(
-                    "{fps:.1} fps | {ms:.1}ms (prep {cpu:.1}ms, gpu {gpu:.1}ms, readback {back_ms:.1}ms) | draws={draws:.0}{pipe_note}"
+                    "{fps:.1} fps | {ms:.1}ms (prep {cpu:.1}ms, gpu {gpu:.1}ms, present {present_ms:.1}ms, idle {idle_ms:.1}ms, thin {thin_ms:.1}ms, readback {back_ms:.1}ms) | focused={focused} | draws={draws:.0}{pipe_note}"
                 );
             }
             if !stats {
@@ -1007,6 +1023,7 @@ impl Host {
             #[cfg(feature = "diagnostics")]
             crate::replay::record::present(texture, state);
             let mut showing = crate::timeline::span("the host's Present");
+            let present_began = std::time::Instant::now();
             let present_flags = if p.allow_tearing {
                 DXGI_PRESENT_ALLOW_TEARING
             } else {
@@ -1016,6 +1033,7 @@ impl Host {
             if p.allow_tearing && status == DXGI_ERROR_INVALID_CALL {
                 status = p.swap_chain.Present(0, DXGI_PRESENT(0));
             }
+            PRESENT_US.fetch_add(present_began.elapsed().as_micros() as u64, Ordering::Relaxed);
             showing.next("the frame meter");
             if status == windows::Win32::Foundation::S_OK {
                 if let Some(fg) = p.framegen.as_mut() {

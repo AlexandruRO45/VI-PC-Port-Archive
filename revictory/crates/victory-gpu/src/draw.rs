@@ -319,6 +319,61 @@ const fn windows() -> bool {
     true
 }
 
+/// Whether indirect executions read the title's arguments directly, without
+/// the clamp pass (`VICTORY_INDIRECT_CLAMP`: `0` or `off` always, `auto` once
+/// past frame 120; `1`, `on` or unset: never, every card).
+///
+/// Direct execution saves the clamp dispatches and their scratch barriers,
+/// but the clamp pass also bounds the records and is the full wait between
+/// the commands that write the arguments and the execution that reads them.
+/// Without it (AMD's default from f6c1302 until this; NVIDIA kept the clamp)
+/// the water surface on an RX 9070 XT kept older frames' waves in blocks that
+/// trailed behind a moving camera; `VICTORY_INDIRECT_CLAMP=1` alone cleared
+/// it. Which of the two the water needs is not known yet.
+fn indirect_clamp_skip() -> bool {
+    static MODE: std::sync::OnceLock<ClampMode> = std::sync::OnceLock::new();
+    match *MODE.get_or_init(|| clamp_mode(std::env::var("VICTORY_INDIRECT_CLAMP").ok().as_deref())) {
+        ClampMode::Never => true,
+        ClampMode::AfterStartup => crate::frame::current() > 120,
+        ClampMode::Always => false,
+    }
+}
+
+/// When indirect arguments are clamped ([`indirect_clamp_skip`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClampMode {
+    Always,
+    AfterStartup,
+    Never,
+}
+
+/// The clamp mode `VICTORY_INDIRECT_CLAMP` asks for: always, unless named.
+fn clamp_mode(setting: Option<&str>) -> ClampMode {
+    match setting.map(str::trim) {
+        Some("0") | Some("off") => ClampMode::Never,
+        Some("auto") => ClampMode::AfterStartup,
+        _ => ClampMode::Always,
+    }
+}
+
+#[cfg(test)]
+mod clamp_tests {
+    use super::{ClampMode, clamp_mode};
+
+    /// Unset clamps on every card: skipping it lost the water's tile lists
+    /// on AMD.
+    #[test]
+    fn arguments_are_clamped_unless_asked_not_to() {
+        assert_eq!(clamp_mode(None), ClampMode::Always);
+        assert_eq!(clamp_mode(Some("1")), ClampMode::Always);
+        assert_eq!(clamp_mode(Some("on")), ClampMode::Always);
+        assert_eq!(clamp_mode(Some("other")), ClampMode::Always);
+        assert_eq!(clamp_mode(Some(" auto ")), ClampMode::AfterStartup);
+        assert_eq!(clamp_mode(Some("0")), ClampMode::Never);
+        assert_eq!(clamp_mode(Some("off")), ClampMode::Never);
+    }
+}
+
 /// Whether indirect executions of one record are clamped in batches
 /// (`crate::indirect::batch`; `VICTORY_INDIRECT_BATCH=0`: each on its own,
 /// or in windows ([`windows`])).
@@ -346,27 +401,6 @@ const fn windows() -> bool {
 /// dispatches the title runs side by side (its tile classes, up to 92 at a
 /// time) are not held up by waits of ours. Off: whether the title has ways
 /// to wait that do not pass through its lists' methods is not known.
-/// Whether indirect argument clamping is bypassed (`VICTORY_INDIRECT_CLAMP=0`
-/// always, `auto` once past frame 120 when steady-state pipelines are compiled;
-/// default `1` = always clamp). Eliminates ~280 clamp compute dispatches and
-/// their surrounding scratch UAV barriers per frame when the title's own
-/// argument buffers are trusted.
-fn indirect_clamp_skip() -> bool {
-    static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-    let mode = *MODE.get_or_init(|| match std::env::var("VICTORY_INDIRECT_CLAMP").ok().as_deref().map(str::trim) {
-        Some("0") | Some("off") => 0,
-        Some("1") | Some("on") => 1,
-        Some("auto") => 2,
-        _ if victory_shader::emit::nvidia_mode() => 1,
-        _ => 2,
-    });
-    match mode {
-        0 => true,
-        2 => crate::frame::current() > 120,
-        _ => false,
-    }
-}
-
 fn batches() -> u8 {
     static ON: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
     *ON.get_or_init(|| match std::env::var("VICTORY_INDIRECT_BATCH").as_deref() {

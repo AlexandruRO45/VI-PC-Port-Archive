@@ -6,6 +6,7 @@
 
 mod choices;
 mod pagefile;
+mod profile_dialog;
 mod window;
 
 use std::collections::BTreeMap;
@@ -433,7 +434,38 @@ fn job_env(job: Job, c: &Choices, dir: &Path, home: &Path, here: &Path, stamp: u
     if c.log && job == Job::Play {
         put("VICTORY_LOG_FILE", home.join("logs").join(format!("play-{stamp}.log")).to_string_lossy().into_owned());
     }
+    if job != Job::Play {
+        env.remove("VICTORY_SAVE_PROFILE");
+        env.remove("VICTORY_OUTPUT");
+        env.remove("VICTORY_ULTRAWIDE");
+    }
     Ok(env)
+}
+
+/// Resolves the title's data folder (`<data_dir>/<TitleId:08X>`) and lists all
+/// save profiles (with `"Default"` always first, backed by legacy `saves/`).
+pub(super) fn load_save_profiles(exe: &str) -> (Option<PathBuf>, Vec<victory_hle::profiles::ProfileInfo>) {
+    let data_dir = victory_core::Config::load()
+        .map(|cfg| cfg.data_dir)
+        .or_else(|_| home().map(|h| h.join("data")));
+    let Ok(data_dir) = data_dir else {
+        return (None, Vec::new());
+    };
+    let game_exe = (!exe.trim().is_empty()).then(|| Path::new(exe.trim()));
+    let title_dir = victory_hle::profiles::resolve_title_data_dir(&data_dir, game_exe);
+    let profiles = match &title_dir {
+        Some(dir) => victory_hle::profiles::list(dir),
+        None => vec![victory_hle::profiles::ProfileInfo {
+            name: victory_hle::profiles::DEFAULT_NAME.to_owned(),
+            gamertag: victory_hle::profiles::DEFAULT_GAMERTAG.to_owned(),
+            is_default: true,
+            saves_dir: data_dir.join("saves"),
+            bytes: 0,
+            files: 0,
+            modified_secs: None,
+        }],
+    };
+    (title_dir, profiles)
 }
 
 /// Quotes one Windows command-line argument per `CommandLineToArgvW` rules.

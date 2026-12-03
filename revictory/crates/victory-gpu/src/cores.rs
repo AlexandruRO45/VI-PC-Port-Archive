@@ -418,14 +418,51 @@ fn list_sets(sets: &[(u32, u8, u8)], fast: &[u32], other: bool, stage: u32) -> V
     }
 }
 
+/// Group-0 logical processor affinity bitmask for the given CPU set IDs.
+fn mask_of_sets(ids: &[u32]) -> usize {
+    use windows_sys::Win32::System::SystemInformation::{GetSystemCpuSetInformation, SYSTEM_CPU_SET_INFORMATION};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    if ids.is_empty() {
+        return 0;
+    }
+    let mut bytes = 0u32;
+    // SAFETY: size query then buffer fill for current process CPU sets.
+    unsafe { GetSystemCpuSetInformation(std::ptr::null_mut(), 0, &mut bytes, GetCurrentProcess(), 0) };
+    let mut buffer = vec![0u64; (bytes as usize).div_ceil(8).max(1)];
+    let ok = unsafe { GetSystemCpuSetInformation(buffer.as_mut_ptr().cast(), bytes, &mut bytes, GetCurrentProcess(), 0) };
+    let mut mask = 0usize;
+    let mut at = 0usize;
+    while ok != 0 && at + size_of::<SYSTEM_CPU_SET_INFORMATION>() <= bytes as usize {
+        // SAFETY: record inside buffer bounded by `bytes`.
+        let info = unsafe { &*(buffer.as_ptr().cast::<u8>().add(at).cast::<SYSTEM_CPU_SET_INFORMATION>()) };
+        if info.Size == 0 {
+            break;
+        }
+        // SAFETY: CpuSet union member.
+        let set = unsafe { &info.Anonymous.CpuSet };
+        if set.Group == 0 && ids.contains(&set.Id) && (set.LogicalProcessorIndex as u32) < usize::BITS {
+            mask |= 1usize << set.LogicalProcessorIndex;
+        }
+        at += info.Size as usize;
+    }
+    mask
+}
+
 /// The calling thread translates lists: it is told its processors and its
 /// priority now and as they change ([`list_priority`], [`list_other`]).
 pub(crate) fn translates() {
     use windows_sys::Win32::System::Threading::{
-        GetCurrentThreadId, OpenThread, THREAD_SET_INFORMATION, THREAD_SET_LIMITED_INFORMATION,
+        GetCurrentThreadId, OpenThread, THREAD_QUERY_INFORMATION, THREAD_SET_INFORMATION,
+        THREAD_SET_LIMITED_INFORMATION,
     };
     // SAFETY: our own thread; the handle stays open.
-    let thread = unsafe { OpenThread(THREAD_SET_INFORMATION | THREAD_SET_LIMITED_INFORMATION, 0, GetCurrentThreadId()) };
+    let thread = unsafe {
+        OpenThread(
+            THREAD_SET_INFORMATION | THREAD_SET_LIMITED_INFORMATION | THREAD_QUERY_INFORMATION,
+            0,
+            GetCurrentThreadId(),
+        )
+    };
     if thread.is_null() {
         return;
     }
@@ -438,20 +475,59 @@ static LISTS: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
 
 /// What the list translators are told now.
 fn lists_settle() {
-    use windows_sys::Win32::System::Threading::{SetThreadPriority, SetThreadSelectedCpuSets};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetProcessAffinityMask, SetThreadAffinityMask, SetThreadPriority,
+        SetThreadSelectedCpuSets,
+    };
     // (With both off nothing was asked of the system before, nor is now.)
     static ASKED_FOR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if !(list_priority() || list_other() || stage() >= 3 || ASKED_FOR.load(std::sync::atomic::Ordering::Relaxed)) {
+    let other = list_other();
+    if !(list_priority() || other || stage() >= 3 || ASKED_FOR.load(std::sync::atomic::Ordering::Relaxed)) {
         return;
     }
     ASKED_FOR.store(true, std::sync::atomic::Ordering::Relaxed);
     let sets = cpu_sets();
-    let own = list_sets(&sets, &fast_of(&sets), list_other(), stage());
-    for &thread in LISTS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-        // SAFETY: a handle kept open, and the system's own set ids (none: all).
+    let own = list_sets(&sets, &fast_of(&sets), other, stage());
+    // When targeting the second CCD (`list_other()`), use a hard affinity mask
+    // in addition to `SetThreadSelectedCpuSets`: on dual-CCD X3D CPUs (e.g.
+    // 9950X3D), AMD's 3D V-Cache Provisioning Package (`AmdPpkgSvc`) dynamically
+    // core-parks CCD1 when the game window is focused, which overrides soft CPU
+    // sets and dumps all Above-Normal translator threads onto CCD0. Hard
+    // affinity forces Windows to keep CCD1 unparked for the translators.
+    let hard_mask = if other && !own.is_empty() {
+        mask_of_sets(&own)
+    } else {
+        let (mut proc_mask, mut sys_mask) = (0usize, 0usize);
+        // SAFETY: plain process affinity query.
+        if unsafe { GetProcessAffinityMask(GetCurrentProcess(), &mut proc_mask, &mut sys_mask) } != 0 {
+            proc_mask
+        } else {
+            0
+        }
+    };
+    let threads = LISTS.lock().unwrap_or_else(|e| e.into_inner());
+    for &thread in threads.iter() {
+        // SAFETY: a handle kept open with SET/QUERY rights, and valid masks/set ids.
         unsafe {
-            SetThreadSelectedCpuSets(thread as _, if own.is_empty() { std::ptr::null() } else { own.as_ptr() }, own.len() as u32);
+            if hard_mask != 0 {
+                SetThreadAffinityMask(thread as _, hard_mask);
+            }
+            SetThreadSelectedCpuSets(
+                thread as _,
+                if own.is_empty() { std::ptr::null() } else { own.as_ptr() },
+                own.len() as u32,
+            );
             SetThreadPriority(thread as _, i32::from(list_priority()));
+        }
+    }
+    if other && hard_mask != 0 {
+        static LOGGED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        if LOGGED.swap(hard_mask, std::sync::atomic::Ordering::Relaxed) != hard_mask {
+            tracing::info!(
+                mask = format_args!("{hard_mask:#x}"),
+                threads = threads.len(),
+                "list translators hard-pinned to the other complex (VICTORY_LIST_OTHER)"
+            );
         }
     }
 }

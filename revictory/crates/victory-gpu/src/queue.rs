@@ -472,6 +472,16 @@ pub(crate) fn behind_line(frames: f64) {
     }
 }
 
+/// Per-frame `(idle_ms, thin_ms)` wait breakdown for the 5-second FPS log line.
+#[cfg(windows)]
+pub(crate) fn behind_stood_ms(frames: f64, reset: bool) -> (f64, f64) {
+    if behind::on() {
+        behind::stood_ms(frames, reset)
+    } else {
+        (0.0, 0.0)
+    }
+}
+
 /// Whether a queue may pass `wait`: memory holds the value, or, with
 /// submissions sent to the card without a wait (`crate::host::late`), it
 /// will once those in the air have run.

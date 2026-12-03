@@ -68,8 +68,13 @@ impl FsrPreset {
         }
     }
 
+    pub(super) fn render_size_for(self, output: [u32; 2]) -> [u32; 2] {
+        output.map(|size| (size as f32 * self.render_scale()) as u32)
+    }
+
+    #[cfg(test)]
     pub(super) fn render_size(self) -> [u32; 2] {
-        [3840.0, 2160.0].map(|size| (size * self.render_scale()) as u32)
+        self.render_size_for([3840, 2160])
     }
 }
 
@@ -137,13 +142,16 @@ pub(super) fn prepare_fsr_4k(image: &mut PreparedImage, preset: FsrPreset) -> Re
         let displacement = local_scale as i32 - (QUALITY_LOAD as i32 + 8);
         *field::<4>(image, QUALITY_LOAD + 4)? = displacement.to_le_bytes();
     }
+    let output = victory_loader::resolution::asked_output()
+        .map(|(w, h)| [w, h])
+        .unwrap_or([3840, 2160]);
     tracing::info!(
         renderer = 7,
         preset = preset.name(),
         quality = preset.mode(),
-        expected_render = ?preset.render_size(),
-        output = ?[3840, 2160],
-        "Selected Series X FSR with the stock 4K frontend"
+        expected_render = ?preset.render_size_for(output),
+        ?output,
+        "Selected Series X FSR with the stock frontend"
     );
     Ok(())
 }
