@@ -1,9 +1,9 @@
 {
  "leonida-new": {
-  "issues": 199,
-  "prs": 542,
-  "comments": 19259,
-  "updated": 1796251268
+  "issues": 203,
+  "prs": 3060,
+  "comments": 19354,
+  "updated": 1796252732
  },
  "leonida-old": {
   "issues": 371,
@@ -15,37 +15,37 @@
   "issues": 644,
   "prs": 658,
   "comments": 25190,
-  "updated": 1796249845
+  "updated": 1795504328
  },
  "victory": {
   "issues": 733,
   "prs": 612,
   "comments": 18964,
-  "updated": 1795649262
+  "updated": 1795506755
  },
  "xbox2windows": {
   "issues": 519,
   "prs": 1137,
   "comments": 8694,
-  "updated": 1796252854
+  "updated": 1795506551
  },
  "tuxbox": {
   "issues": 67,
   "prs": 68,
   "comments": 1151,
-  "updated": 1796253651
+  "updated": 1795541444
  },
  "hyphenn": {
   "issues": 335,
   "prs": 15,
   "comments": 3486,
-  "updated": 1795872344
+  "updated": 1795552504
  },
  "anyxboxx": {
   "issues": 92,
   "prs": 138,
   "comments": 964,
-  "updated": 1795859102
+  "updated": 1795556730
  },
  "ztrx": {
   "issues": 50,
@@ -57,19 +57,19 @@
   "issues": 0,
   "prs": 48,
   "comments": 210,
-  "updated": 1795808652
+  "updated": 1795628767
  },
  "belobug": {
   "issues": 189,
   "prs": 146,
   "comments": 1177,
-  "updated": 1795732066
+  "updated": 1795629969
  },
  "victory-7900xtx": {
   "issues": 165,
   "prs": 0,
   "comments": 781,
-  "updated": 1795732401
+  "updated": 1795644874
  },
  "cool-fox": {
   "issues": 3,
@@ -81,12 +81,30 @@
   "issues": 1758,
   "prs": 20,
   "comments": 7557,
-  "updated": 1795992680
+  "updated": 1795762831
  },
  "kelvaroq": {
   "issues": 38,
   "prs": 0,
   "comments": 113,
-  "updated": 1796152291
+  "updated": 1795715930
+ },
+ "victory-xmem": {
+  "issues": 109,
+  "prs": 163,
+  "comments": 299,
+  "updated": 1796255219
+ },
+ "revictory": {
+  "issues": 0,
+  "prs": 19,
+  "comments": 17,
+  "updated": 1796017926
+ },
+ "foxhound": {
+  "issues": 320,
+  "prs": 198,
+  "comments": 726,
+  "updated": 1796207142
  }
 }

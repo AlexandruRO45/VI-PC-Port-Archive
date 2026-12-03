@@ -1,6 +1,6 @@
 # GTA6 PC Port Archive
 
-Archived copies of fifteen open-source projects that work on running GTA VI on PC, first saved on 2026-11-23 and updated on 2026-11-24.
+Archived copies of eighteen open-source projects that work on running GTA VI on PC, first saved on 2026-11-23 and updated on 2026-11-24.
 ZERO of Rockstars game assets, files, or leaked info is on this repo, NOTHING HERE IS BREAKING ANY LAW OR ANYONE'S TOS
 ## GTA VI Launcher
 
@@ -14,7 +14,7 @@ ZERO of Rockstars game assets, files, or leaked info is on this repo, NOTHING HE
 
 | Folder | Project | Original | License |
 |---|---|---|---|
-| [`leonida-new/`](leonida-new) | Leonida Continued: the new Leonida, carrying on from the original with its full history | `ubiquitarianism/leonida` | GPL-3.0 |
+| [`leonida-new/`](leonida-new) | mandy (Leonida Continued): the new Leonida, carrying on from the original with its full history | `ProjectLeonida/mandy` (was `ubiquitarianism/leonida`) | GPL-3.0 |
 | [`leonida-old/`](leonida-old) | Leonida: the original native PC recompilation of the Xbox version | `ItsNotRexed/Leonida` (removed from GitHub on 2026-11-23) | GPL-3.0 |
 | [`xcl/`](xcl) | xcl: Xbox Series compatibility layer for Windows | `ivall/xcl` | GPL-2.0 |
 | [`victory/`](victory) | VIctory: an attempt at running GTA VI on PC | `Marvisak/VIctory` | GPL-3.0 |
@@ -30,6 +30,9 @@ ZERO of Rockstars game assets, files, or leaked info is on this repo, NOTHING HE
 | releases [`cgbj-willy-30e54b4`](https://github.com/Guernica4u/GTA6-PC-Port-Archive/releases/tag/cgbj-willy-30e54b4) (newest), [`cgbj-pareto-residency`](https://github.com/Guernica4u/GTA6-PC-Port-Archive/releases/tag/cgbj-pareto-residency) | cool_fox :CGBJ Windows builds by codec_d (unsigned; see the release notes) | private releases of `codec-d/cool_fox` | GPL-3.0 |
 | [`victory-nvidia/`](victory-nvidia) | VIctory-NVIDIA: a VIctory fork tuned for NVIDIA RTX cards, with DLSS and frame generation | `trustno1-coder/VIctory-NVIDIA` | GPL-3.0 |
 | [`kelvaroq/`](kelvaroq) | Kelvaroq: an Xbox Series compatibility runtime for Windows written in Rust, built on VIctory and hyphenn | `stellarr-studio/kelvaroq` | GPL-3.0 |
+| [`victory-xmem/`](victory-xmem) | VIctory xmem: VIctory on Linux with an AMD card, the game's memory mapped straight into the GPU | `lobomfz/VIctory-xmem` | GPL-3.0 |
+| [`revictory/`](revictory) | ReVIctory: a VIctory fork for AMD RDNA 4 aiming for a steady 30 fps | `ReTerryDavis/ReVIctory` | GPL-3.0 |
+| [`foxhound/`](foxhound) | foxhound: a compatibility layer for Xbox Series executables on Windows, NVIDIA RTX first | `readmet3xt-lab/foxhound` | GPL-3.0 |
 | [`portwatch/`](portwatch) | PortWatch VI: 4lwayz's tracker site for the PC efforts (not a port). A copy of the site runs at [`/portwatch/`](https://guernica4u.github.io/GTA6-PC-Port-Archive/portwatch/) | `4lwayz/portwatch-vi` | none given |
 | [`github-export/`](github-export) | each project's issues, pull requests and comments | | |
 
@@ -40,12 +43,12 @@ Each project folder keeps its own license file. Leonida's (old and new) `third_p
 
 The old Leonida's branches keep their original `leonida/` names.
 
-`main` is a single snapshot of all fifteen projects and PortWatch VI. Each project's original history, with its original commits, authors,
+`main` is a single snapshot of all eighteen projects and PortWatch VI. Each project's original history, with its original commits, authors,
 hashes and file paths, is on its own branches:
 
 | Project | Code | Pull requests | Issues and comments |
 |---|---|---|---|
-| Leonida (new) | `leonida-new/main`, other branches as `leonida-new/branch/<name>` (259) | `leonida-new/pr/<number>` (533) | `leonida-new/github-export` |
+| mandy (Leonida Continued) | `leonida-new/main`, other branches as `leonida-new/branch/<name>` (259) | `leonida-new/pr/<number>` (533) | `leonida-new/github-export` |
 | Leonida (old) | `leonida/main` | `leonida/pr/<number>` (9,425) | `leonida/github-export` |
 | xcl | `xcl/main` | `xcl/pr/<number>` (651) | `xcl/github-export` |
 | VIctory | `victory/main` | `victory/pr/<number>` (612) | `victory/github-export` |
@@ -60,6 +63,9 @@ hashes and file paths, is on its own branches:
 | cool_fox :CGBJ | `cool-fox/main` | `cool-fox/pr/<number>` (4) | `cool-fox/github-export` |
 | VIctory-NVIDIA | `victory-nvidia/main` | `victory-nvidia/pr/<number>` (20) | `victory-nvidia/github-export` |
 | Kelvaroq | `kelvaroq/main` | `kelvaroq/pr/<number>` (0) | `kelvaroq/github-export` |
+| VIctory xmem | `victory-xmem/main` | `victory-xmem/pr/<number>` (163) | `victory-xmem/github-export` |
+| ReVIctory | `revictory/main`, other branches as `revictory/branch/<name>` (1) | `revictory/pr/<number>` (19) | `revictory/github-export` |
+| foxhound | `foxhound/main`, other branches as `foxhound/branch/<name>` (1) | `foxhound/pr/<number>` (198) | `foxhound/github-export` |
 | PortWatch VI | `portwatch/main` | `portwatch/pr/<number>` (56) | `portwatch/github-export` |
 
 Get one project on its own:

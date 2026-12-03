@@ -12,7 +12,7 @@ import datetime, gzip, json, os, re, shutil, subprocess, sys, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # folder: (GitHub repo, README line where its "how far it gets" part starts)
 PROJECTS = {
-    "leonida-new": ("ubiquitarianism/leonida", r"## Project status"),
+    "leonida-new": ("ProjectLeonida/mandy", r"## Where it stands"),  # was ubiquitarianism/leonida; called mandy since 2 Dec 2026
     "xcl": ("ivall/xcl", r"## Games"),
     "victory": ("Marvisak/VIctory", r"## Status"),
     "xbox2windows": ("R0Y00/Xbox2Windows", r"> \*\*Current status\.\*\*"),
@@ -22,6 +22,9 @@ PROJECTS = {
     "dexnom": ("DexNom/VIctory", r"## Changes in this snapshot"),
     "victory-nvidia": ("trustno1-coder/VIctory-NVIDIA", r"## Where it stands"),
     "kelvaroq": ("stellarr-studio/kelvaroq", r"## Status"),
+    "victory-xmem": ("lobomfz/VIctory-xmem", r"## Status"),
+    "revictory": ("ReTerryDavis/ReVIctory", r"## Status"),
+    "foxhound": ("readmet3xt-lab/foxhound", r"Status: "),
     "portwatch": ("4lwayz/portwatch-vi", None),  # a tracker site, not a port: no progress steps, and docs/portwatch/ is a copy of it
 }
 SITE_ONLY = {"portwatch"}  # archived and synced, but not a project card on our site
