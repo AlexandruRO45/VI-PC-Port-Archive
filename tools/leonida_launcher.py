@@ -218,19 +218,17 @@ def for_card(settings: dict, card: dict) -> dict:
 
 
 SERIES_S_OUTPUT_LINES = 1080   # play-nvidia.ps1: $outHeight on the Series S profile
-# The switches whose settings the F1 menu's file also holds and that an AMD or Intel card cannot run (for_card):
-# named as chosen at every PLAY there, so the script drops the menu's saved DLSS, DLSS frame generation and Smooth
-# Motion as it drops a value a typed switch replaces ($switchSettings: NoDlss, NoFrameGen, SmoothMotion). FSR frame
-# generation, the menu's own, stays.
-CARD_CHOSEN = ("NoDlss", "NoFrameGen", "SmoothMotion")
+# The switches whose settings the F1 menu's file also holds and that an AMD or Intel card cannot run (for_card),
+# passed as play-d3d12.ps1's -CardMask: play-nvidia.ps1 leaves the menu's values for them out of this start only and
+# keeps them in the menu file, for a later start on an NVIDIA card ($switchSettings: NoDlss, NoFrameGen,
+# NoSmoothMotion). The menu's FSR frame generation stays. They are not named in -Chosen: a switch named there removes
+# the menu's value from its file (review of #3272: the saved choices were lost after one start on the AMD card).
+CARD_MASK = ("NoDlss", "NoFrameGen", "SmoothMotion")
 
 
-def card_chosen(chosen: list[str], card: dict) -> list[str]:
-    """`chosen` (chosen_switches) for -Chosen on `card`: without an NVIDIA card, CARD_CHOSEN added, so the F1 menu's
-    saved DLSS, DLSS frame generation and Smooth Motion do not come back through the menu file (review of #3272)."""
-    if card.get("nvidia", True):
-        return chosen
-    return list(chosen) + [name for name in CARD_CHOSEN if name not in chosen]
+def card_mask(card: dict) -> list[str]:
+    """The -CardMask of a start on `card`: CARD_MASK without an NVIDIA card, nothing otherwise."""
+    return [] if card.get("nvidia", True) else list(CARD_MASK)
 
 
 def switch_values(args: list[str]) -> dict:
@@ -385,6 +383,23 @@ def parse_kbm_binds(text: str) -> list[tuple[str, str, str]] | None:
             return None
         rows.append((scope, key, action))
     return rows
+
+
+def split_kbm_binds(text: str) -> tuple[list[tuple[str, str, str]], list[str]]:
+    """The entries of a LEONIDA_KBM_BINDS value the page reads, as rows (parse_kbm_binds's), and the others as they
+    are (an unknown key or action, a reserved key, a newer launcher's): the page edits the rows and writes the others
+    back unchanged after them, so adding a row never loses one (review of #3272)."""
+    rows, kept = [], []
+    for part in (text or "").split(";"):
+        part = part.strip()
+        if not part:
+            continue
+        read = parse_kbm_binds(part)
+        if read:
+            rows.extend(read)
+        else:
+            kept.append(part)
+    return rows, kept
 
 
 def kbm_binds_text(rows) -> str:
@@ -656,10 +671,12 @@ def ps_quote(text: str) -> str:
 
 
 def play_command(settings: dict, repo: str = REPO, windows: bool = WINDOWS, chosen: list[str] | None = None,
-                 extra: dict | None = None) -> list[str]:
+                 extra: dict | None = None, mask: list[str] | None = None) -> list[str]:
     """The command PLAY runs. Raises ValueError when the game folder is not set. With `chosen`, only those switches
-    count as typed for the F1 menu (-Chosen; `none` for none). With variables to pass (extra_variables), the script
-    is started with -Command, since -More takes a hashtable that -File cannot hand over."""
+    count as typed for the F1 menu (-Chosen; `none` for none); `mask` (card_mask) is -CardMask. With variables to pass
+    (extra_variables), the script is started with -Command, since -More takes a hashtable that -File cannot hand
+    over. On Linux the variables go into play-linux.sh's environment (`env NAME=value ...`), which the runtime
+    inherits: the Controls page's binds and the advanced options, as on Windows (review of #3272)."""
     game = settings["game_dir"].strip()
     if not game:
         raise ValueError("Choose the game folder in Settings first.")
@@ -670,6 +687,8 @@ def play_command(settings: dict, repo: str = REPO, windows: bool = WINDOWS, chos
             args += ["-Data", settings["data_dir"].strip()]
         if chosen is not None:
             args += ["-Chosen", ",".join(chosen) or "none"]
+        if mask:
+            args += ["-CardMask", ",".join(mask)]
         args += switch_args(settings)
         more = extra_variables(settings, extra)
         if not more:
@@ -682,6 +701,9 @@ def play_command(settings: dict, repo: str = REPO, windows: bool = WINDOWS, chos
     command = ["sh", os.path.join(repo, "scripts", "play-linux.sh"), os.path.join(game, EXPECTED_EXE)]
     if settings["series_x"]:
         command.append("--series-x")
+    more = extra_variables(settings, extra)
+    if more:
+        command = ["env"] + [f"{k}={v}" for k, v in more.items()] + command
     return command
 
 
@@ -1757,9 +1779,17 @@ def data_root(settings: dict) -> str:
 SHADER_CACHE = "cache-2"   # scripts/play-d3d12.ps1: LEONIDA_CACHE_DIR = <data>\cache-2 (made again at each start)
 
 
-def shader_cache_dir(settings: dict) -> str:
-    """The runtime's cache for PLAY's starts: translated shaders, pipelines, the title's prepared images."""
-    return os.path.join(data_root(settings), SHADER_CACHE)
+def shader_cache_dir(settings: dict, windows: bool = WINDOWS, environ=None) -> str:
+    """The runtime's cache for PLAY's starts: translated shaders, pipelines, the title's prepared images. Windows:
+    play-d3d12.ps1's <data>\\cache-2. Linux: play-linux.sh's LEONIDA_CACHE_DIR, by default
+    ${XDG_DATA_HOME:-~/.local/share}/leonida/cache (the launcher passes no data folder there; review of #3272)."""
+    if windows:
+        return os.path.join(data_root(settings), SHADER_CACHE)
+    env = os.environ if environ is None else environ
+    if env.get("LEONIDA_CACHE_DIR"):
+        return env["LEONIDA_CACHE_DIR"]
+    data = env.get("XDG_DATA_HOME") or os.path.join(env.get("HOME") or os.path.expanduser("~"), ".local", "share")
+    return os.path.join(data, "leonida", "cache")
 
 
 def folder_size(path: str) -> int:
@@ -3413,8 +3443,8 @@ def run_gui() -> int:
                 extra = {"LEONIDA_D3D12_DRED": "1"}
             args = switch_args(settings)
             try:
-                command = play_command(settings, extra=extra,
-                                       chosen=card_chosen(chosen_switches(args, self.settings["last_switches"]), card))
+                command = play_command(settings, extra=extra, mask=card_mask(card),
+                                       chosen=chosen_switches(args, self.settings["last_switches"]))
             except ValueError as exc:
                 messagebox.showwarning(t("Play"), str(exc))
                 return
@@ -4684,10 +4714,11 @@ def run_gui() -> int:
             self.card_end(mine)
             if "kbm_binds" not in self.vars:
                 self.vars["kbm_binds"] = tk.StringVar(value=self.settings.get("kbm_binds", ""))
-            rows = parse_kbm_binds(self.vars["kbm_binds"].get())
-            # A saved value the page cannot read (typed by hand, or by a newer launcher) is kept and shown whole.
-            self.kbm_raw = None if rows is not None else self.vars["kbm_binds"].get()
-            self.kbm_rows = [list(r) for r in (rows or [])]
+            rows, kept = split_kbm_binds(self.vars["kbm_binds"].get())
+            # Entries the page cannot read (typed by hand, or by a newer launcher) are kept as they are and shown;
+            # the rows around them stay editable, and saving writes them back after the rows.
+            self.kbm_raw = ";".join(kept) or None
+            self.kbm_rows = [list(r) for r in rows]
             self.kbm_capturing = None
             self.render_kbm()
 
@@ -4697,10 +4728,10 @@ def run_gui() -> int:
             for child in frame.winfo_children():
                 child.destroy()
             if self.kbm_raw is not None:
-                tk.Label(frame, text=t("Kept as saved (the page cannot read it): {text}", text=self.kbm_raw),
+                tk.Label(frame, text=t("Kept as saved (the page cannot read it): {entries}", entries=self.kbm_raw),
                          bg=PANEL, fg=WARN, font=("Segoe UI", 9), anchor="w", justify="left",
                          wraplength=px(560), padx=0).grid(row=0, column=0, columnspan=5, sticky="ew")
-            elif not self.kbm_rows:
+            if self.kbm_raw is None and not self.kbm_rows:
                 tk.Label(frame, text=t("No binds of your own: the default keys."), bg=PANEL, fg=FAINT,
                          font=("Segoe UI", 9), anchor="w", padx=0).grid(row=0, column=0, columnspan=5, sticky="ew")
             labels = [t(label) for _name, label in KBM_ACTIONS]
@@ -4730,8 +4761,8 @@ def run_gui() -> int:
 
         def kbm_store(self):
             """Writes the rows to kbm_binds and saves the settings (the page has no Save button)."""
-            if self.kbm_raw is None:
-                self.vars["kbm_binds"].set(kbm_binds_text(r[:3] for r in self.kbm_rows))
+            self.vars["kbm_binds"].set(";".join(p for p in (kbm_binds_text(r[:3] for r in self.kbm_rows),
+                                                             self.kbm_raw or "") if p))
             self.collect_settings()
             try:
                 save_settings(self.settings)
@@ -4745,7 +4776,6 @@ def run_gui() -> int:
             self.kbm_store()
 
         def kbm_add(self):
-            self.kbm_raw = None
             self.kbm_rows = [r[:3] for r in self.kbm_rows] + [["both", "", "Square"]]
             self.render_kbm()
             self.kbm_capture(len(self.kbm_rows) - 1)
@@ -4884,7 +4914,9 @@ def run_gui() -> int:
                     "again, which takes a while (longer with Precompile every pipeline).\n\nYour saves are not "
                     "touched.\n\nContinue?", path=path, size=size_text(folder_size(path))), icon="warning"):
                 return
-            done, message = clear_shader_cache(self.settings, running=lambda: self.process is not None)
+            # The game may have been started (here or elsewhere) while the dialog was open: asked again now.
+            done, message = clear_shader_cache(self.settings,
+                                               running=lambda: self.process is not None or game_running())
             (messagebox.showinfo if done else messagebox.showwarning)(t("Clear shader cache"), message)
 
         def run_tool(self, name, what, state):

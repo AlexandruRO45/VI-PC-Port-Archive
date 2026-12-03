@@ -346,7 +346,7 @@
   "D-pad up": "Cruceta arriba",
   "Default keys": "Teclas por defecto",
   "In a vehicle": "En un vehículo",
-  "Kept as saved (the page cannot read it): {text}": "Se conserva tal cual (la página no puede leerlo): {text}",
+  "Kept as saved (the page cannot read it): {entries}": "Se conserva tal cual (la página no puede leerlo): {entries}",
   "LB (L1)": "LB (L1)",
   "LEONIDA_KBM_BINDS is also in Settings' advanced options: that one wins at PLAY.": "LEONIDA_KBM_BINDS también está en las opciones avanzadas de Ajustes: esa es la que cuenta al pulsar PLAY.",
   "LT (L2)": "LT (L2)",

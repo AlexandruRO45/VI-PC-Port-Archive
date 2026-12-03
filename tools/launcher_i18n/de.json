@@ -346,7 +346,7 @@
   "D-pad up": "Steuerkreuz oben",
   "Default keys": "Standardtasten",
   "In a vehicle": "Im Fahrzeug",
-  "Kept as saved (the page cannot read it): {text}": "Unverändert behalten (die Seite kann es nicht lesen): {text}",
+  "Kept as saved (the page cannot read it): {entries}": "Unverändert behalten (die Seite kann es nicht lesen): {entries}",
   "LB (L1)": "LB (L1)",
   "LEONIDA_KBM_BINDS is also in Settings' advanced options: that one wins at PLAY.": "LEONIDA_KBM_BINDS steht auch in den erweiterten Optionen der Einstellungen: diese gilt bei PLAY.",
   "LT (L2)": "LT (L2)",

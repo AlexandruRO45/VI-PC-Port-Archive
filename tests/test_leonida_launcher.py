@@ -215,16 +215,19 @@ class ForCardTests(unittest.TestCase):
         enabled, _ = launcher.settings_rules(values, self.NVIDIA, launch(console="series-s", rt="off"))
         self.assertFalse(enabled["resolution"])    # with DLSS's mode the script wants it left out
 
-    def test_card_chosen_names_the_menus_nvidia_switches(self) -> None:
-        self.assertEqual(launcher.card_chosen(["Resolution"], self.AMD),
-                         ["Resolution", "NoDlss", "NoFrameGen", "SmoothMotion"])
-        self.assertEqual(launcher.card_chosen(["NoDlss"], self.AMD), ["NoDlss", "NoFrameGen", "SmoothMotion"])
+    def test_card_mask_names_the_menus_nvidia_switches(self) -> None:
+        self.assertEqual(launcher.card_mask(self.AMD), ["NoDlss", "NoFrameGen", "SmoothMotion"])
         for card in (self.NVIDIA, self.UNKNOWN):
-            self.assertEqual(launcher.card_chosen(["Resolution"], card), ["Resolution"])
-        # Through play_command: -Chosen carries them.
-        command = launcher.play_command(self.settings(game_dir="D:\\Games"), repo="R", windows=True,
-                                        chosen=launcher.card_chosen([], self.AMD))
-        self.assertIn("NoDlss,NoFrameGen,SmoothMotion", command)
+            self.assertEqual(launcher.card_mask(card), [])
+        # Through play_command: -CardMask carries them, and -Chosen does not (a name there would remove the menu's
+        # value from its file).
+        command = launcher.play_command(self.settings(game_dir="D:\\Games"), repo="R", windows=True, chosen=[],
+                                        mask=launcher.card_mask(self.AMD))
+        self.assertEqual(command[command.index("-CardMask") + 1], "NoDlss,NoFrameGen,SmoothMotion")
+        self.assertEqual(command[command.index("-Chosen") + 1], "none")
+        command = launcher.play_command(self.settings(game_dir="D:\\Games"), repo="R", windows=True, chosen=[],
+                                        mask=launcher.card_mask(self.NVIDIA))
+        self.assertNotIn("-CardMask", command)
 
     def test_a_resolution_above_series_s_output_stays_out_without_dlss(self) -> None:
         # Series S with DLSS Quality and a saved 1440 (left out by the mode): on AMD it would come back and stop the
@@ -717,6 +720,62 @@ class ControlsTests(unittest.TestCase):
         for word in ("F1 opens", "F3 shows", "F4 opens", "F8 is", "F9 is", "VK_LMENU", "VK_RMENU", "VK_CAPITAL"):
             self.assertIn(word, reserved)
         self.assertEqual(reserved.count("(VK_"), 8)
+
+
+class LinuxPlayTests(unittest.TestCase):
+    """Linux PLAY: play-linux.sh gets the Controls page's binds and the advanced options in its environment (the
+    runtime inherits it), Advanced winning; the shader cache is the one play-linux.sh uses (review of #3272)."""
+
+    def test_variables_reach_play_linux(self):
+        settings = launcher.normalise({"game_dir": "/games/gta", "kbm_binds": "both:G=Square",
+                                       "advanced": "LEONIDA_HW_RT=1"})
+        command = launcher.play_command(settings, repo="/r", windows=False)
+        self.assertEqual(command[0], "env")
+        self.assertIn("LEONIDA_KBM_BINDS=both:G=Square", command)
+        self.assertIn("LEONIDA_HW_RT=1", command)
+        self.assertEqual(command[command.index("sh"):][:2], ["sh", os.path.join("/r", "scripts", "play-linux.sh")])
+        # Advanced wins over the Controls page.
+        settings = launcher.normalise({"game_dir": "/games/gta", "kbm_binds": "both:G=Square",
+                                       "advanced": "LEONIDA_KBM_BINDS=both:H=Cross"})
+        command = launcher.play_command(settings, repo="/r", windows=False)
+        self.assertIn("LEONIDA_KBM_BINDS=both:H=Cross", command)
+        self.assertNotIn("LEONIDA_KBM_BINDS=both:G=Square", command)
+        # Nothing to pass: the script alone, as before.
+        command = launcher.play_command(launcher.normalise({"game_dir": "/games/gta"}), repo="/r", windows=False)
+        self.assertEqual(command[0], "sh")
+
+    def test_the_linux_cache_is_play_linux_shs(self):
+        settings = launcher.normalise({"data_dir": "/ignored"})
+        self.assertEqual(launcher.shader_cache_dir(settings, windows=False,
+                                                   environ={"XDG_DATA_HOME": "/x", "HOME": "/h"}),
+                         os.path.join("/x", "leonida", "cache"))
+        self.assertEqual(launcher.shader_cache_dir(settings, windows=False, environ={"HOME": "/h"}),
+                         os.path.join("/h", ".local", "share", "leonida", "cache"))
+        self.assertEqual(launcher.shader_cache_dir(settings, windows=False,
+                                                   environ={"LEONIDA_CACHE_DIR": "/c", "HOME": "/h"}), "/c")
+        self.assertEqual(launcher.shader_cache_dir(settings, windows=True),
+                         os.path.join("/ignored", launcher.SHADER_CACHE))
+        script = (Path(launcher.REPO) / "scripts" / "play-linux.sh").read_text(encoding="utf-8")
+        self.assertIn("data=${XDG_DATA_HOME:-$HOME/.local/share}/leonida", script)
+        self.assertIn("LEONIDA_CACHE_DIR=${LEONIDA_CACHE_DIR:-$data/cache}", script)
+
+
+class SplitBindsTests(unittest.TestCase):
+    """Entries the Controls page cannot read are kept beside the rows it edits (review of #3272)."""
+
+    def test_no_t_call_passes_text(self):
+        # t(text, **values): a placeholder named {text} made t() fail with two values for `text` (the Controls page
+        # crashed as soon as it showed an entry it cannot read).
+        source = (Path(launcher.__file__)).read_text(encoding="utf-8")
+        self.assertNotRegex(source, r"\bt\((?:[^()]|\([^()]*\))*\btext=")
+        self.assertEqual(launcher.t("Kept as saved (the page cannot read it): {entries}", entries="x:Y=Z"),
+                         "Kept as saved (the page cannot read it): x:Y=Z")
+
+    def test_readable_and_kept(self):
+        rows, kept = launcher.split_kbm_binds("both:G=Square;vehicle:N=FutureAction; foot:F1=A ;foot:V=RB")
+        self.assertEqual(rows, [("both", "G", "Square"), ("foot", "V", "RB")])
+        self.assertEqual(kept, ["vehicle:N=FutureAction", "foot:F1=A"])
+        self.assertEqual(launcher.split_kbm_binds(""), ([], []))
 
 
 class NeededFilesTests(unittest.TestCase):
