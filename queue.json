@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T04:58:05Z",
+  "generated_at": "2026-12-03T05:04:43Z",
   "counts": {
-    "total_open_scanned": 898,
-    "gate_passing_candidates": 437,
-    "needing_tests": 165,
+    "total_open_scanned": 897,
+    "gate_passing_candidates": 436,
+    "needing_tests": 164,
     "ready_to_merge": 17,
-    "llm_cached": 165,
+    "llm_cached": 164,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -416,39 +416,6 @@
         "New unit test hand-inserts fence marks and signals the fence on the CPU, so it does not exercise real GPU completion ordering.",
         "note_copy_scratch_budget logs only once per process, so later budget exhaustion events are silent in logs.",
         "Smoke run is claimed on one GPU model only; no coverage is stated for other vendors or drivers."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3711,
-      "title": "D3D12.X: keep first scale_indirect_pipeline entry alive across races",
-      "url": "https://github.com/xcl-dev/xcl/pull/3711",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "69391983bf2d922061cec249ac7363a95604359c",
-      "updated_at": "2026-12-03T04:56:52Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": false,
-      "needs_amd": true,
-      "test_tier": 3,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 1,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": true,
-      "testing_hint": "Verify that concurrent first-frame two-pass ExecuteIndirect(DispatchMesh) submits on a cold cache no longer crash in SetPipelineState, and that the new cache race unit test passes.",
-      "red_flags": [
-        "Unit test substitutes Arc<Entry> for real COM objects, so it does not exercise the actual D3D12 PSO/root-signature lifetime path",
-        "Race fix depends on callers never outliving cache entries; the Rewrite and DeferredWork raw-pointer lifetime assumptions are not changed or ",
-        "Summary text is truncated mid-sentence, so the stated fix description is incomplete"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
