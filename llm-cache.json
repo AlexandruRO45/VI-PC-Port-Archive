@@ -1283,13 +1283,6 @@
       "test_tier": 2,
       "testing_hint": "Verify that a CopyIntoSubresource write followed immediately by ExecuteCommandLists reaches the GPU in that same submit, including a copy spanning two 2 MiB blocks. Run the new xg unit test and the write-watch texture ch"
     },
-    "3438:7e19b3e1ba8c06abd55c1c88e96cfe28034766ae": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [],
-      "test_tier": 0,
-      "testing_hint": "Check that the new CONTRIBUTING.md bullet renders in the Licence and provenance list and that the PR template shows the new unchecked box above 'What is in it'. Confirm the description check still rejects an untouched te"
-    },
     "346:19ea0078abea3bd95356156601a8cdd2b51cd2c3": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
@@ -1585,16 +1578,6 @@
       ],
       "test_tier": 2,
       "testing_hint": "Under Wine, confirm reads of resident ranges up to 16 pages return correct bytes, and that a range containing a guard page still returns zeros and leaves the guard in place. Windows reads should be unchanged."
-    },
-    "3610:4a4ef436ef5fb987ed91728c64eea8fc1168da6f": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The diff does not show an `import io` in test_discord_mirror.py; confirm it exists or the new setUp will raise NameError.",
-        "Patching sys.stdout for every test may hide output from code that binds its stream at import time; confirm the log really goes through the p"
-      ],
-      "test_tier": 0,
-      "testing_hint": "On Windows, run `python -m unittest discover -s scripts -p \"test_*.py\"` and confirm the 8 test_discord_mirror errors are gone. Also check that the before_first_write shell test still exercises the failure path."
     },
     "3611:73a197aa1813b8b813e9bcd8a1fc786b8715ef14": {
       "gpu_targets": [

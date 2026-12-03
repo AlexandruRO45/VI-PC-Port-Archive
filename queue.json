@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T02:00:31Z",
+  "generated_at": "2026-12-03T02:01:57Z",
   "counts": {
     "total_open_scanned": 900,
     "gate_passing_candidates": 447,
-    "needing_tests": 176,
-    "ready_to_merge": 16,
-    "llm_cached": 176,
+    "needing_tests": 174,
+    "ready_to_merge": 18,
+    "llm_cached": 174,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1423,7 +1423,7 @@
       "author": "jeroenhaentjens",
       "base": "main",
       "head_sha": "4ede28030c87b1a36518b25f7924f7073b952ced",
-      "updated_at": "2026-12-03T01:51:39Z",
+      "updated_at": "2026-12-03T01:59:29Z",
       "goal": false,
       "gpu_targets": [
         "amd"
@@ -1620,35 +1620,6 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
-      "number": 3610,
-      "title": "Tests: the Discord mirror tests pass on Windows",
-      "url": "https://github.com/xcl-dev/xcl/pull/3610",
-      "author": "fromthemoonx",
-      "base": "main",
-      "head_sha": "4a4ef436ef5fb987ed91728c64eea8fc1168da6f",
-      "updated_at": "2026-12-02T15:52:10Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Decodere"
-      ],
-      "disagrees": false,
-      "testing_hint": "On Windows, run `python -m unittest discover -s scripts -p \"test_*.py\"` and confirm the 8 test_discord_mirror errors are gone. Also check that the before_first_write shell test still exercises the failure path.",
-      "red_flags": [
-        "The diff does not show an `import io` in test_discord_mirror.py; confirm it exists or the new setUp will raise NameError.",
-        "Patching sys.stdout for every test may hide output from code that binds its stream at import time; confirm the log really goes through the p"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
       "number": 3548,
       "title": "PE loader: rewrite console waits that cross an 8-byte word",
       "url": "https://github.com/xcl-dev/xcl/pull/3548",
@@ -1747,32 +1718,6 @@
         "Diff is truncated in the console_heap.rs hunk; the full shared_heap write order cannot be verified from the provided text",
         "DXC-dependent test returns early via skip_test when DXC is absent, so the scalar flat-read assertion may silently not run"
       ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3438,
-      "title": "Docs: no code or docs from leaked or NDA-only SDKs",
-      "url": "https://github.com/xcl-dev/xcl/pull/3438",
-      "author": "rafaelfalcao11",
-      "base": "main",
-      "head_sha": "7e19b3e1ba8c06abd55c1c88e96cfe28034766ae",
-      "updated_at": "2026-12-02T14:13:41Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "fromthemoonx"
-      ],
-      "disagrees": false,
-      "testing_hint": "Check that the new CONTRIBUTING.md bullet renders in the Licence and provenance list and that the PR template shows the new unchecked box above 'What is in it'. Confirm the description check still rejects an untouched te",
-      "red_flags": [],
       "triaged_by": "claude-haiku-5-5"
     },
     {
@@ -4331,7 +4276,7 @@
       "author": "Pipodi",
       "base": "main",
       "head_sha": "273cce7a519056021acd8a031c0ec88217722239",
-      "updated_at": "2026-12-02T15:59:03Z",
+      "updated_at": "2026-12-03T01:59:56Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -5792,6 +5737,26 @@
         "brainhay5",
         "saintwolf",
         "tiagonleal"
+      ]
+    },
+    {
+      "number": 3438,
+      "title": "Docs: no code or docs from leaked or NDA-only SDKs",
+      "url": "https://github.com/xcl-dev/xcl/pull/3438",
+      "head_sha": "7e19b3e1ba8c06abd55c1c88e96cfe28034766ae",
+      "checked_by": [
+        "fromthemoonx",
+        "grathepic"
+      ]
+    },
+    {
+      "number": 3610,
+      "title": "Tests: the Discord mirror tests pass on Windows",
+      "url": "https://github.com/xcl-dev/xcl/pull/3610",
+      "head_sha": "4a4ef436ef5fb987ed91728c64eea8fc1168da6f",
+      "checked_by": [
+        "Decodere",
+        "grathepic"
       ]
     },
     {
