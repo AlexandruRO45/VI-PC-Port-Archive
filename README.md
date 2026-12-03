@@ -162,6 +162,8 @@ about 30 GB of memory, so make sure no earlier copy of `victory.exe` is still ru
 
 ### AMD donor trial
 
+[AMD build and play guide](docs/index.html) covers setup, Prologue results, renderer trials, controls and diagnostics.
+
 Run the RX 9070 XT profile with one command. It translates stale shaders,
 warms missing previously used pipelines, then starts the game with the 60 FPS cap,
 performance HUD, and logs enabled. A warm cache goes straight to play.

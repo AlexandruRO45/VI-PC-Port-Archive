@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="An AMD RX 9070 XT guide to the ReVIctory development build, its launcher, Prologue measurements and diagnostics.">
+  <title>ReVIctory for AMD · Build &amp; play guide</title>
+  <style>
+    :root { color-scheme:light; --bg:#f4efe5; --paper:#fffbf3; --ink:#242724; --muted:#505b55; --rule:#d8d1c2; --accent:#9d321f; --soft:#f4dfd3; --green:#245c4e; --dark:#162b27; --code:#1c2824; --code-ink:#fff5e3; --shadow:#3d2c1b15; }
+    :root[data-theme=dark] { color-scheme:dark; --bg:#151c19; --paper:#1d2722; --ink:#f7ecdb; --muted:#bac9bd; --rule:#415046; --accent:#ffa68a; --soft:#432b22; --green:#a4d8c6; --dark:#10201c; --code:#101916; --code-ink:#fff5e3; --shadow:#0005; }
+    * { box-sizing:border-box; }
+    html { scroll-padding-top:6rem; scroll-behavior:smooth; }
+    body { margin:0; background:var(--bg); color:var(--ink); font:1rem/1.65 "Segoe UI", system-ui, sans-serif; }
+    a { color:var(--accent); text-underline-offset:.2em; }
+    a:focus-visible, button:focus-visible { outline:3px solid var(--accent); outline-offset:4px; }
+    button { font:inherit; cursor:pointer; }
+    .skip { position:absolute; left:1rem; top:-8rem; z-index:4; background:var(--paper); padding:.5rem 1rem; }
+    .skip:focus { top:1rem; }
+    .mast { position:sticky; top:0; z-index:3; background:var(--paper); border-bottom:1px solid var(--rule); }
+    .mast-inner { max-width:1420px; margin:auto; padding:.75rem clamp(1rem,4vw,4rem); display:flex; justify-content:space-between; align-items:center; gap:1rem; }
+    .brand { display:flex; align-items:center; gap:.65rem; font-weight:750; text-decoration:none; color:var(--ink); }
+    .mark { padding:.1rem .42rem; background:var(--accent); color:var(--paper); border-radius:.25rem; font-family:Georgia,serif; }
+    .theme, .copy { border:1px solid var(--rule); border-radius:.4rem; padding:.2rem .65rem; color:var(--ink); background:var(--paper); }
+    .shell { max-width:1420px; margin:auto; padding:2rem clamp(1rem,4vw,4rem) 4rem; display:grid; grid-template-columns: minmax(9rem,12rem) minmax(0,1fr); gap:clamp(1.5rem,5vw,5rem); }
+    nav { position:sticky; top:5.25rem; align-self:start; }
+    nav strong { display:block; font-size:.8rem; letter-spacing:.11em; text-transform:uppercase; margin-bottom:.65rem; }
+    nav a { display:block; color:var(--muted); text-decoration:none; padding:.32rem .75rem; border-left:1px solid var(--rule); }
+    nav a:hover { color:var(--accent); border-color:var(--accent); }
+    .hero { border-radius:1rem; background:radial-gradient(ellipse at 86% 12%,#426552 0%,transparent 55%),linear-gradient(145deg,#172e29,#192722); color:#fff5e3; padding:clamp(1.6rem,6vw,4.7rem); overflow:hidden; }
+    h1,h2 { font-family:Georgia, "Times New Roman",serif; letter-spacing:-.04em; line-height:1.04; margin:0 0 .75rem; }
+    h1 { font-size:clamp(3rem,8vw,6.6rem); max-width:10ch; }
+    h2 { font-size:clamp(2rem,4vw,3.2rem); }
+    h3 { margin:.12rem 0 .4rem; font-size:1.05rem; }
+    .eyebrow { text-transform:uppercase; letter-spacing:.13em; font-weight:700; font-size:.76rem; margin:0 0 1rem; }
+    .hero p:last-of-type { max-width:54ch; color:#e4e6d7; }
+    .hero a { color:#ffe0cc; font-weight:650; }
+    .metrics,.cards { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:1rem; margin:1.1rem 0; }
+    .metric,.card { border:1px solid var(--rule); border-radius:.7rem; background:var(--paper); padding:1rem; box-shadow:0 4px 16px var(--shadow); }
+    .metric b { display:block; color:var(--green); font:700 clamp(1.8rem,4vw,2.7rem)/1.1 Georgia,serif; }
+    .metric span,.quiet,figcaption { color:var(--muted); font-size:.9rem; }
+    section + section { margin-top:3rem; padding-top:2rem; border-top:1px solid var(--rule); }
+    p { margin:.5rem 0 1rem; }
+    code,kbd { font: .9em/1.5 "Cascadia Mono", Consolas, monospace; overflow-wrap:anywhere; }
+    kbd { border:1px solid var(--rule); border-radius:.25rem; padding:.08rem .3rem; background:var(--paper); white-space:nowrap; }
+    pre { margin:0; padding:1rem; overflow:auto; background:var(--code); color:var(--code-ink); border-radius:0 0 .55rem .55rem; }
+    pre code { white-space:pre; }
+    .code-title { display:flex; justify-content:space-between; align-items:center; gap:.5rem; border:1px solid var(--rule); border-bottom:0; border-radius:.55rem .55rem 0 0; padding:.4rem .8rem; background:var(--paper); font-size:.85rem; }
+    .notice { border-left:3px solid var(--accent); background:var(--soft); padding:.75rem 1rem; margin:1rem 0; }
+    .table-scroll { overflow:auto; border:1px solid var(--rule); border-radius:.55rem; }
+    table { border-collapse:collapse; width:100%; min-width:35rem; background:var(--paper); font-size:.92rem; }
+    th,td { text-align:left; vertical-align:top; border-bottom:1px solid var(--rule); padding:.65rem .75rem; }
+    th { color:var(--green); }
+    tr:last-child td { border-bottom:0; }
+    .num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+    details { border-top:1px solid var(--rule); padding:.65rem 0; }
+    summary { cursor:pointer; font-weight:650; }
+    footer { border-top:1px solid var(--rule); color:var(--muted); padding:1.25rem 0 0; margin-top:3rem; }
+    @media(max-width:850px) { .shell { grid-template-columns:minmax(0,1fr); gap:1rem; } nav { position:static; display:flex; gap:.4rem; flex-wrap:wrap; } nav strong { flex-basis:100%; margin:0; } nav a { border:1px solid var(--rule); border-radius:.3rem; padding:.1rem .48rem; } }
+    @media(max-width:560px) { .metrics,.cards { grid-template-columns:1fr; gap:.55rem; } .metric { display:flex; align-items:baseline; gap:.6rem; } }
+    @media(prefers-reduced-motion:reduce) { html { scroll-behavior:auto; } }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to guide</a>
+  <header class="mast"><div class="mast-inner">
+    <a class="brand" href="#top"><span class="mark" aria-hidden="true">VI</span> ReVIctory <span class="quiet">AMD guide</span></a>
+    <button class="theme" id="theme" type="button" aria-pressed="false">Dark theme</button>
+  </div></header>
+  <div class="shell">
+    <nav aria-label="On this page">
+      <strong>On this page</strong>
+      <a href="#start">Quick start</a><a href="#performance">Prologue results</a>
+      <a href="#renderer">Renderer trials</a><a href="#controls">Controls and HUD</a>
+      <a href="#diagnostics">Capture a render issue</a><a href="#troubleshooting">Troubleshooting</a>
+      <a href="#credits">Sources and credits</a>
+    </nav>
+    <main id="main">
+      <section class="hero" id="top">
+        <p class="eyebrow">ReVIctory development build · Windows</p>
+        <h1>ReVIctory for AMD</h1>
+        <p>Launch at 4K with a 60 FPS cap, native DualSense input, and a performance HUD. Prepare shaders automatically and reproduce renderer changes one at a time.</p>
+        <a href="#start">Build and launch ↓</a>
+      </section>
+      <div class="metrics" aria-label="RX 9070 XT playtest overview">
+        <div class="metric"><b>4K</b><span>3840 × 2160 output</span></div>
+        <div class="metric"><b>43.2</b><span>FPS median in 13 baseline samples at 1–3k draws</span></div>
+        <div class="metric"><b>60</b><span>FPS cap, including menus</span></div>
+      </div>
+      <section id="start">
+        <h2>Quick start</h2>
+        <p>Use your own supported game files, Windows with D3D12, and the Rust toolchain pinned by this repository. See the <a href="../README.md">project README</a> for configuration and build prerequisites.</p>
+        <div class="code-title"><span>PowerShell · from the repository root</span><button class="copy" type="button" data-copy="quick">Copy</button></div>
+        <pre id="quick"><code>cargo build --locked --profile diag -p victory --features diagnostics
+.scriptsplay.ps1 -AmdDonorTrial -Exe 'D:path	ogame_scarlett_master.exe'</code></pre>
+        <p>The launcher checks the cache, translates outdated shaders, and warms missing previously used pipelines before starting. The console displays percentages for each stage that needs work. Subsequent runs with a current cache go straight to play.</p>
+        <p>For a desktop shortcut, use PowerShell with <code>-File</code> followed by the full script path and the same launch arguments. Set the working directory to the repository root.</p>
+      </section>
+      <section id="performance">
+        <h2>Prologue results</h2>
+        <p>The tester reported a clear FPS improvement and confirmed that textures and shaders looked good in both the baseline and shader-only runs. The tables summarize periodic GPU HUD log samples from the same RX 9070 XT at 4K with a 60 FPS cap.</p>
+        <div class="table-scroll"><table>
+          <thead><tr><th scope="col">Run</th><th scope="col" class="num">1,000–2,999 draws<br>Median FPS / samples</th><th scope="col" class="num">3,000–5,999 draws<br>Median FPS / samples</th><th scope="col" class="num">Fresh PSOs<br>during play</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Initial full experiment run</th><td class="num">24.6 / 17</td><td class="num">25.4 / 8</td><td class="num">1,227</td></tr>
+            <tr><th scope="row">AMD baseline</th><td class="num">43.2 / 13</td><td class="num">34.2 / 3</td><td class="num">0</td></tr>
+            <tr><th scope="row">Shader-size experiment</th><td class="num">40.65 / 2</td><td class="num">35.8 / 1</td><td class="num">38</td></tr>
+          </tbody>
+        </table></div>
+        <p class="notice">These runs followed different moments in the Prologue and had different cache states. The sample medians describe observed performance. A matched route and a warm cache for both variants are needed to measure the effect of an individual port.</p>
+        <details><summary>How to collect a matched comparison</summary><p>Use the same save, camera route, render settings, cap, and logging. Let both variants finish preparing, then repeat the same gameplay interval. Keep the menu samples out of the comparison and compare the same draw-count ranges. See the <a href="benchmark-harness.md">benchmark harness</a> for longer runs.</p></details>
+      </section>
+      <section id="renderer">
+        <h2>Renderer trials</h2>
+        <p>The 9070 XT baseline leaves the constant-buffer rewrite, file-backed physical memory, and experimental submission joining disabled. Select one experiment to compare against that baseline.</p>
+        <div class="code-title"><span>PowerShell · shader-size comparison</span><button class="copy" type="button" data-copy="trial">Copy</button></div>
+        <pre id="trial"><code>.scriptsplay.ps1 -AmdDonorTrial -RenderTrial ShaderSize -Exe 'D:path	ogame_scarlett_master.exe'</code></pre>
+        <div class="table-scroll"><table>
+          <thead><tr><th scope="col">Trial</th><th scope="col">Change</th><th scope="col">Source</th></tr></thead>
+          <tbody>
+            <tr><th scope="row"><code>ShaderSize</code></th><td>Alternate RDNA4 buffer-size handle lowering with a separate shader cache key.</td><td><a href="https://github.com/ProjectLeonida/mandy/pull/3334">Mandy #3334</a>, <a href="https://github.com/Androtim/MiniVI/pull/385">MiniVI #385</a></td></tr>
+            <tr><th scope="row"><code>TextureQueue</code></th><td>Index texture slots by the frame they become due.</td><td><a href="https://github.com/lobomfz/VIctory-xmem/pull/295">xmem #295</a></td></tr>
+            <tr><th scope="row"><code>SkipStaging</code></th><td>Skip staging refresh for an upload already fully covered by GPU writes.</td><td><a href="https://github.com/lobomfz/VIctory-xmem/pull/248">xmem #248</a></td></tr>
+            <tr><th scope="row"><code>ScopedWatch</code></th><td>Limit ahead page-query guards to the queried ranges.</td><td><a href="https://github.com/lobomfz/VIctory-xmem/pull/312">xmem #312</a></td></tr>
+            <tr><th scope="row"><code>HeapSpans</code></th><td>Cache the span of buffer views for each host copy.</td><td><a href="https://github.com/lobomfz/VIctory-xmem/pull/304">xmem #304</a>, <a href="https://github.com/readmet3xt-lab/foxhound/pull/545">Foxhound #545</a></td></tr>
+            <tr><th scope="row"><code>Eviction</code></th><td>Add a 256 MiB soft limit to a texture-eviction pass, with extra room under near-term pressure.</td><td><a href="https://github.com/ProjectLeonida/mandy/pull/3296">Mandy #3296</a></td></tr>
+            <tr><th scope="row"><code>TextureBudget</code></th><td>Share an 8 ms foreground texture-pass budget per frame.</td><td><a href="https://github.com/ProjectLeonida/mandy/pull/3291">Mandy #3291</a></td></tr>
+          </tbody>
+        </table></div>
+      </section>
+      <section id="controls">
+        <h2>Controls and HUD</h2>
+        <div class="cards">
+          <div class="card"><h3>DualSense</h3><p>Native Sony HID supports USB and Bluetooth input. Connect before launch for automatic PlayStation icons on the supported game build. Some animated prompts use their own pictures.</p></div>
+          <div class="card"><h3><kbd>F3</kbd> Performance HUD</h3><p>Toggle FPS, frame times, draw count, CPU and GPU load, VRAM and texture-queue figures. <kbd>F1</kbd> opens the overlay menu.</p></div>
+          <div class="card"><h3>Optional USB effects</h3><p><code>-More @{VICTORY_DUALSENSE='1'}</code> requests adaptive trigger effects, light-bar output and USB mixer haptics.</p></div>
+        </div>
+        <p>Use <code>-More @{VICTORY_PROMPTS='xbox'}</code> to select Xbox icons, or <code>-More @{VICTORY_PANEL='0'}</code> to start with the HUD hidden.</p>
+      </section>
+      <section id="diagnostics">
+        <h2>Capture a render issue</h2>
+        <p>Press <kbd>F10</kbd> while the affected frame is visible. The diagnostics build timestamps the request, logs the frame number, and saves the next frame before the HUD is drawn. It performs the readback on demand.</p>
+        <p>For a brief flash, start <kbd>F11</kbd> recording before the scene and press it again to save the sequence, submission details and render events. This capture uses additional memory and GPU readback.</p>
+        <ul><li>Logs live in <code>%LOCALAPPDATA%
+evictorylogs</code>. Their suffix identifies the baseline or trial.</li>
+          <li>Images and frame sequences live in <code>%LOCALAPPDATA%
+evictorycaptures</code>.</li>
+          <li><code>-More @{VICTORY_CARD_BATCH_TIMING='1'}</code> logs GPU sync, hashing and compare durations. Use the same setting on both sides of a benchmark.</li></ul>
+      </section>
+      <section id="troubleshooting">
+        <h2>Troubleshooting</h2>
+        <details open><summary>Missing geometry, flicker or a black in-engine scene</summary><p>Reproduce with the AMD baseline first. Use <kbd>F10</kbd> or <kbd>F11</kbd> and note the scene. The run log distinguishes shader cache activity, late pipelines, missing descriptors and device removal, while the capture shows what actually reached the screen.</p></details>
+        <details><summary>Green or black startup video</summary><p>The 9070 XT profile disables file-backed physical memory. Preserve that setting when comparing renderer trials. Startup video and in-engine scenes use different rendering paths.</p></details>
+        <details><summary>Slow launch or first entry into gameplay</summary><p>Cold caches require shader translation and pipeline warming. The warm stage covers previously used pipelines. Gameplay may still encounter new pipelines, and the run log records those compiles.</p></details>
+        <details><summary>Controller moves but icons are Xbox</summary><p>Connect the Sony pad before starting the game and check the run log for the prompt selection and icon-movie load. Prompts are chosen at launch on the supported title build.</p></details>
+      </section>
+      <section id="credits">
+        <h2>Sources and credits</h2>
+        <ul>
+          <li>Darner’s pool backing release outside allocator locks was adapted from <a href="https://git.gtahub.st/github/codefloe.com--TrustNo1--Darner/commit/ff585c0a53bc4e0721854e2ca200f38bbead221f">Darner #283 by ALeCs1080</a>.</li>
+          <li>GPU batch timing comes from <a href="https://github.com/ProjectLeonida/mandy/pull/3323">Mandy #3323</a>. DualSense output effects come from <a href="https://github.com/lobomfz/VIctory-xmem/pull/273">VIctory-xmem #273</a>.</li>
+          <li>Native Sony input and PlayStation icons build on <a href="https://github.com/readmet3xt-lab/foxhound">Foxhound</a>, <a href="https://github.com/ReTerryDavis/ReVIctory/pull/22">ReVIctory #22</a>, and <a href="https://github.com/ReTerryDavis/ReVIctory/pull/23">ReVIctory #23</a>.</li>
+          <li>The tested development snapshot also includes ReVIctory <a href="https://github.com/ReTerryDavis/ReVIctory/pull/24">#24</a>, <a href="https://github.com/ReTerryDavis/ReVIctory/pull/25">#25</a>, <a href="https://github.com/ReTerryDavis/ReVIctory/pull/26">#26</a>, <a href="https://github.com/ReTerryDavis/ReVIctory/pull/27">#27</a>, and <a href="https://github.com/ReTerryDavis/ReVIctory/pull/28">#28</a>.</li>
+        </ul>
+        <p>The structure of this guide was inspired by <a href="https://github.com/Belobug/VIctory-Belobug-AMD">Belobug’s AMD build guide</a>. See the project <a href="../LICENSE">license</a> and <a href="asset-policy.md">asset policy</a>.</p>
+      </section>
+      <footer>ReVIctory · RX 9070 XT development notes</footer>
+    </main>
+  </div>
+  <script>
+    (() => {
+      const root = document.documentElement;
+      const button = document.querySelector('#theme');
+      let saved;
+      try { saved = localStorage.getItem('revictory-amd-guide-theme'); } catch (_) {}
+      function theme(dark) {
+        root.dataset.theme = dark ? 'dark' : 'light';
+        button.setAttribute('aria-pressed', String(dark));
+        button.textContent = dark ? 'Light theme' : 'Dark theme';
+      }
+      theme(saved ? saved === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches);
+      button.addEventListener('click', () => {
+        theme(root.dataset.theme !== 'dark');
+        try { localStorage.setItem('revictory-amd-guide-theme', root.dataset.theme); } catch (_) {}
+      });
+      document.querySelectorAll('[data-copy]').forEach((copy) => {
+        copy.addEventListener('click', async () => {
+          const block = document.getElementById(copy.dataset.copy);
+          try {
+            await navigator.clipboard.writeText(block.textContent);
+            copy.textContent = 'Copied';
+          } catch (_) {
+            const range = document.createRange();
+            range.selectNodeContents(block);
+            const selection = document.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+            copy.textContent = 'Selected';
+          }
+          setTimeout(() => { copy.textContent = 'Copy'; }, 1500);
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

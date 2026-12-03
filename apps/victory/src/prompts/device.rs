@@ -67,3 +67,10 @@ fn path_of(set: isize, iface: &SP_DEVICE_INTERFACE_DATA) -> Option<String> {
     // SAFETY: the path's own bytes, just measured.
     Some(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(path, len) }))
 }
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires a connected Sony controller"]
+fn detects_a_connected_sony_pad_for_prompt_selection() {
+    assert!(playstation_pad_present());
+}

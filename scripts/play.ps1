@@ -374,6 +374,7 @@ if ($AmdDonorTrial) {
     $settings['VICTORY_DUALSENSE'] = '0'
     $settings['VICTORY_PANEL'] = '1'
     $settings['VICTORY_STATS_LOG'] = '1'
+    $settings['VICTORY_LOG'] = 'info'
     $settings['VICTORY_HID_PADS'] = '1'
     switch ($RenderTrial) {
         ShaderSize    { $settings['VICTORY_SIZE_HANDLE_NONUNIFORM'] = '1' }
