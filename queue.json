@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T11:49:44Z",
+  "generated_at": "2026-12-03T12:00:26Z",
   "counts": {
     "total_open_scanned": 900,
-    "gate_passing_candidates": 431,
+    "gate_passing_candidates": 432,
     "needing_tests": 160,
     "ready_to_merge": 14,
     "llm_cached": 160,
-    "llm_calls_this_run": 0
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -3049,6 +3049,37 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3725,
+      "title": "D3D12.X: streamed textures read through their pages are rechecked there",
+      "url": "https://github.com/xcl-dev/xcl/pull/3725",
+      "author": "Lakanya",
+      "base": "main",
+      "head_sha": "8a16e245b1b3b922418b79f86fbfd7176b729033",
+      "updated_at": "2026-12-03T11:50:22Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Load a title with paged streamed textures, move physical pages, and confirm late-written texels appear on screen. Check upload byte counts drop versus whole re-uploads.",
+      "red_flags": [
+        "Diff is truncated mid-expression in recheck_streamed_unwatched_at, so the paged results path and the unpaged path cannot be fully verified.",
+        "Three 128-byte probes per 64 KiB page can miss sparse texel writes between probes, leaving some late changes undetected.",
+        "Dirty-page expansion steps by the page size from a masked source address; alignment and end-bound handling for ranges spanning pages need ch"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3685,
       "title": "D3D12.X: keep an argument-ordering buffer per device",
       "url": "https://github.com/xcl-dev/xcl/pull/3685",
@@ -4597,38 +4628,6 @@
         "Diff is truncated; late_release.rs and pso_async.rs changes cannot be fully reviewed.",
         "record_generation was removed from PreparedNativePipeline; confirm no remaining call sites.",
         "Fallback COM references via retain_com must be released on every reset and retirement path to avoid leaks."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2302,
-      "title": "Recompiler: replace tn[4]/id[4] local arrays in bvh_intersect with scalars",
-      "url": "https://github.com/xcl-dev/xcl/pull/2302",
-      "author": "fixgep",
-      "base": "main",
-      "head_sha": "b1d353e4464987c0bc7f4f0eda36f8d1da0ee393",
-      "updated_at": "2026-12-03T11:13:22Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": false,
-      "test_tier": 3,
-      "areas": [
-        "area:recompiler",
-        "area:tests"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify ray-BVH intersection results for box (type 4/5) and triangle nodes, sorted and unsorted, match pre-change output on both GPU vendors. Confirm generated shaders compile at -O0, -O1, and default.",
-      "red_flags": [
-        "Triangle-path select() and pick4() now evaluate both operands unconditionally; confirm all loads stay in bounds for every node type.",
-        "DXIL test returns early without failing when the DXC location is missing, so it can pass silently; the zero-alloca assertion is not visible ",
-        "The new source-string test only checks for substrings like 'tn[' and 'child[k]', which is a weak guard for the no-local-array property."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
