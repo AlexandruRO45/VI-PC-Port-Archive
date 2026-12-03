@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T09:15:57Z",
+  "generated_at": "2026-12-03T09:25:11Z",
   "counts": {
-    "total_open_scanned": 901,
+    "total_open_scanned": 900,
     "gate_passing_candidates": 431,
     "needing_tests": 162,
     "ready_to_merge": 13,
@@ -2670,13 +2670,43 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1415,
+      "title": "VFS: synchronize merged directory handle access",
+      "url": "https://github.com/xcl-dev/xcl/pull/1415",
+      "author": "hajduzsolt",
+      "base": "main",
+      "head_sha": "cd47fe2c8e61395ab5ee13cee5bbacc207b93006",
+      "updated_at": "2026-12-03T09:23:35Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Run the xcl unit tests, including merged_find_serializes_iteration_and_close, and confirm merged FindNext/FindClose return all entries once and that a second close falls through to the original API.",
+      "red_flags": [
+        "merged_next and close_merged now call MERGED.lock().unwrap(); a poisoned lock panics inside extern \"system\" hooks, where the old code used .",
+        "The test leaks the MergedFind box if an assertion panics before close_merged runs.",
+        "Removing is_merged leaves a stray double blank line near MERGED."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1218,
       "title": "kernelx: the title's LoadLibrary of a system DLL takes its own reference",
       "url": "https://github.com/xcl-dev/xcl/pull/1218",
       "author": "emirduran707",
       "base": "main",
       "head_sha": "8200da864e6576b8a63d6b33effc2ec441666ff7",
-      "updated_at": "2026-12-03T09:14:25Z",
+      "updated_at": "2026-12-03T09:14:39Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -4722,34 +4752,6 @@
         "Diff is truncated; the new test body and the testtitle gpu.rs/main.rs title check cannot be fully reviewed",
         "Closure in pipeline_state shadows the outer `d` binding, which hurts readability",
         "Hand-built synthetic XDAT/XBCH/FSSM container in the test may be brittle against container format changes"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1415,
-      "title": "VFS: synchronize merged directory handle access",
-      "url": "https://github.com/xcl-dev/xcl/pull/1415",
-      "author": "hajduzsolt",
-      "base": "main",
-      "head_sha": "cd47fe2c8e61395ab5ee13cee5bbacc207b93006",
-      "updated_at": "2026-12-03T07:47:42Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Run the xcl unit tests, including merged_find_serializes_iteration_and_close, and confirm merged FindNext/FindClose return all entries once and that a second close falls through to the original API.",
-      "red_flags": [
-        "merged_next and close_merged now call MERGED.lock().unwrap(); a poisoned lock panics inside extern \"system\" hooks, where the old code used .",
-        "The test leaks the MergedFind box if an assertion panics before close_merged runs.",
-        "Removing is_merged leaves a stray double blank line near MERGED."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
