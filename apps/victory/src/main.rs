@@ -380,9 +380,11 @@ fn load_mods() {
     let Some(dir) = std::env::var_os("LOCALAPPDATA")
         .map(|d| std::path::PathBuf::from(d).join("victory").join("mods"))
     else {
+        println!("Mods: none");
         return;
     };
     let Ok(listed) = std::fs::read_dir(&dir) else {
+        println!("Mods: none");
         return;
     };
     let mut dlls: Vec<std::path::PathBuf> = listed
@@ -394,15 +396,27 @@ fn load_mods() {
         })
         .collect();
     dlls.sort();
+    let mut report = Vec::new();
+    let mut loaded = Vec::new();
     for dll in dlls {
         let wide: Vec<u16> = dll.as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: `wide` is a NUL-terminated path that outlives the call.
         if unsafe { LoadLibraryW(wide.as_ptr()) }.is_null() {
-            println!("Mod {} did not load: running without it.", dll.display());
+            report.push(format!("Mod {} did not load: running without it.", dll.display()));
         } else {
-            println!("Mod {} loaded.", dll.display());
+            report.push(format!("Mod {} loaded.", dll.display()));
+            loaded.push(dll.file_name().map_or_else(
+                || dll.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            ));
         }
     }
+    // The first lines of the log: reports from a modded run have to say so.
+    println!("Mods: {}", if loaded.is_empty() { "none".to_owned() } else { loaded.join(", ") });
+    for line in report {
+        println!("{line}");
+    }
+    victory_loader::note_mods(loaded);
 }
 
 #[cfg(not(windows))]

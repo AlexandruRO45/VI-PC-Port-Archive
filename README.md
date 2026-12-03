@@ -210,8 +210,10 @@ releases hold none (see [docs/asset-policy.md](docs/asset-policy.md)); a profile
 - **Frame-generation unlockers and other mods.** Proxy DLLs placed beside the program's `.exe` (`winmm.dll`,
   `version.dll`, `dxgi.dll`, `d3d12.dll`) load before the layer and can break it ("Failed to allocate upload
   buffer"). Put mods in `%LOCALAPPDATA%\victory\mods` instead: every `.dll` there is loaded in name order just
-  before the program starts, and named in the log. A mod runs with full access: only use ones you trust, and remove
-  them before reporting a problem. See [docs/multi-frame-generation.md](docs/multi-frame-generation.md).
+  before the program starts, and named in the log: the first lines say `Mods: none` or list the mods the run loaded,
+  and every crash report has a `mods loaded:` line. A mod runs with full access: only use ones you trust, and remove
+  them before reporting a problem. See [docs/multi-frame-generation.md](docs/multi-frame-generation.md); a mod that
+  needs to know where the title is mapped can use the experimental [callback](docs/mod-callback.md).
 - **Very wide monitors.** In fullscreen the picture keeps its shape with black bars when the monitor's shape differs.
   3440x1440 has its own setting that fills the screen. If the picture stays black at a very wide resolution, try
   "borderless window", or `VICTORY_FIT_BARS=0` (no bars), and report it with the log.
@@ -244,6 +246,7 @@ releases hold none (see [docs/asset-policy.md](docs/asset-policy.md)); a profile
 - [docs/fork-ray-tracing.md](docs/fork-ray-tracing.md): ray tracing in compute shaders, and the light estimate.
 - [docs/replay.md](docs/replay.md): recording a frame and replaying it.
 - [docs/saves.md](docs/saves.md): where saves are (`%LOCALAPPDATA%\victory\data`) and how to back them up.
+- [docs/mod-callback.md](docs/mod-callback.md): the experimental callback a mod DLL may export to learn where the title was mapped.
 - [docs/asset-policy.md](docs/asset-policy.md): what may and may not be in this repository.
 
 ### Switches
