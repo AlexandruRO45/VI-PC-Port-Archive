@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T08:18:21Z",
+  "generated_at": "2026-12-03T08:30:13Z",
   "counts": {
     "total_open_scanned": 901,
     "gate_passing_candidates": 431,
@@ -2670,6 +2670,39 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1185,
+      "title": "kernelx: use checked size rounding in VirtualAlloc and Uma::sparse_reserve",
+      "url": "https://github.com/xcl-dev/xcl/pull/1185",
+      "author": "b3IKK",
+      "base": "main",
+      "head_sha": "1ba5518d154d00b03c024a52d2bdba9e57346e56",
+      "updated_at": "2026-12-03T08:28:46Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that VirtualAlloc with MEM_GRAPHICS and near-usize::MAX sizes returns null without aborting, and that normal-sized graphics reservations and commits still succeed in both sparse VRAM and UMA paths.",
+      "red_flags": [
+        "New test skips its UMA assertions when uma::get() returns None, so the sparse_reserve and sparse_alloc_in overflow paths may go unexercised ",
+        "Changes the failure mode of VRAM allocation paths shared by all graphics allocations; regressions would affect general D3D12 memory behavior"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1113,
       "title": "D3D12.X: only a title's run reads and writes used-pipelines.txt",
       "url": "https://github.com/xcl-dev/xcl/pull/1113",
@@ -4841,37 +4874,6 @@
         "Behavior change: DLLs with a previously tolerated broken delay-import table now fail to load outright",
         "Test hardcodes PE32+ header offsets (0x58 + 0x70 + 13*8) and descriptor layout, so it is fragile to header changes",
         "Unregister is called explicitly before fail(); verify fail() does not also unregister, to avoid a double unregister"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1185,
-      "title": "kernelx: use checked size rounding in VirtualAlloc and Uma::sparse_reserve",
-      "url": "https://github.com/xcl-dev/xcl/pull/1185",
-      "author": "b3IKK",
-      "base": "main",
-      "head_sha": "1ba5518d154d00b03c024a52d2bdba9e57346e56",
-      "updated_at": "2026-12-03T08:11:56Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:hle",
-        "area:memory"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that VirtualAlloc with MEM_GRAPHICS and near-usize::MAX sizes returns null without aborting, and that normal-sized graphics reservations and commits still succeed in both sparse VRAM and UMA paths.",
-      "red_flags": [
-        "New test skips its UMA assertions when uma::get() returns None, so the sparse_reserve and sparse_alloc_in overflow paths may go unexercised ",
-        "Changes the failure mode of VRAM allocation paths shared by all graphics allocations; regressions would affect general D3D12 memory behavior"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
