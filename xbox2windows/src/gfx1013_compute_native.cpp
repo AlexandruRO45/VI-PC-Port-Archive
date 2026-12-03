@@ -1078,6 +1078,62 @@ std::map<unsigned, Inst> fixed_vertex_loads(const string &code) {
     }
     return found ? result : std::map<unsigned, Inst>{};
 }
+// Solve descriptor provenance across the edges used by the lowering.
+template <class Step, class Successors>
+void trace_symbols(Program &p, unsigned entry, const State &initial, Step step, Successors successors) {
+    // Include the loop's entry and all branch joins when proving descriptor provenance.
+    p.before.assign(p.code.size(), {});
+    p.reached.assign(p.code.size(), false);
+    const size_t start = p.at.at(entry);
+    p.before[start] = initial;
+    p.reached[start] = true;
+    std::deque<size_t> work{start};
+    while (!work.empty()) {
+        auto k = work.front();
+        work.pop_front();
+        const auto &i = p.code[k];
+        auto after = step(i, p.before[k]);
+        auto merge = [&](size_t t) {
+            bool changed = !p.reached[t];
+            auto &in = p.before[t];
+            if (changed) {
+                in = after;
+                p.reached[t] = true;
+            } else {
+                for (unsigned n = 0; n < in.size(); ++n)
+                    if (!(in[n] == after[n])) {
+                        Symbol merged{};
+                        if (!in[n].numeric() || !after[n].numeric())
+                            merged.type = Symbol::Type::unbound;
+                        if (!(in[n] == merged)) {
+                            in[n] = merged;
+                            changed = true;
+                        }
+                    }
+                if (!(in.scc == after.scc) && !(in.scc == Symbol{})) {
+                    in.scc = {};
+                    changed = true;
+                }
+                if (in.exec_hi_zero && !after.exec_hi_zero) {
+                    in.exec_hi_zero = false;
+                    changed = true;
+                }
+                for (auto &[key, value] : in.lane_spills) {
+                    const auto other = after.lane_spills.find(key);
+                    if (value && (other == after.lane_spills.end() || !(other->second == value))) {
+                        value.reset();
+                        changed = true;
+                    }
+                }
+                for (const auto &slot : after.lane_spills)
+                    changed |= in.lane_spills.emplace(slot.first, std::nullopt).second;
+            }
+            if (changed)
+                work.push_back(t);
+        };
+        successors(i, merge);
+    }
+}
 Program parse(const string &code, unsigned entry, const State &initial, bool graph, bool graphics=false, bool wave64=false, bool fixed_vertex=false,
               bool heap_window=false, bool narrow_wave64=false, bool heap_tokens=false) {
     Program p;
@@ -1117,56 +1173,9 @@ Program parse(const string &code, unsigned entry, const State &initial, bool gra
             pc = i.next;
         }
     }
-    // Include the loop's entry and all branch joins when proving descriptor provenance.
-    p.before.resize(p.code.size());
-    p.reached.resize(p.code.size());
-    const size_t start = p.at.at(entry);
-    p.before[start] = initial;
-    p.reached[start] = true;
-    std::deque<size_t> work{start};
-    while (!work.empty()) {
-        auto k = work.front();
-        work.pop_front();
-        auto &i = p.code[k];
-        auto after = transfer(i, p.before[k], wave64, graphics, heap_window, graph, narrow_wave64, heap_tokens);
-        auto merge = [&](size_t t) {
-            bool changed = !p.reached[t];
-            auto &in = p.before[t];
-            if (changed) {
-                in = after;
-                p.reached[t] = true;
-            } else {
-                for (unsigned n = 0; n < in.size(); ++n)
-                    if (!(in[n] == after[n])) {
-                        Symbol merged{};
-                        if (!in[n].numeric() || !after[n].numeric())
-                            merged.type = Symbol::Type::unbound;
-                        if (!(in[n] == merged)) {
-                            in[n] = merged;
-                            changed = true;
-                        }
-                    }
-                if (!(in.scc == after.scc) && !(in.scc == Symbol{})) {
-                    in.scc = {};
-                    changed = true;
-                }
-                if (in.exec_hi_zero && !after.exec_hi_zero) {
-                    in.exec_hi_zero = false;
-                    changed = true;
-                }
-                for (auto &[key, value] : in.lane_spills) {
-                    const auto other = after.lane_spills.find(key);
-                    if (value && (other == after.lane_spills.end() || !(other->second == value))) {
-                        value.reset();
-                        changed = true;
-                    }
-                }
-                for (const auto &slot : after.lane_spills)
-                    changed |= in.lane_spills.emplace(slot.first, std::nullopt).second;
-            }
-            if (changed)
-                work.push_back(t);
-        };
+    trace_symbols(p, entry, initial, [&](const Inst &i, const State &state) {
+        return transfer(i, state, wave64, graphics, heap_window, graph, narrow_wave64, heap_tokens);
+    }, [&](const Inst &i, const auto &merge) {
         if (i.branch()) {
             auto t = p.at.find(i.target());
             if (t == p.at.end())
@@ -1175,7 +1184,7 @@ Program parse(const string &code, unsigned entry, const State &initial, bool gra
         }
         if (i.name != "s_endpgm" && !(i.branch() && i.op == 2))
             merge(p.at.at(i.next));
-    }
+    });
     return p;
 }
 string reg(unsigned n) { return n >= gfx1013::operand::vgpr_base ? "v" + to_string(n - gfx1013::operand::vgpr_base) : "s" + to_string(n); }

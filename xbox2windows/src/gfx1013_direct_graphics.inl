@@ -554,6 +554,8 @@ struct GraphicsMaskRegions {
     std::set<unsigned> vertex_mask_compares, uniform_mask_tests;
     std::set<unsigned> scalar_mask_selects;
     std::map<unsigned,unsigned> then_fallthroughs;
+    std::map<unsigned,unsigned> inner_skips;
+    std::set<unsigned> pixel_arm_boundaries;
     std::set<unsigned> scalar_tail_merges;
     // One-armed pixel CMPX restores that return EXEC to the coverage saved before s_wqm_b64.
     std::set<unsigned> coverage_restores;
@@ -562,6 +564,13 @@ struct GraphicsMaskRegions {
     // Operands name the bit registers (1024 + defining pc).
     struct MaskOp { char kind; unsigned a, b; };
     std::map<unsigned, MaskOp> mask_ops;
+    struct WqmArm {
+        unsigned parent;
+        bool save_at_mask, two_arms, move_first;
+    };
+    std::map<unsigned, WqmArm> wqm_arm_starts;
+    std::map<unsigned, unsigned> wqm_arm_joins; // WQM instruction -> narrowing instruction
+    std::set<unsigned> wqm_arm_anchors, wqm_arm_moves;
     static unsigned scalar_width(const Inst &i) {
         if (i.enc == Encoding::Smem) return memory_count(i);
         if (i.enc == Encoding::Vopc) return 2;
@@ -948,59 +957,210 @@ struct GraphicsMaskRegions {
         }
         return true;
     }
+
+    // Recognize the two adjacent instructions of a split WQM restore.
+    static bool wqm_move_pair(const Inst &first, const Inst &second, bool wave32) {
+        const auto mov = wave32 ? "s_mov_b32" : "s_mov_b64";
+        const auto wqm = wave32 ? "s_wqm_b32" : "s_wqm_b64";
+        return first.next == second.pc &&
+            ((first.name == mov && first.dst == 126 && second.name == wqm &&
+              second.dst == 126 && second.src[0] == 126) ||
+             (first.name == wqm && first.dst <= (wave32 ? 105u : 104u) &&
+              (wave32 || !(first.dst & 1)) && second.name == mov &&
+              second.dst == 126 && second.src[0] == first.dst));
+    }
+
+    static bool pixel_scalar_load(const Inst &i) {
+        return i.enc == Encoding::Smem && (i.op <= 4 || (i.op >= 8 && i.op <= 12)) &&
+            i.dst + memory_count(i) <= 106;
+    }
+
     // A forward EXECZ shortcut over read-only work can become a lane-local
     // arm when its scalar outputs are unavailable after the restore. This
     // also keeps helper lanes in the original quad at reconvergence. A CMPX
     // if/else takes the same rules in both arms, split on the compare bit.
-    void pixel_readonly_arms(Program &p,const std::multimap<unsigned,unsigned> &entries) {
-        auto &code=p.code;
+    static bool pixel_cmpx(const Inst &i) {
+        return i.enc == Encoding::Vopc && i.dst == 126 && i.name.substr(0,7) == "v_cmpx_" &&
+            !i.scale && !i.clamp && !i.subword && !i.dpp_control && i.name.find("class") == Name::npos;
+    }
+    static bool pixel_restore(const Inst &i, unsigned parent) {
+        return i.dst == 126 && ((i.name == "s_mov_b64" && i.src[0] == parent) ||
+            (i.name == "s_or_b64" && ((i.src[0] == 126 && i.src[1] == parent) ||
+                                     (i.src[1] == 126 && i.src[0] == parent))));
+    }
+    static bool pixel_arm_scalar(const Inst &i) {
+        if (i.enc == Encoding::Smem)
+            return (i.op <= 4 || (i.op >= 8 && i.op <= 12)) && i.dst + memory_count(i) <= 106;
+        if (i.name == "v_readfirstlane_b32") return i.dst <= 105;
+        if (i.enc == Encoding::Vopc)
+            return i.dst <= 106 && !(i.dst & 1) && i.name.substr(0,6) == "v_cmp_";
+        if (i.dst > 105) return false;
+        const auto data = [&](unsigned r) { return r <= 105 || r == 253 || constant32(i,r).has_value(); };
+        if (i.name == "s_movk_i32") return true;
+        if (!data(i.src[0]) || !data(i.src[1])) return false;
+        if (i.enc == Encoding::Sopc) return i.op <= 11;
+        constexpr Name ops[] = {"s_mov_b32", "s_add_u32", "s_sub_u32", "s_and_b32", "s_or_b32", "s_xor_b32",
+                                "s_lshl_b32", "s_lshr_b32", "s_ashr_i32", "s_mul_i32", "s_bfe_u32",
+                                "s_bfe_i32", "s_cselect_b32"};
+        return std::find(std::begin(ops),std::end(ops),i.name) != std::end(ops);
+    }
+    static bool pixel_arm_read(const Inst &i) {
+        if (i.enc == Encoding::Mubuf)
+            return i.name == "buffer_load_dword" || i.name == "buffer_load_format";
+        if (i.enc != Encoding::Image) return false;
+        switch (i.op) {
+        case 0: case 1: case 0x0e: case 0x22: case 0x24: case 0x27: case 0x2f: case 0x47: case 0x4f:
+            return true;
+        default:
+            return false;
+        }
+    }
+    struct PixelInnerMask {
+        unsigned pair, mask, anchor;
+        unsigned restore = 0;
+        std::set<unsigned> writes{128};
+    };
+    static bool pixel_arm(const Program &p, size_t begin, size_t end, unsigned parent,
+                          std::vector<PixelInnerMask> &masks, std::set<unsigned> &writes) {
+        // Index the open masks so vector growth cannot invalidate them.
+        std::vector<size_t> active;
+        const auto &code = p.code;
+        for (size_t j = begin; j < end; ++j) {
+            const auto &i = code[j];
+            if (i.next != code[j+1].pc || i.branch() || i.dpp_control || carry_destination(i)) return false;
+            if (!active.empty() && pixel_restore(i,masks[active.back()].pair)) {
+                auto &mask = masks[active.back()];
+                if (p.at.at(mask.mask) + 1 == j) return false;
+                mask.restore = i.pc;
+                active.pop_back();
+                continue;
+            }
+            const auto width = scalar_width(i);
+            const auto overlaps = [&](unsigned r) { return width && i.dst < r+2 && r < i.dst+width; };
+            if (overlaps(parent) || std::any_of(active.begin(),active.end(),[&](size_t n) {
+                    return overlaps(masks[n].pair);
+                })) return false;
+            const bool exec_save = i.dst <= 104 && !(i.dst & 1) && i.src[0] == 126 && i.name == "s_mov_b64" &&
+                j+1 < end && pixel_cmpx(code[j+1]);
+            const bool saveexec = i.dst <= 104 && !(i.dst & 1) && i.src[0] == 106 && i.name == "s_and_saveexec_b64";
+            const auto reads_exec = [](const Inst &op) {
+                return std::any_of(op.src.begin(),op.src.end(),[](unsigned r) { return r == 126 || r == 127 || r == 252; });
+            };
+            const bool scalar = pixel_arm_scalar(i);
+            if (exec_save || saveexec || scalar) {
+                for (unsigned r = i.dst; r < i.dst + width; ++r) {
+                    writes.insert(r);
+                    for (size_t n : active) masks[n].writes.insert(r);
+                }
+            }
+            if (exec_save || saveexec) {
+                if (exec_save && (reads_exec(code[j+1]) || code[j+1].next != code[j+2].pc)) return false;
+                active.push_back(masks.size());
+                masks.push_back({i.dst, exec_save ? code[j+1].pc : i.pc, exec_save ? i.pc : UINT_MAX});
+                if (exec_save) ++j;
+                continue;
+            }
+            if (reads_exec(i) || !(scalar || local_alu(i) || i.enc == Encoding::Mix || pixel_arm_read(i) ||
+                i.name == "s_waitcnt" || i.name == "s_nop" || i.name == "s_clause")) return false;
+        }
+        return active.empty();
+    }
+    enum class PixelReadonlyArms { plain_join, cmpx_else, wqm_join };
+    void pixel_readonly_arms(Program &p,const std::multimap<unsigned,unsigned> &entries,
+                            PixelReadonlyArms mode = PixelReadonlyArms::plain_join, bool wave32 = false) {
+        const auto &code=p.code;
+        const bool wqm_join_only = mode == PixelReadonlyArms::wqm_join;
+        const auto mov = wave32 ? "s_mov_b32" : "s_mov_b64";
+        const auto wqm = wave32 ? "s_wqm_b32" : "s_wqm_b64";
+        const auto and_op = wave32 ? "s_and_b32" : "s_and_b64";
+        const auto andn_op = wave32 ? "s_andn2_b32" : "s_andn2_b64";
+        const auto save_op = wave32 ? "s_and_saveexec_b32" : "s_and_saveexec_b64";
+        const unsigned mask_width = wave32 ? 1 : 2;
+        auto sgpr_mask = [&](unsigned r) { return r <= 106 - mask_width && (wave32 || !(r & 1)); };
         for (size_t k=0;k+2<code.size();++k) {
             const auto &mask=code[k];
             const auto &skip=code[k+1];
-            if (!skip.branch() || skip.op!=8 || skip.target()<=skip.next || lane_branches.count(skip.pc)) continue;
-            // The skip may land on an ELSE arm, EXEC = parent & ~EXEC, with its
-            // own EXECZ skip to the restore. A lane takes exactly one arm.
+            if (mask.next!=skip.pc || !skip.branch() || skip.op!=8 || skip.target()<=skip.next ||
+                lane_branches.count(skip.pc)) continue;
+            // The skip may land on an ELSE arm, EXEC = parent & ~EXEC.
             const size_t middle=p.at.at(skip.target());
+            const auto &inverse=code[middle];
+            const bool cmpx=pixel_cmpx(mask);
+            const bool two_arms=inverse.name==andn_op && inverse.dst==126 && inverse.src[1]==126;
+            if (mode == PixelReadonlyArms::cmpx_else && (!cmpx || !two_arms)) continue;
             const Inst *else_skip=nullptr;
-            if (code[middle].name=="s_andn2_b64" && code[middle].dst==126 && code[middle].src[1]==126 &&
+            if (two_arms &&
                 middle+1<code.size() && code[middle+1].branch() && code[middle+1].op==8 &&
                 code[middle+1].target()>code[middle+1].next && !lane_branches.count(code[middle+1].pc))
                 else_skip=&code[middle+1];
+            const bool direct_else=!wqm_join_only && cmpx && two_arms && !else_skip;
             const size_t join=else_skip ? p.at.at(else_skip->target()) : middle;
-            // A one-armed skip may land on scalar work before the restore. The
-            // wave runs it on both paths, as scalar work ignores EXEC.
             size_t end=join;
-            if (!else_skip)
+            if (direct_else) {
+                for (++end; end<code.size() && !pixel_restore(code[end],inverse.src[0]); ++end)
+                    if (code[end].branch() || code[end].name=="s_endpgm") break;
+                if (end==middle+1) continue;
+            } else if (!wqm_join_only && !else_skip) {
+                // Scalar work after a one-armed skip runs on both paths.
                 while (end<code.size() && (wave_scalar(code[end]) || code[end].name=="s_waitcnt" ||
                        code[end].name=="s_nop" || code[end].name=="s_clause")) ++end;
+            }
             if (end==code.size()) continue;
             const auto &restore=code[end];
+            const bool move_pair = end+1 < code.size() && wqm_move_pair(restore,code[end+1],wave32);
+            const bool move_first = move_pair && restore.name == mov;
+            const bool wqm_join = move_pair || (restore.name == wqm && restore.dst == 126);
+            if (wqm_join != wqm_join_only) continue;
             // EXEC | parent is the parent too: no arm adds a lane outside it.
-            const bool merge_or=!else_skip && restore.name=="s_or_b64" &&
+            const bool merge_or=!wqm_join && (!else_skip || (cmpx && two_arms)) && restore.name=="s_or_b64" &&
                 (restore.src[0]==126)!=(restore.src[1]==126);
-            const unsigned parent=restore.src[merge_or && restore.src[0]==126 ? 1 : 0];
-            if ((restore.name!="s_mov_b64" && !merge_or) || restore.dst!=126 || parent>104 || (parent&1) ||
-                (else_skip && code[middle].src[0]!=parent)) continue;
-            const bool cmpx=mask.enc==Encoding::Vopc && mask.dst==126 && mask.name.substr(0,7)=="v_cmpx_" &&
-                !mask.scale && !mask.clamp && !mask.subword && mask.name.find("class")==Name::npos;
-            const bool saved=mask.name=="s_and_saveexec_b64" && mask.dst==parent;
-            if (!cmpx && (!saved || end!=join || merge_or)) continue;
+            const unsigned parent=!wqm_join && (else_skip || direct_else) ? inverse.src[0] :
+                restore.src[merge_or && restore.src[0]==126 ? 1 : 0];
+            if (!sgpr_mask(parent)) continue;
+            if (wqm_join) {
+                if (else_skip && inverse.src[0]!=parent) continue;
+            } else if (!pixel_restore(restore,parent) || (restore.name!=mov && !merge_or)) continue;
+            const bool save_exec=mask.name==save_op && sgpr_mask(mask.dst) && (wqm_join || mask.dst==parent);
+            const bool saved=save_exec && mask.dst==parent;
+            const bool split=wqm_join && mask.name==and_op && mask.dst==126 &&
+                ((mask.src[0]==126 && mask.src[1]==106) || (mask.src[0]==106 && mask.src[1]==126));
+            if ((!cmpx && !save_exec && !split) || (!wqm_join && !cmpx && (end!=join || merge_or))) continue;
             auto clobbers=[&](const Inst &op,unsigned reg) {
                 const unsigned width=scalar_width(op);
-                return width && op.dst<reg+2 && reg<op.dst+width;
+                return width && op.dst<reg+mask_width && reg<op.dst+width;
             };
             MaskChain chain{{},{},k};
             std::optional<unsigned> chain_bit;
-            if (saved && mask.src[0]!=106) {
-                if (entries.count(mask.pc) || !(chain_bit=mask_source(p,entries,k,mask.src[0],chain,0)) ||
+            if (save_exec && mask.src[0]!=106) {
+                if (wave32 || entries.count(mask.pc) || !(chain_bit=mask_source(p,entries,k,mask.src[0],chain,0)) ||
                     !straight_mask_chain(p,entries,chain.first,k)) continue;
             }
             unsigned record_anchor=UINT_MAX;
-            // The pair may instead be the coverage saved just before s_wqm_b64 exec, exec: the
-            // restore then also leaves whole-quad mode. Without an ELSE, a helper lane runs the
-            // THEN arm exactly when its guest copy does, so nothing differs once helpers stop.
+            // A plain CMPX join can also restore the coverage saved before WQM.
+            // Without an ELSE, helpers agree through the THEN arm until that restore.
             bool to_coverage=false;
-            if (cmpx) {
+            if (wqm_join) {
+                // No path may bypass the narrowing or enter between the two
+                // halves of a restore. Mode changes then dominate the suffix.
+                const unsigned last = code[move_pair ? end+1 : end].pc;
+                if (std::any_of(entries.begin(), entries.end(), [&](const auto &entry) {
+                    const auto [to,from] = entry;
+                    return to <= from || (from < mask.pc && to >= mask.pc) ||
+                        (to <= last && to >= mask.pc && from != skip.pc &&
+                         (!else_skip || from != else_skip->pc));
+                })) continue;
+                if (!saved) {
+                    for (size_t j=k;j && !entries.count(code[j].pc);) {
+                        const auto &op=code[--j];
+                        if (op.name==mov && op.src[0]==126 && op.dst==parent) {
+                            record_anchor=op.pc;
+                            break;
+                        }
+                        if (op.branch() || clobbers(op,parent) || carry_destination(op)) break;
+                    }
+                    if (record_anchor==UINT_MAX) continue;
+                }
+            } else if (cmpx) {
                 size_t anchor=k;
                 while (anchor && !entries.count(code[anchor].pc)) {
                     const auto &op=code[--anchor];
@@ -1031,6 +1191,50 @@ struct GraphicsMaskRegions {
                 if (it->second!=skip.pc && !(else_skip && it->second==else_skip->pc && it->first==restore.pc))
                     closed=false;
             if (!closed) continue;
+            if (!wqm_join && cmpx && two_arms) {
+                std::vector<PixelInnerMask> inner;
+                std::set<unsigned> then_writes{128}, else_writes{128};
+                if (!pixel_arm(p,k+2,middle,parent,inner,then_writes) ||
+                    !pixel_arm(p,middle+(else_skip ? 2 : 1),end,parent,inner,else_writes)) continue;
+                const auto predicate=1024+mask.pc;
+                if (record_anchor!=UINT_MAX) vertex_anchors.insert(record_anchor);
+                branch_saves.emplace(mask.pc,predicate);
+                lane_branches.emplace(skip.pc,std::make_pair(predicate,false));
+                pixel_readonly_branches.insert(skip.pc);
+                branch_merges.emplace(inverse.pc,predicate);
+                branch_merges.emplace(restore.pc,predicate);
+                if (else_skip) {
+                    lane_branches.emplace(else_skip->pc,std::make_pair(predicate,true));
+                    pixel_readonly_branches.insert(else_skip->pc);
+                } else {
+                    then_fallthroughs.emplace(code[middle-1].pc,restore.pc);
+                }
+                auto expire = [&](unsigned pc,const std::set<unsigned> &regs) {
+                    expired[pc].insert(regs.begin(),regs.end());
+                    pixel_arm_boundaries.insert(pc);
+                };
+                expire(inverse.pc,then_writes);
+                then_writes.merge(else_writes);
+                expire(restore.pc,then_writes);
+                for (const auto &nested : inner) {
+                    // A lane outside the inner mask skips its reads and carries
+                    // the old VGPRs into the restore's phi inputs.
+                    const auto bit=1024+nested.mask;
+                    if (nested.anchor!=UINT_MAX) vertex_anchors.insert(nested.anchor);
+                    branch_saves.emplace(nested.mask,bit);
+                    lane_branches.emplace(nested.mask,std::make_pair(bit,false));
+                    pixel_readonly_branches.insert(nested.mask);
+                    inner_skips.emplace(nested.mask,nested.restore);
+                    branch_merges.emplace(nested.restore,bit);
+                    // The standalone CMPX recognizer may have claimed a local
+                    // pair earlier. Its predicated restore has no role in this CFG.
+                    restores.erase(nested.restore);
+                    expire(nested.restore,nested.writes);
+                    expire(nested.restore,{nested.pair,nested.pair+1});
+                }
+                k=end;
+                continue;
+            }
             std::set<unsigned> dead{128}, then_dead;
             unsigned inner=UINT_MAX, inner_begin=0, inner_else=0;
             for (size_t j=k+2;closed && j<join;++j) {
@@ -1045,7 +1249,7 @@ struct GraphicsMaskRegions {
                     closed=false;
                     continue;
                 }
-                if (op.name=="s_and_saveexec_b64" && j==k+2 && op.src[0]==106 &&
+                if (!wqm_join && op.name=="s_and_saveexec_b64" && j==k+2 && op.src[0]==106 &&
                     op.dst<=104 && !(op.dst&1)) {
                     inner=op.dst;
                     inner_begin=op.pc;
@@ -1064,8 +1268,9 @@ struct GraphicsMaskRegions {
                 }
                 const auto width=scalar_width(op);
                 // A readfirstlane stays only if its source is proven wave-uniform when lowered.
-                const bool scalar=wave_scalar(op) ||
+                const bool scalar=(wqm_join ? pixel_scalar_load(op) : wave_scalar(op)) ||
                     (op.name=="s_mov_b32" && op.dst<=105 && op.src[0]!=126 && op.src[0]!=127) ||
+                    (wqm_join && op.name=="s_add_u32" && op.dst<=105) ||
                     (op.name=="v_readfirstlane_b32" && op.dst<=105 && !op.dpp_control) ||
                     (op.enc==Encoding::Vopc && op.dst<=106 && !op.dpp_control && op.name.substr(0,6)=="v_cmp_");
                 closed=(scalar && !inner_begin) || local_alu(op) || op.enc==Encoding::Mix ||
@@ -1078,7 +1283,12 @@ struct GraphicsMaskRegions {
             for (size_t j=join;closed && j<end;++j)
                 closed=!clobbers(code[j],parent);
             if (!closed || inner!=UINT_MAX || (inner_begin && (else_skip || to_coverage || end!=join || merge_or))) continue;
-            if (record_anchor!=UINT_MAX) vertex_anchors.insert(record_anchor);
+            if (wqm_join) {
+                wqm_arm_starts.emplace(mask.pc,WqmArm{parent,saved,else_skip!=nullptr,move_first});
+                wqm_arm_joins.emplace(move_first ? code[end+1].pc : restore.pc,mask.pc);
+                if (record_anchor!=UINT_MAX) wqm_arm_anchors.insert(record_anchor);
+                if (move_pair) wqm_arm_moves.insert(move_first ? restore.pc : code[end+1].pc);
+            } else if (record_anchor!=UINT_MAX) vertex_anchors.insert(record_anchor);
             if (to_coverage) coverage_restores.insert(restore.pc);
             if (chain_bit) {
                 vertex_mask_compares.insert(chain.compares.begin(),chain.compares.end());
@@ -1191,6 +1401,7 @@ struct GraphicsMaskRegions {
         BranchEntries entries;
         for (const auto &i : program.code)
             if (i.branch()) entries.emplace(i.target(), i.pc);
+        if (!vertex) pixel_readonly_arms(program,entries,PixelReadonlyArms::wqm_join,wave32);
         auto flattened_op = [&](size_t index, unsigned saved, std::set<unsigned> &writes) {
             const auto &i = program.code[index];
             const auto &state = program.before[index];
@@ -1302,6 +1513,8 @@ struct GraphicsMaskRegions {
                 }
             }
         }
+        // Claim proven CMPX if/else before flattening nested masked arms.
+        if (!vertex && !wave32) pixel_readonly_arms(program,entries,PixelReadonlyArms::cmpx_else);
         for (size_t k = 0; k + 2 < program.code.size(); ++k) {
             auto save = program.code[k];
             if (exec_markers.count(save.pc)) continue;
@@ -1338,7 +1551,7 @@ struct GraphicsMaskRegions {
             if (!cmpx && !from_mask && !saved_mask && !split && !refilter && (save.name != (wave32 ? "s_and_saveexec_b32" : "s_and_saveexec_b64") ||
                            save.src[0] != 106)) continue;
             auto &skip = program.code[k + 1 + split];
-            if (!skip.branch() || skip.op != 8 || skip.target() <= skip.next) continue;
+            if (!skip.branch() || skip.op != 8 || skip.target() <= skip.next || lane_branches.count(skip.pc)) continue;
             const auto join = program.at.at(skip.target());
             const auto &capture = program.code[join];
             const bool captured = cmpx && capture.name == "s_and_b64" && capture.dst <= 104 && !(capture.dst & 1) &&
@@ -1390,6 +1603,8 @@ struct GraphicsMaskRegions {
             const auto end = two_arms ? program.at.at(else_skip.target()) : middle;
             const auto &restore = program.code[end];
             if (restore.name != mov || restore.dst != 126 || restore.src[0] != save.dst) continue;
+            if (!vertex && end+1 < program.code.size() && wqm_move_pair(restore,program.code[end+1],wave32))
+                continue;
             const auto begin = k + 2 + split;
             // A branched arm guards reads. Scalar definitions made there
             // cannot escape: the guest can execute them if any lane enters.
@@ -1592,7 +1807,7 @@ struct GraphicsMaskRegions {
         for (size_t k = 0; !wave32 && k < code.size(); ++k) {
             const auto &cmp = code[k];
             if (cmp.enc != Encoding::Vopc || cmp.name.substr(0,7) != "v_cmpx_" ||
-                cmp.dst != 126 || cmp.scale || cmp.clamp || cmp.subword) continue;
+                cmp.dst != 126 || cmp.scale || cmp.clamp || cmp.subword || branch_saves.count(cmp.pc)) continue;
             std::set<unsigned> first_writes, second_writes;
             auto local = [&](size_t j, std::set<unsigned> &writes) {
                 const auto &i = code[j];
@@ -1753,7 +1968,8 @@ struct GraphicsMaskRegions {
             const bool writes_exec = (width && i.dst < 128 && i.dst + width > 126) ||
                 (carry && *carry >= 125 && *carry < 128) || i.name.find("saveexec") != Name::npos ||
                 i.name.find("wrexec") != Name::npos;
-            if (writes_exec && !branch_saves.count(i.pc) && !exec_markers.count(i.pc) &&
+            const bool readonly_join = pixel_arm_boundaries.count(i.pc) && branch_merges.count(i.pc);
+            if (writes_exec && !readonly_join && !branch_saves.count(i.pc) && !exec_markers.count(i.pc) &&
                 !pixel_cmpx_starts.count(i.pc) && !complements.count(i.pc) &&
                 !restores.count(i.pc) && !saves.count(i.pc))
                 refuse(i.pc,"unproven EXEC write in a masked pixel arm");
@@ -1900,6 +2116,10 @@ struct PixelLaneKills {
 std::map<unsigned, GraphicsBlock> graphics_blocks(const Program &program, const GraphicsMaskRegions &regions) {
     std::set<unsigned> leaders{0};
     for (auto edge : regions.then_fallthroughs) leaders.insert(edge.second);
+    for (auto [pc,target] : regions.inner_skips) {
+        leaders.insert(target);
+        leaders.insert(program.code[program.at.at(pc)].next);
+    }
     for (const auto &i : program.code) {
         if (!i.branch())
             continue;
@@ -1924,7 +2144,9 @@ std::map<unsigned, GraphicsBlock> graphics_blocks(const Program &program, const 
         size_t end = next == leaders.end() ? program.code.size() : program.at.at(*next);
         auto &block = blocks.emplace(*it, GraphicsBlock{program.at.at(*it), end}).first->second;
         const auto &last = program.code[end - 1];
-        if (last.branch())
+        if (auto inner = regions.inner_skips.find(last.pc); inner != regions.inner_skips.end())
+            block.successors.push_back(inner->second);
+        else if (last.branch())
             block.successors.push_back(last.target());
         if (last.name != "s_endpgm" && (!last.branch() || (last.op != 2 && last.target() != last.next)))
             block.successors.push_back(regions.then_fallthroughs.count(last.pc) ?
@@ -2192,7 +2414,8 @@ void emit_graphics_loops(GraphicsStage &g, const Program &program, const std::ma
                 else predicates.emplace_back(last.pc,cond);
             }
             else lane_conditions.emplace(branch->second.first,cond);
-            ir.body << "  br i1 " << cond << ", label %g" << last.target() << ", label %g" << last.next << "\n";
+            ir.body << "  br i1 " << cond << ", label %g" << block.successors[0]
+                    << ", label %g" << block.successors[1] << "\n";
         }
         if (g.pixel)
             for (unsigned r : g.overwritten_inputs)
@@ -2732,6 +2955,7 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
     bool live_coverage_saved = false;
     std::string parent_predicate, arm_condition, inner_parent;
     bool scalar_entry = true;
+    string wqm_entry_coverage;
     std::set<string> uniform_vector_values;
     std::set<string> uniform_vcc_values;
     std::vector<std::pair<unsigned,string>> loop_first_lane_reads;
@@ -2992,10 +3216,15 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
             } else if (last>0x07ffffffu) {
                 refuse(pc,"waterfall slot range crosses a 32-bit descriptor-byte wrap");
             }
-            const auto &descriptor=state.at(((i.b>>16)&31)*4);
-            if (descriptor.definition!=which.descriptor_pc || !alu.graphics_predicate.empty())
+            const auto &load = which.descriptor_load;
+            const auto &table = state[load.src[0]];
+            if (table.type != Symbol::Type::table || table.value != which.table ||
+                (table.value != compute_resource_heap &&
+                 !(state[load.src[0]+1] == Symbol{Symbol::Type::constant,0})) ||
+                !alu.graphics_predicate.empty())
                 refuse(pc,"waterfall requires the selected descriptor and its enclosing pixel coverage");
-            const unsigned base_slot=descriptor.offset/32;
+            const unsigned descriptor_offset=load.b & 0xfffff;
+            const unsigned base_slot=descriptor_offset/32;
             if (last>0x07ffffffu-base_slot)
                 refuse(pc,"waterfall descriptor span crosses a 32-bit descriptor-byte wrap");
             if (base_slot) {
@@ -3003,9 +3232,15 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
                 first+=base_slot;
                 last+=base_slot;
             }
+            // The CFG replay sees the projected waterfall, with the load removed.
+            // Recreate its descriptor only for this image; keep its SGPRs dead at the exit.
+            State image_state = state;
+            for (unsigned word = 0; word < 8; ++word)
+                image_state[load.dst + word] = {Symbol::Type::indexed_descriptor, table.value,
+                    descriptor_offset + 4 * word, ~0u, load.pc};
             DirectCompute::PixelHeapIndex lanes_key{key,first,last,true};
             if (which.table!=compute_resource_heap) lanes_key.table=which.table;
-            alu.image_io(i,state,lanes_key);
+            alu.image_io(i,image_state,lanes_key);
             return;
         }
         if (pc == wqm.kill_save || pc == wqm.kill_compare || pc == wqm.kill_filter ||
@@ -3036,6 +3271,32 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
         if (pixel && full_wave.emit(i,program)) {
             if (!wqm.survivor.empty() && wqm.kill_coverage != UINT_MAX)
                 refuse(pc,"coverage filter cannot project a cross-quad wave operation");
+            return;
+        }
+        if (auto join = regions.wqm_arm_joins.find(pc); join != regions.wqm_arm_joins.end()) {
+            if (auto expired = regions.expired.find(pc); expired != regions.expired.end())
+                for (auto reg : expired->second) {
+                    alu.write(reg, {});
+                    if (reg <= 105) drop_compare_mask(reg);
+                }
+            const auto &arm = regions.wqm_arm_starts.at(join->second);
+            const auto tag = alu.graphics_registers.find(512 + arm.parent);
+            if (tag == alu.graphics_registers.end() || (tag->second != "0" && tag->second != "1"))
+                refuse(pc,"WQM join requires saved pixel entry EXEC");
+            if (!whole_quad) {
+                // A pre-WQM VCC compare supplies an arm bit. Its helper bits
+                // were evaluated only to form that predicate.
+                alu.write(106,{});
+                alu.write(107,{});
+            }
+            wqm_entry_coverage.clear();
+            whole_quad = true;
+            exact_after_wqm = alu.exact_pixel_entry = false;
+            alu.write(128,{});
+            if (i.dst != 126) {
+                alu.write(i.dst,{});
+                if (!stage.wave32) alu.write(i.dst+1,{});
+            }
             return;
         }
         if (wqm.packed.count(pc) && (whole_quad || exact_after_wqm || !alu.graphics_predicate.empty()))
@@ -3175,6 +3436,7 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
                 if (!stage.wave32) expire_mask_tag(*carry+1);
             }
         }
+        if (regions.wqm_arm_moves.count(pc)) return;
         if (vcc_skip_saves.count(pc)) {
             // The incoming DXIL edge already selects the lanes in VCC.
             saved_exec.erase(i.dst);
@@ -3231,10 +3493,42 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
             } else {
                 bit = alu.read(106);
             }
+            string saved_tag;
+            if (auto wqm_arm = regions.wqm_arm_starts.find(pc); wqm_arm != regions.wqm_arm_starts.end()) {
+                const auto &arm = wqm_arm->second;
+                const auto saved = alu.graphics_registers.find(512 + arm.parent);
+                const string tag = arm.save_at_mask ? (whole_quad ? "1" : "0") :
+                    saved == alu.graphics_registers.end() ? string{} : saved->second;
+                if (exact_after_wqm || kill_pc < pc || discard_pc < pc || !wqm.survivor.empty() ||
+                    (tag != "0" && (!whole_quad || tag != "1")) ||
+                    (whole_quad && (arm.move_first || (arm.two_arms && tag != "1"))))
+                    refuse(pc,"WQM arm requires an unfiltered pixel entry or whole-quad EXEC");
+                if (!whole_quad) {
+                    // Exact-mode vector writes before this arm would also
+                    // need coverage predicates to preserve helper values.
+                    const auto is_entry_scalar = [](const Inst &op) {
+                        return !op.branch() &&
+                            (op.enc == Encoding::Sopp || op.enc == Encoding::Sopc ||
+                             ((op.enc == Encoding::Sop1 || op.enc == Encoding::Sop2 ||
+                               op.enc == Encoding::Sopk) && op.dst < 106) ||
+                             GraphicsMaskRegions::pixel_scalar_load(op) ||
+                             (op.enc == Encoding::Vopc && op.dst == 106 && op.name.substr(0,6) == "v_cmp_") ||
+                             op.name == "v_nop");
+                    };
+                    if (!std::all_of(program.code.begin(), program.code.begin()+program.at.at(pc), is_entry_scalar))
+                        refuse(pc,"pre-WQM arm requires unchanged helper VGPRs at entry");
+                    wqm_entry_coverage = covered_lane();
+                    auto active = alu.ir.value("and i1 " + wqm_entry_coverage + ", " + alu.cmp("ne",bit,"0"));
+                    bit = alu.ir.value("zext i1 " + active + " to i32");
+                }
+                if (arm.save_at_mask) saved_tag = tag;
+            }
             if (i.dst != 126) {
                 if (regions.structured_pixel) expire_mask_tag(i.dst);
                 alu.write(i.dst,{});
                 if (!stage.wave32) alu.write(i.dst+1,{});
+                // AND_SAVEEXEC saves the complete incoming mask before narrowing it.
+                if (!saved_tag.empty()) alu.write(512+i.dst,saved_tag);
             }
             alu.write(128,{});
             alu.write(it->second, bit);
@@ -3427,10 +3721,13 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
         }
         if (!straight && pc >= prologue_end && exact_after_wqm && !exact_sample_region && !exact_in_tail)
             refuse(pc, "exact pixel mask crosses a control-flow edge");
+        const bool wqm_arm_anchor = regions.wqm_arm_anchors.count(pc) != 0;
         if (move_exec && (short_mask ? i.dst <= 105 : i.dst <= 104 && !(i.dst & 1)) &&
-            i.src[0] == 126 && alu.graphics_predicate.empty() &&
-            (pc < prologue_end || waterfalls.saves.count(pc) ||
-             ((short_mask || !stage.wave32) && uniform_exec_cfg && exec_bit_available()))) {
+            i.src[0] == 126 && (wqm_arm_anchor ||
+             (alu.graphics_predicate.empty() && (pc < prologue_end || waterfalls.saves.count(pc) ||
+              ((short_mask || !stage.wave32) && uniform_exec_cfg && exec_bit_available()))))) {
+            if (wqm_arm_anchor && (exact_after_wqm || !alu.graphics_predicate.empty()))
+                refuse(pc,"WQM arm save requires unpartitioned pixel EXEC");
             saved_exec[i.dst] = whole_quad && !exact_after_wqm;
             if (alu.pixel_heap_slot_map && !stage.wave32 && !whole_quad && pc<prologue_end) {
                 // Looped PS lowering materializes only numeric PHIs. Prove
@@ -4027,6 +4324,30 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
         }
     };
     auto blocks = graphics_blocks(program, regions);
+    if (!regions.pixel_arm_boundaries.empty()) {
+        // Descriptor identities can bypass numeric SSA reads. Prove them on
+        // the lowered edges and expire them at the same boundaries as SGPRs.
+        std::map<unsigned, const std::vector<unsigned> *> block_exits;
+        for (const auto &[label, block] : blocks)
+            block_exits.emplace(program.code[block.end-1].pc,&block.successors);
+        trace_symbols(program, 0, initial, [&](const Inst &i, const State &state) {
+            auto after=transfer(i,state,!stage.wave32,true,false,true);
+            if (auto dead = waterfalls.poisoned.find(i.pc); dead != waterfalls.poisoned.end())
+                for (unsigned r : dead->second) after[r] = {};
+            if (regions.pixel_arm_boundaries.count(i.pc))
+                for (unsigned r : regions.expired.at(i.pc)) {
+                    if (r==128) after.scc={};
+                    else after[r]={};
+                }
+            return after;
+        }, [&](const Inst &i, const auto &merge) {
+            if (auto exit=block_exits.find(i.pc); exit!=block_exits.end()) {
+                for (unsigned target : *exit->second) merge(program.at.at(target));
+            } else {
+                merge(program.at.at(i.next));
+            }
+        });
+    }
     for (const auto &entry : blocks)
         block_entries.insert(entry.first);
     std::map<unsigned, std::vector<GraphicsEdge>> edges;
@@ -4100,6 +4421,11 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
                 auto condition = branch != regions.lane_branches.end() ?
                     alu.cmp(branch->second.second ? "ne" : "eq", value, "0") :
                     alu.cmp((last.op & 1) ? "ne" : "eq", value, "0");
+                if (branch != regions.lane_branches.end() && branch->second.second && !wqm_entry_coverage.empty()) {
+                    // ELSE skips THEN lanes and all exact-mode helper lanes.
+                    auto helper = alu.ir.value("xor i1 " + wqm_entry_coverage + ", true");
+                    condition = alu.ir.value("or i1 " + condition + ", " + helper);
+                }
                 // The cross-quad EXECZ vote is uniform over the desktop wave;
                 // its input dependencies still reach the values merged after it.
                 // Wave intrinsics are undefined on helper lanes, so a helper may
@@ -4107,9 +4433,9 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
                 // reads another lane (raster_vote keeps the tail lane-local).
                 if (branch == regions.lane_branches.end() && alu.ir.dependencies[condition].any() &&
                     last.pc != wqm.vote_skip && !quad_vote) {
-                    const auto &body = blocks.at(last.next);
-                    const bool closed = block.successors[1] == last.next && body.successors.size() == 1 &&
-                        body.successors.front() == last.target();
+                    const auto &body = blocks.at(block.successors[1]);
+                    const bool closed = block.successors[0] == last.target() && block.successors[1] == last.next &&
+                        body.successors.size() == 1 && body.successors.front() == last.target();
                     auto proof = pixel && closed && alu.graphics_predicate.empty() && !exact_after_wqm ?
                         pixel_vcc_skip(program, last, branch_targets, stage.wave32) : std::nullopt;
                     if (!proof)
@@ -4118,7 +4444,7 @@ NativeComputeShader lower_graphics(GuestShaderStage &stage, unsigned first_srv =
                     if (proof->restore) vcc_skip_restores.insert(*proof->restore);
                     vcc_skip_joins.emplace(last.target(), std::move(*proof));
                 }
-                alu.ir.body << "  br i1 " << condition << ", label %g" << last.target() << ", label %g" << last.next
+                alu.ir.body << "  br i1 " << condition << ", label %g" << block.successors[0] << ", label %g" << block.successors[1]
                             << "\n";
             } else
                 alu.ir.body << "  br label %g" << block.successors.front() << "\n";

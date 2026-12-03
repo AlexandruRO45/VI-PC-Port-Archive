@@ -68,6 +68,12 @@ bool wait_for_fence(ID3D12CommandQueue* queue, ID3D12Fence* fence, HANDLE event_
 
 int main(int argc, char** argv)
 {
+    // The draw and compute callers refresh only with X2W_COHERENT_PLACED_REFRESH=1. The registered
+    // tests set it; the switch-off test sets it to 0 and checks that the callers' gate reads off.
+    if (argc > 2 && std::strcmp(argv[2], "switch-off") == 0)
+        return x2w_coherent_placed::refresh_enabled() ? fail("refresh_enabled() is on with the switch set to 0") : 0;
+    if (!x2w_coherent_placed::refresh_enabled())
+        return fail("refresh_enabled() is off; the test expects X2W_COHERENT_PLACED_REFRESH=1");
     const bool warp = argc > 1 && std::strcmp(argv[1], "warp") == 0;
     ComPtr<ID3D12Device> picked_device = create_device(warp);
     if (!picked_device) {

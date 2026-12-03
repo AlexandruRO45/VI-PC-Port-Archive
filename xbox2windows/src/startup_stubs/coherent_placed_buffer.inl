@@ -14,6 +14,23 @@ namespace x2w_coherent_placed {
 
 constexpr u64 kPageSize = 64u * 1024u;
 
+// X2W_COHERENT_PLACED_REFRESH=1 lets the draw input and compute root SRV paths refresh a
+// non-aliased placed buffer through refresh_range. Off by default until the full-run stall seen
+// since #3776 is understood: the callers then refuse these buffers as before #3776. Read once;
+// GetLastError is preserved because shim callers observe it.
+inline bool refresh_enabled()
+{
+    static const bool on = [] {
+        const DWORD saved = GetLastError();
+        char value[4]{};
+        const bool set = GetEnvironmentVariableA("X2W_COHERENT_PLACED_REFRESH", value, sizeof(value)) &&
+                         value[0] == '1';
+        SetLastError(saved);
+        return set;
+    }();
+    return on;
+}
+
 enum class UploadFaultMode : int {
     none = 0,
     create = 1,

@@ -2,6 +2,10 @@
 
 New notes go in `docs/experiments/<topic>.md` (see [the folder guide](experiments/README.md)); this file keeps the older notes.
 
+## Whole-quad EXECZ joins in native pixel shaders
+
+[Mask proof, helper-lane behavior and readback fixtures](experiments/native-pixel-w5-wqm-reentry.md)
+
 ## Formatted buffer loads in direct mesh shaders
 
 [Descriptor-table lowering, EXEC behavior and DXIL fixtures](experiments/native-mesh-buffer-load-format.md)
@@ -15,6 +19,10 @@ surviving coverage. [Instruction shape, refusals and readback](experiments/nativ
 ## Branches in masked pixel regions
 
 [EXEC proofs, refusal controls and pixel readbacks](experiments/native-pixel-branch-masked-region.md)
+
+## Read-only operations in native pixel CMPX if/else arms
+
+[Supported arm shapes, refusal controls and exact pixel readbacks](experiments/native-pixel-w7-cmpx-ifelse.md)
 
 ## First native graphics draw through the stand-in
 

@@ -1000,6 +1000,8 @@ IndirectBufferView compute_root_srv_buffer(Wrapper* self, const Pass& pass, int 
         return refuse("a compute root SRV crosses the end of a placed buffer");
     auto* native = static_cast<ID3D12Resource*>(placed.owner->own().real);
     if (!placed.alias && (!native || !list_copied_gpu_range(self, native, offset, bytes))) {
+        if (!x2w_coherent_placed::refresh_enabled())
+            return refuse("a compute root SRV is in a placed buffer that does not alias title memory");
         if (native && x2w_coherent_placed::is_gpu_written(native))
             return refuse("a compute root SRV is in a placed buffer with mixed GPU and CPU writes");
         if (native && base && readable_window(address, static_cast<std::size_t>(bytes)) >= bytes) {

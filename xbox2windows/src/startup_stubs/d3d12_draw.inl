@@ -3161,7 +3161,7 @@ IndirectBufferView indirect_table_buffer(Wrapper* self, const std::uint32_t* wor
                 if (readable_window(address, static_cast<std::size_t>(bytes)) < bytes)
                     return refuse("an input range in title memory is not readable");
                 return {nullptr, 0, bytes, stride, true, 2, address};
-            } else if (native && owner->own().title_memory) {
+            } else if (native && owner->own().title_memory && x2w_coherent_placed::refresh_enabled()) {
                 if (x2w_coherent_placed::is_gpu_written(native))
                     return refuse("an input is in a placed buffer with mixed GPU and CPU writes");
                 const u64 width = native->GetDesc().Width;

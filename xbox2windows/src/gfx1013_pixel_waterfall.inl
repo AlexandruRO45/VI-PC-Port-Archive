@@ -4,7 +4,7 @@
 // onto an individual invocation.
 struct PixelWaterfalls {
     // table is compute_resource_heap or the root parameter of a bound table.
-    struct Access { unsigned key, descriptor_pc; bool key_is_bytes; unsigned table; };
+    struct Access { unsigned key; Inst descriptor_load; bool key_is_bytes; unsigned table; };
     std::map<unsigned,Access> accesses;
     std::map<unsigned,std::vector<unsigned>> poisoned;
     std::set<unsigned> exits, saves, restores;
@@ -151,7 +151,7 @@ struct PixelWaterfalls {
             forget(load.pc,load.dst,8);
             forget(advance.pc,advance.dst,width);
             exits.insert(advance.pc);
-            accesses.emplace(image.pc,Access{read.src[0],load.pc,!shift,table.value});
+            accesses.emplace(image.pc,Access{read.src[0],load,!shift,table.value});
             for (size_t j=head;j<=tail;++j)
                 if (code[j].pc!=image.pc) GraphicsMaskRegions::skip_proven(code[j]);
             // The final iteration's uniform descriptor cannot escape the loop
