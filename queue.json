@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T14:10:29Z",
+  "generated_at": "2026-12-03T14:17:08Z",
   "counts": {
     "total_open_scanned": 901,
-    "gate_passing_candidates": 439,
-    "needing_tests": 166,
+    "gate_passing_candidates": 438,
+    "needing_tests": 165,
     "ready_to_merge": 15,
-    "llm_cached": 166,
-    "llm_calls_this_run": 1
+    "llm_cached": 165,
+    "llm_calls_this_run": 0
   },
   "items": [
     {
@@ -3010,38 +3010,6 @@
       "red_flags": [
         "Gpu now uses ..Default::default(), but the diff does not show a Default derive on the struct; confirm it exists",
         "Fix text suggests setting d3d12_adapter to \"auto\"; confirm that value is valid in the config parser"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3759,
-      "title": "D3D12.X: write a mapped texture's download where each page is kept",
-      "url": "https://github.com/xcl-dev/xcl/pull/3759",
-      "author": "BBareth",
-      "base": "main",
-      "head_sha": "0d31bf1dfa2e68e4270bb20a4353cb0538b29f84",
-      "updated_at": "2026-12-03T13:44:37Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12",
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify a GPU-written texture over CopyPageMappingsBatchX-mapped pages reads back correctly at the title's physical pages, including after a MapTitlePhysicalPages move and a remap before the signal. Confirm the kernelx te",
-      "red_flags": [
-        "Merge ordering dependency: must land after #3781 or the new GPU test can crash the test binary",
-        "Writes title memory via WriteProcessMemory and commits lazy pages during publish; check for faults and locking under TEXTURES",
-        "Diff is truncated and the description has an incomplete sentence about recording mapping calls; the full change is not reviewable here"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
