@@ -1839,6 +1839,20 @@
       "test_tier": 3,
       "testing_hint": "Build a compute PSO that uses the split-wave64 rendezvous and safe group barrier, confirm the DXIL validates with one function (the entry) and no xcl.spin.wait or xcl.barrier.arrive, and run a 60-180 s smoke run under vk"
     },
+    "3718:d61485e5329417c85fe6c1296c17107642c23ad1": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "Diff and test module are truncated mid-test, so the ordering and sync logic in view_again cannot be fully reviewed.",
+        "view_again runs sync (which takes TEXTURES and maps tiles) while holding the per-address order lock, so lock ordering and deadlock risk need",
+        "Behaviour change affects every capped SRV and placed resource, so regression coverage beyond the targeted texture scenario is needed."
+      ],
+      "test_tier": 3,
+      "testing_hint": "Verify that streamed 2D textures viewed with MostDetailedMip>0 or ResourceMinLODClamp>0 render correctly over repeated runs, with no black or corrupted neighbouring albedo, normal, or poster textures. Also confirm the ne"
+    },
     "3719:04cc1ce5ccd212e5a8c472fd80081e77684b5da3": {
       "gpu_targets": [
         "nvidia",

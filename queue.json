@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T12:02:03Z",
+  "generated_at": "2026-12-03T12:11:21Z",
   "counts": {
     "total_open_scanned": 900,
-    "gate_passing_candidates": 432,
-    "needing_tests": 160,
+    "gate_passing_candidates": 433,
+    "needing_tests": 161,
     "ready_to_merge": 14,
-    "llm_cached": 160,
-    "llm_calls_this_run": 0
+    "llm_cached": 161,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -1325,7 +1325,7 @@
       "author": "lucsoft",
       "base": "main",
       "head_sha": "7b19e27d8a986c69c84200198d2c80318652c749",
-      "updated_at": "2026-12-03T11:15:09Z",
+      "updated_at": "2026-12-03T12:04:59Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -3076,6 +3076,39 @@
         "Diff is truncated mid-expression in recheck_streamed_unwatched_at, so the paged results path and the unpaged path cannot be fully verified.",
         "Three 128-byte probes per 64 KiB page can miss sparse texel writes between probes, leaving some late changes undetected.",
         "Dirty-page expansion steps by the page size from a masked source address; alignment and end-bound handling for ranges spanning pages need ch"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3718,
+      "title": "D3D12.X: bound CreateShaderResourceViewAtX textures to resident mips",
+      "url": "https://github.com/xcl-dev/xcl/pull/3718",
+      "author": "Lakanya",
+      "base": "main",
+      "head_sha": "d61485e5329417c85fe6c1296c17107642c23ad1",
+      "updated_at": "2026-12-03T12:00:44Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:d3d12",
+        "area:hle",
+        "area:memory"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Verify that streamed 2D textures viewed with MostDetailedMip>0 or ResourceMinLODClamp>0 render correctly over repeated runs, with no black or corrupted neighbouring albedo, normal, or poster textures. Also confirm the ne",
+      "red_flags": [
+        "Diff and test module are truncated mid-test, so the ordering and sync logic in view_again cannot be fully reviewed.",
+        "view_again runs sync (which takes TEXTURES and maps tiles) while holding the per-address order lock, so lock ordering and deadlock risk need",
+        "Behaviour change affects every capped SRV and placed resource, so regression coverage beyond the targeted texture scenario is needed."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
