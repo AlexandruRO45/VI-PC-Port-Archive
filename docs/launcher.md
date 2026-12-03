@@ -146,8 +146,10 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
   and Smooth Motion need an NVIDIA RTX card"; FSR stays. PLAY then passes them off (`for_card`: `-NoDlss`, no DLSS
   mode, no `-FrameGen` multiplier, no `-SmoothMotion`; the options line on Play says so), the two switches are drawn
   off, and the Resolution stays live (one above the Series S's 1080 lines that a DLSS mode had left out stays out);
-  `-Chosen` names NoDlss, NoFrameGen and SmoothMotion there (`card_chosen`), so the F1 menu's saved DLSS, DLSS frame
-  generation and Smooth Motion do not come back through its file, while its FSR frame generation stays; the saved
+  `-CardMask NoDlss,NoFrameGen,SmoothMotion` goes with it (`card_mask`): play-nvidia.ps1 leaves the F1 menu's saved
+  DLSS, DLSS frame generation and Smooth Motion out of that start only, and its file keeps them for a later start on
+  an NVIDIA card (`-Chosen` would remove them from it); the menu's FSR frame generation stays. With -Adapter naming a
+  card on a PC with several, play-nvidia.ps1's automatic DLSS frame generation judges that card. The saved
   choices are kept and come back when an NVIDIA card is chosen. Off
   Windows, or when no card is read, nothing is greyed for the card.
   On Linux only the game folder and Series X are used.
