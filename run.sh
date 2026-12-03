@@ -12,7 +12,7 @@ case "$mode" in
   *) echo "usage: run.sh shaders|warm|play [VAR=value...]"; exit 1;;
 esac
 if [ $# -gt 0 ] && [ -d "$1" ]; then GAME=$1; shift; fi
-if [ ! -d "${GAME:-}" ] && [ ! -f "$root/run.conf" ] && [ -t 0 ]; then
+if [ ! -d "${GAME:-}" ] && [ ! -f "$conf" ] && [ -t 0 ]; then
   # First run: ask where the game dump is and keep the answer in run.conf.
   echo "No run.conf yet. Where is your game folder (the one with game_scarlett_master.exe)?"
   while read -r -e -p "Game folder: " answer; do
@@ -25,15 +25,15 @@ if [ ! -d "${GAME:-}" ] && [ ! -f "$root/run.conf" ] && [ -t 0 ]; then
       {
         echo "GAME=$GAME"
         echo
-        sed -E 's/^([A-Za-z0-9_]+=)/#\1/' "$root/run.conf.default" 2>/dev/null
-      } > "$root/run.conf"
-      echo "Saved to $root/run.conf"
+        sed -E 's/^([A-Za-z0-9_]+=)/#\1/' "$defs" 2>/dev/null
+      } > "$conf"
+      echo "Saved to $conf"
       break
     fi
     echo "No game_scarlett_master.exe in '$answer'. Try again (Ctrl+C to quit)."
   done || exit 1
 fi
-if [ ! -d "${GAME:-}" ]; then echo "no game: write GAME=/path/to/your/dump in $root/run.conf"; exit 1; fi
+if [ ! -d "${GAME:-}" ]; then echo "no game: write GAME=/path/to/your/dump in $conf"; exit 1; fi
 if [ -z "${EXE:-}" ]; then
   if [ -f "$root/target/x86_64-pc-windows-msvc/release/victory.exe" ]; then
     exe="$root/target/x86_64-pc-windows-msvc/release/victory.exe"
@@ -53,37 +53,37 @@ declare -A inherited=()
 for k in $(env | grep -o '^VICTORY_[A-Z0-9_]*'); do inherited[$k]=${!k}; unset "$k"; done
 # The menu used to keep its settings in local/menu.conf, over run.conf: put
 # them in run.conf, once.
-if [ -f "$root/local/menu.conf" ]; then
-  touch "$root/run.conf"
-  cp "$root/run.conf" "$root/local/run.conf.before-menu"
-  [ -z "$(tail -c1 "$root/run.conf")" ] || echo >> "$root/run.conf"
+if [ -f "$state/menu.conf" ]; then
+  touch "$conf"
+  cp "$conf" "$state/run.conf.before-menu"
+  [ -z "$(tail -c1 "$conf")" ] || echo >> "$conf"
   while IFS='=' read -r name value; do
     [[ $name =~ ^[A-Za-z0-9_]+$ && $value =~ ^[A-Za-z0-9._-]+$ ]] || continue
-    grep -q "^$name=" "$root/run.conf.default" || continue
-    if grep -q "^$name=" "$root/run.conf"; then
-      sed -i "s|^$name=.*|$name=$value|" "$root/run.conf"
-    elif grep -q "^#$name=" "$root/run.conf"; then
-      sed -i "0,/^#$name=.*/s//$name=$value/" "$root/run.conf"
+    grep -q "^$name=" "$defs" || continue
+    if grep -q "^$name=" "$conf"; then
+      sed -i "s|^$name=.*|$name=$value|" "$conf"
+    elif grep -q "^#$name=" "$conf"; then
+      sed -i "0,/^#$name=.*/s//$name=$value/" "$conf"
     else
-      echo "$name=$value" >> "$root/run.conf"
+      echo "$name=$value" >> "$conf"
     fi
-  done < "$root/local/menu.conf"
-  mv "$root/local/menu.conf" "$root/local/menu.conf.moved"
+  done < "$state/menu.conf"
+  mv "$state/menu.conf" "$state/menu.conf.moved"
   echo "Moved the menu's settings from local/menu.conf into run.conf."
 fi
 export VICTORY_BVH_BUILDER=1 VICTORY_BVH_IN_PLACE=1
 # A preset is a base below run.conf and the command line.
 preset=
-if [ -f "$root/run.conf" ]; then
-  preset=$(sed -n 's/^VICTORY_PRESET=//p' "$root/run.conf" | tail -n 1)
+if [ -f "$conf" ]; then
+  preset=$(sed -n 's/^VICTORY_PRESET=//p' "$conf" | tail -n 1)
 fi
 for kv in "$@"; do case "$kv" in VICTORY_PRESET=*) preset=${kv#VICTORY_PRESET=};; esac; done
 case "$preset" in
   "") ;;
   potato|low|medium|high|ultra)
-    if [ -f "$root/presets/$preset.conf" ]; then
+    if [ -f "$presets/$preset.conf" ]; then
       set -a
-      source "$root/presets/$preset.conf"
+      source "$presets/$preset.conf"
       set +a
       echo "preset: $preset"
     else
@@ -122,12 +122,12 @@ if [ -n "${VICTORY_DLL_DIR:-}" ]; then
 fi
 # Re-apply user overrides from run.conf (so VICTORY_* settings in run.conf stick),
 # then apply explicit CLI VAR=value arguments on top.
-if [ -f "$root/run.conf" ]; then
+if [ -f "$conf" ]; then
   set -a
-  source "$root/run.conf"
+  source "$conf"
   set +a
 fi
-export VICTORY_MENU_FILE=$(win "$root/run.conf") VICTORY_MENU_STATE=$(win "$root/local") VICTORY_MENU_DEFS=$(win "$root/run.conf.default")
+export VICTORY_MENU_FILE=$(win "$conf") VICTORY_MENU_STATE=$(win "$state") VICTORY_MENU_DEFS=$(win "$defs")
 for kv in "$@"; do case "$kv" in *=*) export "$kv";; esac; done
 # A benchmark run (VICTORY_BENCH=rt|nort): PortWatch's settings over the
 # user's for this run only.
@@ -140,7 +140,7 @@ if [ "$mode" = play ] && [[ ${VICTORY_BENCH:-} =~ ^(rt|nort)$ ]]; then
   export CONSOLE=series-x VICTORY_FSR_4K=quality VICTORY_OUTPUT=3840x2160 VICTORY_SKIP_BINK=1 VICTORY_PANEL=full
   export VICTORY_BVH_BUILDER=$([ "$bench" = rt ] && echo 1 || echo 0)
   export VICTORY_BENCH_MINUTES=${VICTORY_BENCH_MINUTES:-5}
-  benchdir=$root/local/benchmark/$(date +%Y%m%d-%H%M%S)-$bench
+  benchdir=$state/benchmark/$(date +%Y%m%d-%H%M%S)-$bench
   mkdir -p "$benchdir"
   export VICTORY_BENCH_DIR=$(win "$benchdir")
   echo "Benchmark (ray tracing $([ "$bench" = rt ] && echo on || echo off)): the game closes itself after $VICTORY_BENCH_MINUTES min of frames. Results: $benchdir"
@@ -194,7 +194,7 @@ case "$mode" in
   warm) args=(warm --used);;
   play) args=(run "$(win "$GAME/game_scarlett_master.exe")" --execute --console "${CONSOLE:-series-x}");;
 esac
-rm -f "$root/local/restart"
+rm -f "$state/restart"
 # While the game runs the PC neither sleeps nor counts as idle.
 inhibit=()
 if command -v systemd-inhibit >/dev/null && systemd-inhibit --what=sleep:idle true 2>/dev/null; then
@@ -209,10 +209,10 @@ else
 fi
 code=$?
 next=
-if [ -f "$root/local/restart" ]; then
+if [ -f "$state/restart" ]; then
   # The in-game menu asked for a restart with the settings it saved.
-  next=$(cat "$root/local/restart")
-  rm -f "$root/local/restart"
+  next=$(cat "$state/restart")
+  rm -f "$state/restart"
   again=1
 else
   again=

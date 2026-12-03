@@ -270,11 +270,22 @@ nix run github:lobomfz/VIctory-xmem -- warm /path/to/your/dump
 
 The first argument is `run.sh`'s mode, so this is `./run.sh play|shaders|warm`
 with the flake's Wine, Mesa and vkd3d. Point the directory at the one that
-holds `game_scarlett_master.exe`. The flake makes a Wine prefix, installs
-the DLLs a run needs and starts the layer; everything it writes lands in
-`./local`, as `env.sh` lays it out, and `VICTORY_STATE` puts it somewhere else.
-A fresh `./local` translates the title's shaders on that first run, about an
-hour of one core; point `VICTORY_STATE` at a warm state to skip it.
+holds `game_scarlett_master.exe`, or put it in `run.conf`. The flake makes a
+Wine prefix, installs the DLLs a run needs and starts the layer; `nix run`
+reads `run.conf` from the directory it is invoked in, so `GAME` and the paths
+below can live there instead of on the command line:
+
+```sh
+GAME=/path/to/your/dump
+VICTORY_STATE=/path/to/state
+WINEPREFIX=/path/to/prefix
+MESA_SHADER_CACHE_DIR=/path/to/mesa-cache
+VKD3D_SHADER_CACHE_PATH=/path/to/vkd3d-cache
+```
+
+Everything not given a path lands in `./local`, as `env.sh` lays it out. A
+fresh state translates the title's shaders on that first run, about an hour of
+one core; point `VICTORY_STATE` at a warm state to skip it.
 
 That runs Wine 11.22 with the flake's patched `wineserver`. `--proton` runs
 GE-Proton 11-16 instead, whose server already carries the same view-tree patch;

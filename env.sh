@@ -1,5 +1,18 @@
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-[ -f "$root/run.conf" ] && source "$root/run.conf"
+# The flake's tree is read-only and carries no run.conf; the user's is beside
+# the caller. VICTORY_CONF names one explicitly.
+if [ -n "${VICTORY_CONF:-}" ]; then
+  conf=$VICTORY_CONF
+elif [ -f "$root/run.conf" ]; then
+  conf=$root/run.conf
+else
+  conf=$PWD/run.conf
+fi
+defs=$root/run.conf.default
+[ -f "$defs" ] || defs=$PWD/run.conf.default
+presets=$root/presets
+[ -d "$presets" ] || presets=$PWD/presets
+[ -f "$conf" ] && source "$conf"
 state=${VICTORY_STATE:-$root/local}
 [ -w "$root" ] || state=${VICTORY_STATE:-$PWD/local}
 export WINEDEBUG=${WINEDEBUG:--all}

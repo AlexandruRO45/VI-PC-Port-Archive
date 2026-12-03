@@ -15,6 +15,8 @@ let
     mkdir -p $out
     install -m755 ${../run.sh} $out/run.sh
     install -m644 ${../env.sh} $out/env.sh
+    install -m644 ${../run.conf.default} $out/run.conf.default
+    cp -r ${../presets} $out/presets
     cp -r ${../tools} $out/tools
     cp -r ${../config} $out/config
     patchShebangs $out
