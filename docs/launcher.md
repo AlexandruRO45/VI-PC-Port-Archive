@@ -221,7 +221,7 @@ needs its line in every file, which `tests/test_leonida_launcher.py` checks (sam
   makes it again), fetch AMD's FidelityFX files (`d3d12\scripts\get-amd-fidelityfx.ps1`, also
   `d3d12\Get-AMD-FidelityFX.cmd`, after a confirmation: about 29 MB, the two signed DLLs FSR 3 frame generation needs,
   `amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_framegeneration_dx12.dll`, from FidelityFX SDK v2.4.0's
-  `Kits/FidelityFX/signedbin` on AMD's GitHub into `d3d12md-sdk\FidelityFXin`, the folder `play-nvidia.ps1` reads; each
+  `Kits/FidelityFX/signedbin` on AMD's GitHub into `d3d12\amd-sdk\FidelityFX\bin`, the folder `play-nvidia.ps1` reads; each
   kept only with its pinned size and git blob hash and a valid signature of Advanced Micro Devices, otherwise nothing is
   kept), open the logs folder (`%LOCALAPPDATA%\Leonida\logs`) and the screenshots folder. The scripts are Windows only.
 - **The files the card needs, by itself** (Settings > Picture > *Download the files my card needs*, on by default): at

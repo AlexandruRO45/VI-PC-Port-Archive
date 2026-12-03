@@ -1338,20 +1338,38 @@ def fsr3_note(fg_mode: str, present: bool, fetch: bool) -> str | None:
     return t("AMD's FSR 3 files are not here, so FSR 3 stays off: Tools > Fetch AMD FidelityFX files.")
 
 
-def needed_files(card: dict, repo: str = REPO, windows: bool = WINDOWS) -> list[str]:
-    """The fetches (tool_command names) the card the game runs on needs and that are not done yet: NVIDIA's DLSS and
-    Streamline files on an NVIDIA RTX card (get_dlss); AMD's FSR 3 frame generation DLLs on a card DLSS frame
-    generation does not run on, i.e. not an RTX 40 or 50 by play-nvidia.ps1's test (get_fidelityfx). Nothing off
-    Windows (the fetchers are Windows scripts) or when no card was read. Once the files are there, nothing."""
-    if not windows or not card.get("known"):
+def needed_files(card: dict, repo: str = REPO, windows: bool = WINDOWS, settings: dict | None = None) -> list[str]:
+    """The fetches (tool_command names) the start needs and that are not done yet, from the card the game runs on
+    and, with `settings` (the ones PLAY passes: for_card), the modes chosen:
+    - NVIDIA's DLSS and Streamline files (get_dlss) on an NVIDIA RTX card, unless the settings use neither DLSS nor
+      DLSS frame generation;
+    - AMD's FSR 3 frame generation DLLs (get_fidelityfx) when FSR 3 is chosen, on any card (review of #3272: an RTX
+      4070 with FSR 3 chosen fetched only NVIDIA's files and started without AMD's), and on a card DLSS frame
+      generation does not run on (not an RTX 40 or 50 by play-nvidia.ps1's test) whatever is chosen.
+    Nothing off Windows (the fetchers are Windows scripts). Once the files are there, nothing."""
+    if not windows:
         return []
-    names = card.get("names") or []
     needed = []
-    if card.get("nvidia") and any("rtx" in name.lower() for name in names) and not dlss_present(repo):
-        needed.append("get_dlss")
-    if not any(DLSS_FG_CARD.search(name) for name in names) and not fidelityfx_present(repo):
+    fsr = bool(settings and settings.get("fsr_frame_gen"))
+    if card.get("known"):
+        names = card.get("names") or []
+        uses_dlss = settings is None or settings.get("dlss") or not (
+            settings.get("no_frame_gen") or settings.get("fsr_frame_gen"))
+        if card.get("nvidia") and any("rtx" in name.lower() for name in names) and uses_dlss \
+                and not dlss_present(repo):
+            needed.append("get_dlss")
+        if not any(DLSS_FG_CARD.search(name) for name in names):
+            fsr = True
+    if fsr and not fidelityfx_present(repo):
         needed.append("get_fidelityfx")
     return needed
+
+
+def launch_snapshot(settings: dict, card: dict) -> str:
+    """The switches a normal PLAY passes (switch_args of for_card), as last_switches keeps them: taken with the
+    command, so a start that waits for downloads records what it passed, not a change saved while they ran (review
+    of #3272)."""
+    return json.dumps(switch_args(for_card(settings, card)))
 
 
 # The settings play-nvidia.ps1 decides frame generation with ray tracing from (after the menu merge and -More).
@@ -3400,22 +3418,23 @@ def run_gui() -> int:
             except ValueError as exc:
                 messagebox.showwarning(t("Play"), str(exc))
                 return
-            fetches = needed_files(card) if self.settings.get("fetch_needed", True) else []
+            snapshot = launch_snapshot(dict(self.settings), card)   # what this start passes, recorded once it runs
+            fetches = needed_files(card, settings=settings) if self.settings.get("fetch_needed", True) else []
             if fetches:
                 # The files the card needs first, one after another in the Output panel, then the game, whatever the
                 # fetches did: without the files the script starts without DLSS or FSR 3 (fetch_chain).
-                self.fetch_chain(fetches, lambda: self.start_game(command, card, diagnostic, clear=False))
+                self.fetch_chain(fetches, lambda: self.start_game(command, card, diagnostic, snapshot, clear=False))
                 return
-            self.start_game(command, card, diagnostic)
+            self.start_game(command, card, diagnostic, snapshot)
 
-        def start_game(self, command, card, diagnostic, clear=True):
+        def start_game(self, command, card, diagnostic, snapshot, clear=True):
             self.run(command, "game", t("the game"), "Starting", clear=clear)
             # The options this start passed, for the next one to tell a changed option from one passed again; only
             # once it started, so a start that failed leaves a change to count as one the next time.
             if self.process is not None:
                 self.diagnostic = diagnostic
                 # The options of a normal PLAY: a diagnostic start's -Log must not count as chosen at the next one.
-                self.settings["last_switches"] = json.dumps(switch_args(for_card(self.settings, card)))
+                self.settings["last_switches"] = snapshot
                 try:
                     save_settings(self.settings)
                 except OSError:
@@ -4077,8 +4096,12 @@ def run_gui() -> int:
                     self.set_enabled(key, flag)
             note = getattr(self, "fsr_note", None)
             if note is not None:
-                text = fsr3_note(v["fg_mode"].get(), fidelityfx_present(),
-                                 bool(v["fetch_needed"].get()) if "fetch_needed" in v else True)
+                # The same decision as PLAY's (needed_files): FSR 3 chosen makes PLAY fetch AMD's files first.
+                fetch = bool(v["fetch_needed"].get()) if "fetch_needed" in v else True
+                if fetch and WINDOWS:
+                    plan = needed_files(self.card_now(), settings=for_card(self.settings_now(), self.card_now()))
+                    fetch = "get_fidelityfx" in plan
+                text = fsr3_note(v["fg_mode"].get(), fidelityfx_present(), fetch)
                 note.configure(text=text or "")
                 if text:
                     note.grid()

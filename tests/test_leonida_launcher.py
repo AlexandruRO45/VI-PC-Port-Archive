@@ -791,6 +791,51 @@ class NeededFilesTests(unittest.TestCase):
         self.assertIn(r"Join-Path $root 'amd-sdk\FidelityFX\bin'", script)
         self.assertEqual(launcher.fidelityfx_dir("R"), os.path.join("R", "d3d12", "amd-sdk", "FidelityFX", "bin"))
 
+    def test_the_chosen_modes_count(self):
+        """Review of #3272: an RTX 4070 with FSR 3 chosen fetched only NVIDIA's files and started without AMD's."""
+        rtx40 = self.card("NVIDIA GeForce RTX 4070")
+        fsr = launcher.normalise({"fsr_frame_gen": True, "dlss": False})
+        with tempfile.TemporaryDirectory() as repo:
+            self.assertEqual(launcher.needed_files(rtx40, repo, windows=True, settings=fsr), ["get_fidelityfx"])
+            # DLSS kept as the upscaler with FSR 3: both.
+            both = launcher.normalise({"fsr_frame_gen": True, "dlss": True})
+            self.assertEqual(launcher.needed_files(rtx40, repo, windows=True, settings=both),
+                             ["get_dlss", "get_fidelityfx"])
+            # Neither DLSS nor DLSS frame generation on an RTX 40: nothing of NVIDIA's.
+            off = launcher.normalise({"no_frame_gen": True, "dlss": False})
+            self.assertEqual(launcher.needed_files(rtx40, repo, windows=True, settings=off), [])
+            # The defaults (DLSS, DLSS frame generation) on an RTX 40: NVIDIA's, as before.
+            self.assertEqual(launcher.needed_files(rtx40, repo, windows=True, settings=launcher.normalise({})),
+                             ["get_dlss"])
+            # FSR 3 chosen when no card was read: AMD's still.
+            self.assertEqual(launcher.needed_files(self.card(known=False), repo, windows=True, settings=fsr),
+                             ["get_fidelityfx"])
+            # AMD, whatever is chosen: AMD's (the card decides as before).
+            self.assertEqual(launcher.needed_files(self.card("AMD Radeon RX 9070"), repo, windows=True,
+                                                   settings=off), ["get_fidelityfx"])
+            self.put(repo, *self.FFX)
+            self.assertEqual(launcher.needed_files(rtx40, repo, windows=True, settings=fsr), [])
+            self.assertEqual(launcher.needed_files(rtx40, repo, windows=False, settings=fsr), [])
+
+    def test_the_options_recorded_are_those_passed(self):
+        """Review of #3272: a mode saved while PLAY's downloads ran was recorded as passed (start_game read the live
+        settings after them), so the next PLAY left it out of -Chosen. The snapshot is taken with the command."""
+        card = self.card("NVIDIA GeForce RTX 4070")
+        settings = launcher.normalise({"dlss": True, "dlss_mode": "quality"})
+        snapshot = launcher.launch_snapshot(dict(settings), card)
+        settings["dlss_mode"] = "performance"   # saved while the download runs
+        self.assertIn("quality", json.loads(snapshot))
+        self.assertNotIn("performance", json.loads(snapshot))
+        self.assertIn("Dlss", launcher.chosen_switches(launcher.switch_args(settings), snapshot))
+        # start_game records the snapshot it was given, not the settings as they are once the downloads are done.
+        source = (ROOT / "tools" / "leonida_launcher.py").read_text(encoding="utf-8")
+        body = source[source.index("        def start_game("):source.index("        def fetch_chain(")]
+        self.assertIn('self.settings["last_switches"] = snapshot', body)
+        self.assertNotIn("switch_args(", body)
+        # AMD: what for_card passes.
+        amd = self.card("AMD Radeon RX 9070")
+        self.assertIn("-NoDlss", json.loads(launcher.launch_snapshot(dict(settings), amd)))
+
     def test_fsr3_note(self):
         self.assertIsNone(launcher.fsr3_note("dlss", False, True))
         self.assertIsNone(launcher.fsr3_note("fsr", True, True))
@@ -852,6 +897,23 @@ class NeededFilesTests(unittest.TestCase):
                                   capture_output=True, text=True, timeout=120)
             self.assertNotEqual(done.returncode, 0)
             self.assertIn("No sizes and hashes are pinned", done.stdout)
+
+
+class NoControlCharactersTests(unittest.TestCase):
+    """A backslash before a, b, f, n, r, t or v in a Python string written to a file becomes a control character
+    (docs/launcher.md had a BEL and a BS in a path): the docs, the launcher and its translations hold none but tab,
+    LF and CR."""
+
+    def test_none(self):
+        files = sorted((ROOT / "docs").glob("*.md")) + sorted((ROOT / "tools" / "launcher_i18n").glob("*.json")) + [
+            ROOT / "tools" / "leonida_launcher.py", ROOT / "d3d12" / "README.md", ROOT / "README.md"]
+        found = []
+        for path in files:
+            data = path.read_bytes()
+            bad = [i for i, c in enumerate(data) if c < 32 and c not in (9, 10, 13)]
+            if bad:
+                found.append(f"{path.relative_to(ROOT)}: byte {data[bad[0]]:#04x} at {bad[0]} ({len(bad)} in all)")
+        self.assertEqual(found, [])
 
 
 class OutputPumpTests(unittest.TestCase):
