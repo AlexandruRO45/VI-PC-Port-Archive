@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T13:02:56Z",
+  "generated_at": "2026-12-03T13:08:59Z",
   "counts": {
     "total_open_scanned": 899,
-    "gate_passing_candidates": 433,
-    "needing_tests": 162,
+    "gate_passing_candidates": 435,
+    "needing_tests": 164,
     "ready_to_merge": 14,
-    "llm_cached": 162,
-    "llm_calls_this_run": 0
+    "llm_cached": 164,
+    "llm_calls_this_run": 2
   },
   "items": [
     {
@@ -1620,6 +1620,40 @@
       "red_flags": [
         "A large XCL_DUMP_WAIT_MS blocks the present thread for up to that long on each dumped frame, which can stall pacing",
         "The wait value is cached in a OnceLock, so changing the variable mid-run has no effect"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3549,
+      "title": "D3D12.X: leave uncommitted pages out when publishing a texture download",
+      "url": "https://github.com/xcl-dev/xcl/pull/3549",
+      "author": "BBareth",
+      "base": "main",
+      "head_sha": "fc7abe5178e4c2e73f3388ccf24fdb061a1f14a1",
+      "updated_at": "2026-12-03T13:06:34Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "throny"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that a texture download into reserved or free pages completes and its fence becomes visible, while committed read-only or guarded pages still fail and retry. Run the 60 s D3D12.X smoke test.",
+      "red_flags": [
+        "Skip decision relies on a lock-free check of kernelx AWAY state and settled_uncommitted; a race window with concurrent MapTitlePhysicalPages",
+        "Diff is truncated, so settled_uncommitted, lazy::ensure, and mirrors::PAGE behavior cannot be verified from the change alone.",
+        "Test-only thread_local hook (BEFORE_LEAVING_OUT) is injected into the production write path under cfg(test)."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -3814,6 +3848,34 @@
         "Fabricated output on a foreign-owned display contradicts the DXGI adapter-output contract; the PR itself calls it non-contractual.",
         "Hard-coded [usize;19] vtable and raw transmute of vtable slots (e.g. slot 6, 7) are fragile against binding or layout changes.",
         "Diff is truncated mid-line in raw_call_enum_outputs and dxgi_device.rs description is cut off, so the full change cannot be reviewed."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3548,
+      "title": "PE loader: rewrite console waits that cross an 8-byte word",
+      "url": "https://github.com/xcl-dev/xcl/pull/3548",
+      "author": "BBareth",
+      "base": "main",
+      "head_sha": "6a442550b8c0e41014b232d43e12ca1d8bc68ada",
+      "updated_at": "2026-12-03T13:06:29Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "Run the eh.rs unit tests and confirm each cross-word wait form (EB jump, nop eax) executes as a no-op, while the 0x67-prefixed wait at a boundary stays emulated and the surrounding bytes are untouched.",
+      "red_flags": [
+        "The 'bytes around it stay' assertion in the new test is convoluted and may pass vacuously; a direct byte comparison would be clearer.",
+        "A pause is silently dropped for cross-word forms, so spin loops around mwaitx lose their pause after rewrite; this is documented but not tes",
+        "The return value of rewrite_code is ignored at the call site, so a failed rewrite leaves the wait emulated with no log or counter."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
