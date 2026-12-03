@@ -2534,7 +2534,12 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
                 }
             } else {
                 const auto offset=alu.graphics_registers.find(load.b>>25);
-                const bool uniform_load=(root_address || i.op>=8) && whole_wave_execution() && !branch && forward.empty() &&
+                // Inside an entered EXECZ skip each host thread that runs the load is an active guest lane,
+                // and the guest wave runs the load once for them all: from a uniform address every running
+                // thread reads the one value the active lanes see.
+                const bool entered_skip=exec_skip && exec_skip->guard==lane_active;
+                const bool uniform_load=(root_address || i.op>=8) && (whole_wave_execution() || entered_skip) &&
+                    !branch && forward.empty() &&
                     ((load.b>>25)==125 ||
                      (offset!=alu.graphics_registers.end() && !uniform(offset->second).empty()));
                 alu.memory(load,state);
@@ -2856,7 +2861,10 @@ NativeComputeShader lower_mesh(const string &code, const MeshStageLayout &layout
             const auto bits=full_exec && !i.subword && !i.abs && !i.neg ? root_bits(i) : std::nullopt;
             alu.write(i.dst,value);
             if (bits) root_values.emplace(value,*bits);
-            if (mask_uniform.count(bit) && mask_uniform.at(bit).first==lane_active && !uniform(a).empty() && !uniform(b).empty() && !i.subword) {
+            // A uniform mask proof holds on its lanes and so on any lane set narrowed from them: a select
+            // inside a nested CMPX skip still picks the same source in every active lane.
+            if (mask_uniform.count(bit) && covered_by(lane_active,mask_uniform.at(bit).first) &&
+                !uniform(a).empty() && !uniform(b).empty() && !i.subword) {
                 const auto &predicate=mask_uniform.at(bit).second;
                 const auto selected=alu.select(predicate,uniform(b),uniform(a));
                 active_uniform[value]={lane_active,selected};

@@ -38,6 +38,8 @@ extern "C" __declspec(dllimport) BOOL x2w_d3d12_distinct_rect_scratch(void*, voi
 extern "C" __declspec(dllimport) std::size_t x2w_d3d12_census_report(char* out, std::size_t capacity);
 extern "C" __declspec(dllimport) void x2w_d3d12_mesh57_profile_stats(LONG* lookups, LONG* opens);
 extern "C" __declspec(dllimport) std::uint64_t x2w_d3d12_snapshot_pool_used();
+extern "C" __declspec(dllimport) BOOL x2w_d3d12_resource_index_probe(void*);
+extern "C" __declspec(dllimport) BOOL x2w_d3d12_fixture_wait_mesh57_targets(DWORD timeout);
 
 #if defined(OFFSCREEN_AGILITY_620)
 extern "C" {
@@ -559,6 +561,29 @@ struct MeshLeaseDraw {
     std::function<void()> before_submit;
 };
 
+// #3899b: the argument record a run hands to slot 61 instead of the arguments buffer it builds. `buffer` is the
+// resource wrapper the shim inspects, `title` the page that wrapper's title_memory names, and `offset` where the
+// 16-20 byte record starts inside it. The run writes the record there before recording and corrupts it after.
+struct ArgumentSnapshot {
+    IUnknown* buffer{};
+    char* title{};
+    UINT offset{};
+};
+
+// #3899b: a resource wrapper whose desktop object is gone while the wrapper still names title memory, the state
+// the shim's "argument has no desktop resource" refusal names. Buffers never leave the desktop
+// (RetireNever::buffer), so the reachable shape is a slot 133 title-memory texture released under
+// X2W_D3D12_RELEASE_RETIRED: the retire drain clears own().real and keeps title_memory. The queue and its closed
+// empty list exist only for that drain (a resource is queued on every registered queue's fence), and the title
+// page stays the fixture's, so a run can write and overwrite the record the shim copies.
+struct RetiredTitleArgument {
+    ComPtr<ID3D12CommandQueue> queue;
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<IUnknown> drain;
+    std::unique_ptr<void, FreeMemory> title;
+    IUnknown* dead{};
+};
+
 bool mesh_fence_reached(ID3D12Fence* fence, DWORD milliseconds)
 {
     const auto deadline = GetTickCount64() + milliseconds;
@@ -574,6 +599,39 @@ void submit_wrapped(IUnknown* queue, IUnknown* list)
 {
     using Execute = void (WINAPI*)(IUnknown*, UINT, IUnknown* const*);
     slot<Execute>(queue, 10)(queue, list ? 1u : 0u, list ? &list : nullptr);
+}
+
+bool retire_title_argument(ID3D12Device* guest, RetiredTitleArgument& out)
+{
+    const D3D12_COMMAND_QUEUE_DESC queue_desc{D3D12_COMMAND_LIST_TYPE_DIRECT};
+    check(guest->CreateCommandQueue(&queue_desc, __uuidof(ID3D12CommandQueue),
+        reinterpret_cast<void**>(out.queue.GetAddressOf())), "create retire queue for the missing-resource argument");
+    check(guest->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&out.allocator)),
+        "create retire drain allocator");
+    out.drain = begin_guest_list(guest, out.allocator.Get());
+    check(slot<HRESULT (WINAPI*)(IUnknown*)>(out.drain.Get(), 9)(out.drain.Get()), "close retire drain list");
+    out.title.reset(VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    if (!out.title) return false;
+    const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 4, 2, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0},
+        D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_NONE};
+    using Place = HRESULT (WINAPI*)(IUnknown*, void*, const D3D12_RESOURCE_DESC*, UINT, const void*, REFIID, void**);
+    ComPtr<IUnknown> texture;
+    check(slot<Place>(guest, 133)(guest, out.title.get(), &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
+        __uuidof(ID3D12Resource), reinterpret_cast<void**>(texture.GetAddressOf())), "place the retired argument texture");
+    // The wrapper is never freed, so the raw pointer stays valid after the final Release leaves the class.
+    out.dead = texture.Get();
+    texture.Reset();
+    for (unsigned attempt = 0; attempt < 200 && x2w_d3d12_resource_index_probe(out.dead); ++attempt) {
+        submit_wrapped(out.queue.Get(), out.drain.Get());
+        Sleep(1);
+    }
+    // The drain erases the title address from the resource index only after it cleared own().real, so a false
+    // answer is what makes the run's missing-resource refusal the one under test.
+    if (x2w_d3d12_resource_index_probe(out.dead)) {
+        std::fprintf(stderr, "retired argument texture kept its desktop object\n");
+        return false;
+    }
+    return true;
 }
 
 // Two runs on two threads share one guest device, whose recording state is not meant to be driven from two threads
@@ -617,7 +675,8 @@ enum class Refusal { none, index_upload_cross, index_upload_foreign, index_uploa
                      indexed_base_overrun, indexed_vertex_range, invalid_mesh_tag,
                      rect_bad_index, rect_bad_count, rect_bad_w, rect_bad_shape,
                      mesh_pixel_array, mesh_pixel_hole, mesh_wrong_heap_format, mesh_empty_heap_slot, mesh_outside_heap, mesh_short_table, mesh_bad_root_address, incomplete_mesh_constants, mesh_attachment_count, mesh_pending, overflowing_count, rect_live_compute,
-                     mesh_bad_input, index_snapshot_off, index_snapshot_bound, index_snapshot_unreadable };
+                     mesh_bad_input, index_snapshot_off, index_snapshot_bound, index_snapshot_unreadable,
+                     argument_snapshot_off, argument_snapshot_unreadable };
 enum class DrawKind { indexed, vertices, mesh, indexed_rect, rect };
 
 ComPtr<ID3D12Resource> make_gpu_table_buffer(ID3D12Device* guest, UINT64 bytes)
@@ -1160,11 +1219,15 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
          int fixed_mesh_pixels = 0, const x2w_startup::Mesh57Profile* fixed_profile = nullptr,
          const Mesh86HeapDraw* heap86 = nullptr, const Mesh86IndexedRawDraw* indexed_raw = nullptr,
          Mesh57Input mesh57_input = Mesh57Input::ordinary, bool snapshot_index = false,
-         bool cached_root_srv = false)
+         bool cached_root_srv = false, const ArgumentSnapshot* argument_snapshot = nullptr)
 {
     if (snapshot_index)
         check(SetEnvironmentVariableA("X2W_INDIRECT_INDEX_SNAPSHOT",
             refusal == Refusal::index_snapshot_off ? nullptr : "1") ? S_OK : E_FAIL, "set index snapshot opt-in");
+    // The argument switch is read per recording, so one process can turn it off and on between runs.
+    if (argument_snapshot)
+        check(SetEnvironmentVariableA("X2W_INDIRECT_ARGUMENT_SNAPSHOT",
+            refusal == Refusal::argument_snapshot_off ? nullptr : "1") ? S_OK : E_FAIL, "set argument snapshot opt-in");
     std::unique_lock<std::mutex> recording;
     if (gate) recording = std::unique_lock<std::mutex>(gate->state);
     const bool indexed = kind == DrawKind::indexed || kind == DrawKind::indexed_rect;
@@ -1299,6 +1362,8 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
     char* snapshot_unreadable = nullptr;
     char* snapshot_stale = nullptr;
     UINT snapshot_stale_bytes = 0;
+    char* argument_stale = nullptr;
+    UINT argument_stale_bytes = 0;
     if (snapshot_index && refusal == Refusal::index_snapshot_unreadable) {
         // A reserved page has no committing mapping, so the readability probe refuses the snapshot.
         void* reserved = VirtualAlloc(nullptr, alias_page_bytes, MEM_RESERVE, PAGE_NOACCESS);
@@ -1596,19 +1661,35 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
     }
     const UINT64 offset = refusal == Refusal::short_argument
         ? sizeof(initial_words) - command_stride(kind) + sizeof(std::uint32_t) : indexed_argument_offset;
-    const UINT64 snapshot_used_before = snapshot_index ? x2w_d3d12_snapshot_pool_used() : 0;
+    if (argument_snapshot && refusal != Refusal::argument_snapshot_unreadable) {
+        // The record the translated signature executes: three indices from StartIndex 1, one instance and the
+        // BaseVertex the binding's colour needs for a DrawIndexed, or the same triangle as a Draw. These are the
+        // bytes the shim copies while slot 61 records.
+        static_assert(sizeof(D3D12_DRAW_ARGUMENTS) == 4 * sizeof(UINT) &&
+                      sizeof(D3D12_DRAW_INDEXED_ARGUMENTS) == 5 * sizeof(UINT));
+        const UINT record[]{3, 1, indexed ? 1u : 0u, indexed && draw_right ? 3u : 0u, 0};
+        argument_stale_bytes = command_stride(kind);
+        std::memcpy(argument_snapshot->title + argument_snapshot->offset, record, argument_stale_bytes);
+        argument_stale = argument_snapshot->title + argument_snapshot->offset;
+    }
+    const bool snapshot_pool = snapshot_index || argument_snapshot;
+    const UINT64 snapshot_used_before = snapshot_pool ? x2w_d3d12_snapshot_pool_used() : 0;
     const bool direct_psless_dispatch = cached_root_srv &&
         GetEnvironmentVariableA("X2W_MESH86_FIXTURE_PSLESS_DIRECT_DISPATCH", nullptr, 0) != 0;
     if (direct_psless_dispatch) {
         using DispatchMesh = void (WINAPI*)(IUnknown*, UINT, UINT, UINT);
         slot<DispatchMesh>(wrapped, 129)(wrapped, 1, 1, 1);
     } else {
-        slot<Execute>(wrapped, 61)(wrapped, signature, 1, external_arguments ? leased->argument : arguments->wrapped.Get(),
-                                   external_arguments ? leased->argument_offset : offset, nullptr, 0);
+        slot<Execute>(wrapped, 61)(wrapped, signature, 1,
+                                   external_arguments ? leased->argument
+                                   : argument_snapshot ? argument_snapshot->buffer : arguments->wrapped.Get(),
+                                   external_arguments ? leased->argument_offset
+                                   : argument_snapshot ? argument_snapshot->offset : offset, nullptr, 0);
     }
-    if (snapshot_index) {
+    if (snapshot_pool) {
         // Only the snapshot branch can take these bytes during slot 61: this list's recording uploads are the
-        // other pool and the alias route never reserves. 8 and 16 bytes round to the same 512-byte chunk unit.
+        // other pool and the alias route never reserves. 8 and 16 bytes round to the same 512-byte chunk unit,
+        // and so do the 20 bytes of a DrawIndexed record.
         const UINT64 snapshot_used = x2w_d3d12_snapshot_pool_used() - snapshot_used_before;
         const UINT64 snapshot_expected = refusal == Refusal::none ? 512 : 0;
         if (snapshot_used != snapshot_expected) {
@@ -1638,8 +1719,10 @@ bool run(ID3D12Device* device, ID3D12Device* guest, ID3D12RootSignature* writer_
         else std::memcpy(late_index_write, narrow_upload, sizeof(narrow_upload));
     }
     // The copy is taken while ExecuteIndirect records, so corrupting the title bytes before the submit must
-    // not change the draw: a draw that still paints here read the snapshot, not title memory.
+    // not change the draw: a draw that still paints here read the snapshot, not title memory. The argument
+    // record is the same proof: a submit-time read of the record would execute 0x4d4d4d4d counts instead.
     if (snapshot_stale) std::memset(snapshot_stale, 0x4d, snapshot_stale_bytes);
+    if (argument_stale) std::memset(argument_stale, 0x4d, argument_stale_bytes);
     if (foreign_list) check(slot<HRESULT (WINAPI*)(IUnknown*)>(foreign_list.Get(), 9)(foreign_list.Get()),
         "close other recording");
     const HRESULT closed = slot<HRESULT (WINAPI*)(IUnknown*)>(wrapped, 9)(wrapped);
@@ -2365,6 +2448,100 @@ bool check_index_snapshot_census()
         return false;
     }
     std::printf("%s\n", summary.c_str());
+    return true;
+}
+
+// #3899b: one sample of the indirect-other census rows that carry the two argument snapshot reasons.
+struct ArgumentSnapshotCensus {
+    std::string summary;
+    unsigned rows = 0;
+    unsigned long long missing_calls = 0, outside_calls = 0;
+    bool known_reason = true;
+};
+
+ArgumentSnapshotCensus sample_argument_snapshot_census()
+{
+    const std::size_t needed = x2w_d3d12_census_report(nullptr, 0);
+    std::string report(needed + 1, '\0');
+    x2w_d3d12_census_report(report.data(), report.size());
+    report.resize(std::strlen(report.c_str()));
+    ArgumentSnapshotCensus census;
+    std::size_t pos = 0;
+    while (pos < report.size()) {
+        std::size_t end = report.find('\n', pos);
+        if (end == std::string::npos) end = report.size();
+        std::string line = report.substr(pos, end - pos);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind("x2w-d3d12 indirect-other refusals:", 0) == 0) census.summary = line;
+        else if (line.rfind("x2w-d3d12 indirect-other refusal ", 0) == 0) {
+            ++census.rows;
+            char reason[64]{};
+            unsigned long long calls = 0;
+            if (std::sscanf(line.c_str(), "x2w-d3d12 indirect-other refusal %*u: key=%*16[0-9a-f] reason=%63s calls=%llu",
+                            reason, &calls) == 2) {
+                if (std::strcmp(reason, "missing_argument_resource") == 0) census.missing_calls += calls;
+                else if (std::strcmp(reason, "argument_outside_placed_buffer") == 0) census.outside_calls += calls;
+                else census.known_reason = false;
+            } else census.known_reason = false;
+        }
+        pos = end + 1;
+    }
+    return census;
+}
+
+// #3899b: a refusal control only proves its shape if it is the row that appeared.  Comparing the totals at the
+// end of the process would still pass if the outside-placement control refused as missing_argument_resource and
+// the missing-resource control refused as argument_outside_placed_buffer: the totals are the same whichever
+// control added which row.  Assert one new row on the reason the shape names, and update `before` for the next run.
+bool expect_argument_snapshot_refusal(ArgumentSnapshotCensus& before, const char* reason, const char* label)
+{
+    const ArgumentSnapshotCensus after = sample_argument_snapshot_census();
+    const bool missing_expected = std::strcmp(reason, "missing_argument_resource") == 0;
+    const unsigned long long missing_added = after.missing_calls - before.missing_calls;
+    const unsigned long long outside_added = after.outside_calls - before.outside_calls;
+    const bool ok = after.known_reason && after.rows == before.rows + 1 &&
+        missing_added == (missing_expected ? 1u : 0u) && outside_added == (missing_expected ? 0u : 1u);
+    if (!ok) {
+        std::fprintf(stderr, "argument snapshot census mismatch after '%s':\n"
+                             "  got      '%s' (%u rows, +%u; %llu missing-resource calls, +%llu;"
+                             " %llu outside-placement calls, +%llu; known %d)\n"
+                             "  expected exactly one new row on %s\n",
+                     label, after.summary.c_str(), after.rows, after.rows - before.rows,
+                     after.missing_calls, missing_added, after.outside_calls, outside_added,
+                     after.known_reason ? 1 : 0, reason);
+    }
+    before = after;
+    return ok;
+}
+
+// #3899b: the two argument snapshot draws must not be refused at all, and the three controls must be the only
+// indirect-other refusals on the two argument reasons of the census (#3899): a record whose buffer has no desktop
+// resource (the opt-in unset, and a readable page decommitted), and a record outside a unique placed buffer (the
+// opt-in unset). Every control records on the left pipeline, so each reason is one (key, reason) pair: assert the
+// reasons and the calls, not the keys, which are the fixture's own plumbing.  The per-run check above attributes
+// each row to its control; these end-of-process totals still catch an unexpected extra refusal.
+bool check_argument_snapshot_census()
+{
+    const ArgumentSnapshotCensus census = sample_argument_snapshot_census();
+    // Assert the reasons and their call counts, not how many (key, reason) pairs the fixture's own pipelines
+    // happen to produce: the first Windows run recorded three pairs over two keys for the same three refusals
+    // (2 missing-resource, 1 outside-placement), which is plumbing, not the behaviour under test.  A control
+    // that starts failing for a different reason still fails this, through known_reason.
+    const bool summary_ok = census.summary.find("total 3;") != std::string::npos;
+    // R0Y00 measured this on f57e73d3 (WARP + RTX 4060, debug layer on): total 3 over two pipeline keys,
+    // three distinct (key, reason) pairs, 2 missing and 1 outside.  Assert that number of pairs as well as
+    // both reason totals, so a control that moved onto another key still fails here.
+    const bool shape_ok = census.rows == 3 && census.missing_calls == 2 && census.outside_calls == 1;
+    if (!summary_ok || !shape_ok || !census.known_reason) {
+        std::fprintf(stderr, "argument snapshot census mismatch:\n  got      '%s' (%u rows, %llu missing-resource calls,"
+                             " %llu outside-placement calls, known %d)\n"
+                             "  expected 'total 3': two missing_argument_resource calls and one"
+                             " argument_outside_placed_buffer call\n",
+                     census.summary.c_str(), census.rows, census.missing_calls, census.outside_calls,
+                     census.known_reason ? 1 : 0);
+        return false;
+    }
+    std::printf("%s\n", census.summary.c_str());
     return true;
 }
 
@@ -3613,6 +3790,7 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
         false, 0, false, false, nullptr, nullptr, false, 2, &profile)) return 1;
     if (!ok)
         return 1;
+    check(x2w_d3d12_fixture_wait_mesh57_targets(5000) ? S_OK : E_FAIL, "wait for fixed mesh targets");
     for (const auto i : {0, 1, 3, 5, 13})
         fields[i] = 0;
     const UINT sizes[]{sizeof(fields), sizeof(expected_a), sizeof(expected_b)};
@@ -3628,14 +3806,39 @@ static int native_fixed_mesh_fixture(ID3D12Device* device, ID3D12Device* guest, 
     append(expected_b.data(), sizeof(expected_b));
     auto valid = expected;
     std::fill_n(valid.begin() + sizeof(key) + sizeof(sizes) + 15 * sizeof(UINT64), sizeof(UINT64), 0);
+    std::string expected_tuple = "targets " + std::to_string(profile.targets.NumRenderTargets);
+    for (UINT i = 0; i < profile.targets.NumRenderTargets; ++i)
+        expected_tuple += " " + std::to_string(static_cast<unsigned>(profile.targets.RTFormats[i]));
+    const bool depth_writable = profile.depth_format != DXGI_FORMAT_UNKNOWN &&
+        profile.depth.DepthWriteMask != D3D12_DEPTH_WRITE_MASK_ZERO;
+    expected_tuple += " dsv " + std::to_string(static_cast<unsigned>(profile.depth_format)) +
+        " writable " + std::to_string(depth_writable ? 1 : 0) + " samples 1 0\n";
     bool saw_valid = false, saw_other = false;
     for (const auto& f : std::filesystem::directory_iterator(cache))
         if (f.path().extension() == ".s57") {
             std::ifstream in(f.path(), std::ios::binary);
             const std::vector<char> persisted(std::istreambuf_iterator<char>(in), {});
-            if (persisted == valid && !saw_valid) saw_valid = true;
-            else if (persisted == expected && !saw_other) saw_other = true;
-            else return 1;
+            auto sidecar = f.path();
+            sidecar.replace_extension(".t57");
+            std::ifstream tin(sidecar, std::ios::binary);
+            const std::string observed((std::istreambuf_iterator<char>(tin)), {});
+            if (persisted == valid && !saw_valid) {
+                saw_valid = true;
+                if (observed.rfind(expected_tuple, 0) != 0) {
+                    std::fprintf(stderr, "mesh57 real-pipeline sidecar mismatch:\nexpected prefix:\n%sactual:\n%s",
+                                 expected_tuple.c_str(), observed.c_str());
+                    return 1;
+                }
+            } else if (persisted == expected && !saw_other) {
+                saw_other = true;
+                if (observed != expected_tuple) {
+                    std::fprintf(stderr, "mesh57 unreviewed sidecar mismatch:\nexpected:\n%sactual:\n%s",
+                                 expected_tuple.c_str(), observed.c_str());
+                    return 1;
+                }
+            } else {
+                return 1;
+            }
         }
     std::printf("fixed mesh state archives matching creation bytes: accepted=%d refused=%d\n", saw_valid, saw_other);
     if (!saw_valid || !saw_other) return 1;
@@ -4159,6 +4362,157 @@ static int mesh86_present_fixture(ID3D12Device* device, ID3D12Device* guest, con
     return 0;
 }
 
+bool mesh57_target_capture(ID3D12Device* device, ID3D12Device* guest, IUnknown* pipeline,
+                           ID3D12RootSignature* root, ID3D12CommandSignature* signature,
+                           const std::filesystem::path& cache, bool enabled)
+{
+    check(SetEnvironmentVariableA("X2W_MESH57_CAPTURE_STATE", enabled ? "1" : "0") ? S_OK : E_FAIL,
+          "configure slot 57 state capture");
+    const D3D12_RESOURCE_DESC color_desc{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, width, height, 1, 1,
+        DXGI_FORMAT_R8G8B8A8_TYPELESS, {1, 0}, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET};
+    auto depth_desc = color_desc;
+    depth_desc.Format = DXGI_FORMAT_R16_TYPELESS;
+    depth_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+    const auto color = resource(device, color_desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
+    auto color_ms_desc = color_desc;
+    color_ms_desc.SampleDesc = {4, 0};
+    const auto color_ms = resource(device, color_ms_desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
+    const auto depth = resource(device, depth_desc, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
+    const D3D12_DESCRIPTOR_HEAP_DESC rtv_heap_desc{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 4};
+    const D3D12_DESCRIPTOR_HEAP_DESC dsv_heap_desc{D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 2};
+    ComPtr<ID3D12DescriptorHeap> rtv_heap, dsv_heap;
+    check(guest->CreateDescriptorHeap(&rtv_heap_desc, IID_PPV_ARGS(&rtv_heap)), "create slot 57 RTV heap");
+    check(guest->CreateDescriptorHeap(&dsv_heap_desc, IID_PPV_ARGS(&dsv_heap)), "create slot 57 DSV heap");
+    using GetCpu = UINT64 (WINAPI*)(IUnknown*, void*);
+    const D3D12_CPU_DESCRIPTOR_HANDLE rtv0{slot<GetCpu>(rtv_heap.Get(), 9)(rtv_heap.Get(), nullptr)};
+    const D3D12_CPU_DESCRIPTOR_HANDLE dsv0{slot<GetCpu>(dsv_heap.Get(), 9)(dsv_heap.Get(), nullptr)};
+    const auto rtv_stride = device->GetDescriptorHandleIncrementSize(rtv_heap_desc.Type);
+    const D3D12_CPU_DESCRIPTOR_HANDLE rtv1{rtv0.ptr + rtv_stride}, rtv2{rtv1.ptr + rtv_stride},
+        rtv_ms{rtv2.ptr + rtv_stride};
+    const D3D12_CPU_DESCRIPTOR_HANDLE dsv1{dsv0.ptr + device->GetDescriptorHandleIncrementSize(dsv_heap_desc.Type)};
+    D3D12_RENDER_TARGET_VIEW_DESC rtv{};
+    rtv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+    guest->CreateRenderTargetView(color.Get(), &rtv, rtv0);
+    rtv.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    guest->CreateRenderTargetView(color.Get(), &rtv, rtv1);
+    rtv.Format = DXGI_FORMAT_R8G8B8A8_UINT;
+    guest->CreateRenderTargetView(color.Get(), &rtv, rtv2);
+    D3D12_RENDER_TARGET_VIEW_DESC rtv_ms_desc{};
+    rtv_ms_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    rtv_ms_desc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DMS;
+    guest->CreateRenderTargetView(color_ms.Get(), &rtv_ms_desc, rtv_ms);
+    D3D12_DEPTH_STENCIL_VIEW_DESC dsv{};
+    dsv.Format = DXGI_FORMAT_D16_UNORM;
+    dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+    guest->CreateDepthStencilView(depth.Get(), &dsv, dsv0);
+    dsv.Flags = D3D12_DSV_FLAG_READ_ONLY_DEPTH;
+    guest->CreateDepthStencilView(depth.Get(), &dsv, dsv1);
+
+    using Bind = void (WINAPI*)(IUnknown*, IUnknown*);
+    using Targets = void (WINAPI*)(IUnknown*, UINT, const D3D12_CPU_DESCRIPTOR_HANDLE*, BOOL,
+                                  const D3D12_CPU_DESCRIPTOR_HANDLE*);
+    using Execute = void (WINAPI*)(IUnknown*, IUnknown*, UINT, IUnknown*, UINT64, IUnknown*, UINT64);
+    using Close = HRESULT (WINAPI*)(IUnknown*);
+    PlacedBuffer arguments(device, guest, sizeof(D3D12_DISPATCH_MESH_ARGUMENTS), D3D12_RESOURCE_FLAG_NONE);
+    const auto observe_many = [&](IUnknown* list, UINT count, const D3D12_CPU_DESCRIPTOR_HANDLE* color_views,
+                                  const D3D12_CPU_DESCRIPTOR_HANDLE* depth_view) {
+        slot<Targets>(list, 50)(list, count, color_views, FALSE, depth_view);
+        slot<Execute>(list, 61)(list, signature, 1, arguments.wrapped.Get(), 0, nullptr, 0);
+    };
+    const auto observe = [&](IUnknown* list, D3D12_CPU_DESCRIPTOR_HANDLE color_view,
+                             const D3D12_CPU_DESCRIPTOR_HANDLE* depth_view) {
+        observe_many(list, 1, &color_view, depth_view);
+    };
+    const auto compare = [&](const std::string& expected) {
+        check(x2w_d3d12_fixture_wait_mesh57_targets(5000) ? S_OK : E_FAIL, "wait for slot 57 target sidecar");
+        std::filesystem::path archive, sidecar;
+        for (const auto& entry : std::filesystem::directory_iterator(cache)) {
+            if (entry.path().extension() == ".s57") {
+                if (!archive.empty()) return false;
+                archive = entry.path();
+            }
+            if (entry.path().extension() == ".t57") {
+                if (!sidecar.empty()) return false;
+                sidecar = entry.path();
+            }
+        }
+        if (!enabled) return archive.empty() && sidecar.empty();
+        if (archive.empty() || archive.replace_extension(".t57") != sidecar) {
+            std::fputs("slot 57 target sidecar does not match the creation archive\n", stderr);
+            return false;
+        }
+        std::ifstream in(sidecar, std::ios::binary);
+        const std::string found(std::istreambuf_iterator<char>(in), {});
+        if (found == expected) return true;
+        std::fprintf(stderr, "slot 57 target sidecar expected:\n%sactual:\n%s", expected.c_str(), found.c_str());
+        return false;
+    };
+    ComPtr<ID3D12CommandAllocator> allocator, next_allocator;
+    check(guest->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)),
+          "create slot 57 target allocator");
+    auto list = begin_guest_list(guest, allocator.Get());
+    slot<Bind>(list.Get(), 25)(list.Get(), pipeline);
+    slot<Bind>(list.Get(), 34)(list.Get(), root);
+    const std::string first = "targets 1 28 dsv 0 writable 0 samples 1 0\n";
+    const std::string second = "targets 1 29 dsv 55 writable 1 samples 1 0\n";
+    const std::string read_only = "targets 1 29 dsv 55 writable 0 samples 1 0\n";
+    observe(list.Get(), rtv0, nullptr);
+    observe(list.Get(), rtv0, nullptr);
+    if (!compare(first)) return false;
+    observe(list.Get(), rtv1, &dsv0);
+    if (!compare(first + second)) return false;
+    // Unresolved depth handle and sample-count mismatch must not record a tuple.
+    const D3D12_CPU_DESCRIPTOR_HANDLE unresolved_dsv{0};
+    observe(list.Get(), rtv2, &unresolved_dsv);
+    observe(list.Get(), rtv_ms, &dsv0);
+    if (!compare(first + second)) return false;
+    // A derived slot-55 pipeline must not supply attachment tuples for the base slot-57 variant.
+    using CreateDerived = HRESULT (WINAPI*)(IUnknown*, void*, UINT, const void*, const GUID*, void**);
+    ComPtr<IUnknown> derived;
+    check(slot<CreateDerived>(guest, 55)(guest, pipeline, 0, nullptr, &__uuidof(ID3D12PipelineState),
+                                         reinterpret_cast<void**>(derived.GetAddressOf())),
+          "create derived slot 55 pipeline");
+    slot<Bind>(list.Get(), 25)(list.Get(), derived.Get());
+    observe(list.Get(), rtv2, &dsv1);
+    if (!compare(first + second)) return false;
+    check(slot<Close>(list.Get(), 9)(list.Get()), "close first slot 57 target list");
+
+    check(guest->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&next_allocator)),
+          "create next slot 57 target allocator");
+    auto next = begin_guest_list(guest, next_allocator.Get());
+    slot<Bind>(next.Get(), 25)(next.Get(), pipeline);
+    slot<Bind>(next.Get(), 34)(next.Get(), root);
+    observe(next.Get(), rtv1, &dsv1);
+    auto expected = first + second + read_only;
+    if (!compare(expected)) return false;
+    const D3D12_CPU_DESCRIPTOR_HANDLE pair_rtvs[]{rtv1, rtv0};
+    observe_many(next.Get(), 2, pair_rtvs, nullptr);
+    expected += "targets 2 29 28 dsv 0 writable 0 samples 1 0\n";
+    if (!compare(expected)) return false;
+    const struct {
+        D3D12_CPU_DESCRIPTOR_HANDLE color;
+        const D3D12_CPU_DESCRIPTOR_HANDLE* depth;
+        const char* line;
+    } remaining[]{
+        {rtv0, &dsv0, "targets 1 28 dsv 55 writable 1 samples 1 0\n"},
+        {rtv0, &dsv1, "targets 1 28 dsv 55 writable 0 samples 1 0\n"},
+        {rtv2, nullptr, "targets 1 30 dsv 0 writable 0 samples 1 0\n"},
+        {rtv2, &dsv0, "targets 1 30 dsv 55 writable 1 samples 1 0\n"},
+    };
+    for (const auto& extra : remaining) {
+        observe(next.Get(), extra.color, extra.depth);
+        expected += extra.line;
+        if (!compare(expected)) return false;
+    }
+    observe(next.Get(), rtv2, &dsv1);
+    if (!compare(expected + "overflow 1\n")) return false;
+    observe(next.Get(), rtv0, nullptr);  // A retained tuple still deduplicates after saturation.
+    observe(next.Get(), rtv2, &dsv1);   // The unretained bind adds another overflow observation.
+    check(slot<Close>(next.Get(), 9)(next.Get()), "close second slot 57 target list");
+    return compare(expected + "overflow 2\n");
+}
+
 int main(int argc, char** argv) try
 {
     DrawKind kind = DrawKind::indexed;
@@ -4238,9 +4592,10 @@ int main(int argc, char** argv) try
     const bool upload_index = argc == 3 && std::strcmp(argv[2], "translated-indexed-upload") == 0;
     const bool rect = argc == 3 && std::strcmp(argv[2], "translated-indexed-rect") == 0;
     const bool snapshot_index = argc == 3 && std::strcmp(argv[2], "translated-indexed-snapshot") == 0;
+    const bool snapshot_argument = argc == 3 && std::strcmp(argv[2], "translated-argument-snapshot") == 0;
     const bool alias_disabled = argc == 3 && std::strcmp(argv[2], "translated-indexed-alias-off") == 0;
     const bool alias_index = alias_disabled || (argc == 3 && std::strcmp(argv[2], "translated-indexed-alias") == 0);
-    const bool translated_indexed = alias_index || upload_index || snapshot_index || rect || (argc == 3 && std::strcmp(argv[2], "translated-indexed") == 0);
+    const bool translated_indexed = alias_index || upload_index || snapshot_index || snapshot_argument || rect || (argc == 3 && std::strcmp(argv[2], "translated-indexed") == 0);
     const bool translated = copy_on || copy_off || refusal_census || other_refusal_census || translated_targets ||
         fallback_fixture || translated_indexed || (argc == 3 && std::strcmp(argv[2], "translated") == 0);
     // "count-control" is the negative control: it expects one forwarded call too many.
@@ -4260,6 +4615,10 @@ int main(int argc, char** argv) try
     const bool fixed_create_fixture = mesh && GetEnvironmentVariableA("X2W_FIXED_MESH_CREATE_FIXTURE", nullptr, 0);
     const bool warp = std::strcmp(argv[1], "warp") == 0;
     if (!warp && std::strcmp(argv[1], "hardware") != 0) return 2;
+    // #3899b: the missing-resource argument case needs a wrapper whose desktop object the retire switch released.
+    // The shim caches that switch at its first read, so it is set here, before any device exists.
+    if (snapshot_argument) check(SetEnvironmentVariableA("X2W_D3D12_RELEASE_RETIRED", "1") ? S_OK : E_FAIL,
+        "enable the retire switch for the argument snapshot fixture");
     ComPtr<ID3D12Debug> debug;
     const HRESULT debug_hr = D3D12GetDebugInterface(IID_PPV_ARGS(&debug));
     if (debug_hr != DXGI_ERROR_SDK_COMPONENT_MISSING) check(debug_hr, "get debug layer");
@@ -4753,12 +5112,16 @@ int main(int argc, char** argv) try
         return ok ? 0 : 1;
     }
     if (mesh && GetEnvironmentVariableA("X2W_MESH_REQUEST_FIXTURE", nullptr, 0)) {
+        char target_mode[2]{};
+        const bool target_fixture = GetEnvironmentVariableA("X2W_TEST_MESH57_TARGETS", target_mode, sizeof(target_mode)) == 1;
         wchar_t exchange[MAX_PATH]{};
         const DWORD exchange_size = GetEnvironmentVariableW(L"X2W_TEST_MESH57_EXCHANGE", exchange, MAX_PATH);
         if (exchange_size >= MAX_PATH) return 1;
         const auto cache = exchange_size ? std::filesystem::path(exchange) / "requests" :
-            std::filesystem::current_path() / ("slot57-mesh-" + std::to_string(GetCurrentProcessId()));
-        std::filesystem::create_directory(cache);
+            std::filesystem::current_path() / ("slot57-mesh-" + std::to_string(GetCurrentProcessId()) +
+                (target_fixture ? "-targets-" + std::to_string(GetTickCount64()) : ""));
+        const bool created_cache = std::filesystem::create_directory(cache);
+        if (target_fixture && !created_cache) return 1;
         check(SetEnvironmentVariableW(L"X2W_SHADER_CACHE", cache.c_str()) ? S_OK : E_FAIL, "set mesh fixture cache");
         const D3D12_DESCRIPTOR_RANGE srv{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND};
         D3D12_ROOT_PARAMETER params[2]{};
@@ -4817,6 +5180,13 @@ int main(int argc, char** argv) try
                        DrawKind::mesh, false, Refusal::none, label);
         };
         const auto pair = make_pso(true, false, false);
+        if (target_fixture) {
+            if (!mesh57_target_capture(device.Get(), guest.Get(), pair.Get(), root.Get(), signature.Get(),
+                                       cache, target_mode[0] == '1')) return 1;
+            std::filesystem::remove_all(cache);
+            std::puts("slot 57 target sidecar fixture passed");
+            return 0;
+        }
         const auto depth = make_pso(false, false, false);
         const auto aliased_vertex = make_pso(true, true, false);
         const auto incomplete = make_pso(true, false, true);
@@ -4894,11 +5264,12 @@ int main(int argc, char** argv) try
             ComPtr<ID3D12CommandSignature> signature;
             check(guest->CreateCommandSignature(&desc, nullptr, IID_PPV_ARGS(&signature)), "create translated indexed signature");
             const TranslatedDrawFixture red_binding(guest.Get(), red), green_binding(guest.Get(), green);
-            const auto verify = [&](ID3D12PipelineState* producer, bool green, Refusal refusal, const char* label, bool restore_compute = false) {
+            const auto verify = [&](ID3D12PipelineState* producer, bool green, Refusal refusal, const char* label,
+                                    bool restore_compute = false, const ArgumentSnapshot* argument_snapshot = nullptr) {
                 return run(device.Get(), guest.Get(), writer.Get(), producer, title_root.Get(), pso.Get(), signature.Get(),
                     kind, green, refusal, label, green ? &green_binding : &red_binding, false, nullptr,
                     upload_index, alias_index, 0, false, restore_compute, nullptr, nullptr, false, 0, nullptr,
-                    nullptr, nullptr, Mesh57Input::ordinary, snapshot_index);
+                    nullptr, nullptr, Mesh57Input::ordinary, snapshot_index, false, argument_snapshot);
             };
             if (alias_index) {
                 const bool ok = alias_disabled
@@ -4919,6 +5290,74 @@ int main(int argc, char** argv) try
                     verify(left.Get(), false, Refusal::index_snapshot_bound, "index view above the 64 KiB snapshot bound is refused") &&
                     verify(left.Get(), false, Refusal::index_snapshot_unreadable, "unreadable index memory is refused") &&
                     check_index_snapshot_census();
+                if (ok) std::filesystem::remove_all(cache);
+                return ok && (!info || !info->GetNumStoredMessages()) ? 0 : 1;
+            }
+            if (snapshot_argument) {
+                // #3899b: two argument shapes without a proven desktop backing. The outside-placement one is a
+                // placed buffer whose record range crosses the buffer's own width, so the placement index rejects
+                // it although its title bytes are readable. The missing-resource one is a released title-memory
+                // texture: buffers never leave the desktop, so a retired one is the only reachable wrapper that
+                // still names title memory without a desktop object. Each run writes the record into the shape's
+                // title page, slot 61 copies it, and the run corrupts it before Submit, so a draw that still paints
+                // executed the copy and not a submit-time read of the record. The 64 KiB snapshot bound has no
+                // control here: a translated graphics draw records one 16- or 20-byte command, so its span cannot
+                // reach the bound.
+                PlacedBuffer outside(device.Get(), guest.Get(), 64, D3D12_RESOURCE_FLAG_NONE);
+                ArgumentSnapshot outside_argument{outside.wrapped.Get(), static_cast<char*>(outside.address), 48};
+                RetiredTitleArgument missing;
+                check(retire_title_argument(guest.Get(), missing) ? S_OK : E_FAIL,
+                    "retire the title texture behind the missing-resource argument");
+                ArgumentSnapshot missing_argument{missing.dead, static_cast<char*>(missing.title.get()), 0};
+                // Attribute every refusal to the shape that made it first: totals alone would still pass if the
+                // outside-placement control refused as missing_argument_resource and the missing-resource control
+                // as argument_outside_placed_buffer.
+                ArgumentSnapshotCensus census = sample_argument_snapshot_census();
+                const bool shapes_ok =
+                    verify(left.Get(), false, Refusal::argument_snapshot_off,
+                           "unproven argument placement is refused while the snapshot opt-in is unset", false, &outside_argument) &&
+                    expect_argument_snapshot_refusal(census, "argument_outside_placed_buffer",
+                           "unproven argument placement is refused while the snapshot opt-in is unset") &&
+                    verify(left.Get(), false, Refusal::argument_snapshot_off,
+                           "argument with no desktop resource is refused while the snapshot opt-in is unset", false, &missing_argument) &&
+                    expect_argument_snapshot_refusal(census, "missing_argument_resource",
+                           "argument with no desktop resource is refused while the snapshot opt-in is unset") &&
+                    verify(left.Get(), false, Refusal::none,
+                           "argument outside a unique placed buffer draws from its record-time snapshot", false, &outside_argument) &&
+                    verify(left.Get(), false, Refusal::none,
+                           "argument with no desktop resource draws from its record-time snapshot", false, &missing_argument);
+                // A non-indexed translated Draw reaches the same opt-in through a 16-byte D3D12_DRAW_ARGUMENTS
+                // record and the title's own DRAW signature re-executed against the copy, the route that takes no
+                // indexed-argument validation. Positive only: its two shapes refuse on the reasons the indexed
+                // controls above already attribute, and one more refusal would break those totals.
+                const auto draw_pso = translated_pipeline(guest.Get(), title_root.Get(), root_blob.Get(), false);
+                const auto draw_writer = writer_pipeline(device.Get(), writer.Get(), "write_one_triangle");
+                D3D12_INDIRECT_ARGUMENT_DESC draw_argument{};
+                draw_argument.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
+                const D3D12_COMMAND_SIGNATURE_DESC draw_signature_desc{sizeof(D3D12_DRAW_ARGUMENTS), 1, &draw_argument, 0};
+                ComPtr<ID3D12CommandSignature> draw_signature;
+                check(guest->CreateCommandSignature(&draw_signature_desc, nullptr, IID_PPV_ARGS(&draw_signature)),
+                      "create translated draw signature");
+                // 52 + 16 bytes crosses the 64-byte placed buffer, so the placement index rejects this record too.
+                ArgumentSnapshot draw_argument_snapshot{outside.wrapped.Get(), static_cast<char*>(outside.address), 52};
+                const auto verify_draw = [&](const ArgumentSnapshot* argument_snapshot) {
+                    return run(device.Get(), guest.Get(), writer.Get(), draw_writer.Get(), title_root.Get(),
+                               draw_pso.Get(), draw_signature.Get(), DrawKind::vertices, false, Refusal::none,
+                               "non-indexed argument outside a unique placed buffer draws from its record-time snapshot",
+                               &red_binding, false, nullptr, false, false, 0, false, false, nullptr, nullptr, false, 0,
+                               nullptr, nullptr, nullptr, Mesh57Input::ordinary, false, false, argument_snapshot);
+                };
+                const bool draw_ok = verify_draw(&draw_argument_snapshot);
+                // The readability probe is the last gate before the copy, so a page with no committing mapping keeps
+                // the record refused even with the switch on: a copy would fault inside the recording.
+                check(VirtualFree(missing.title.get(), 0, MEM_DECOMMIT) ? S_OK : E_FAIL,
+                    "decommit the unreadable argument page");
+                const bool ok = shapes_ok && draw_ok &&
+                    verify(left.Get(), false, Refusal::argument_snapshot_unreadable,
+                           "unreadable argument title memory is refused", false, &missing_argument) &&
+                    expect_argument_snapshot_refusal(census, "missing_argument_resource",
+                           "unreadable argument title memory is refused") &&
+                    check_argument_snapshot_census();
                 if (ok) std::filesystem::remove_all(cache);
                 return ok && (!info || !info->GetNumStoredMessages()) ? 0 : 1;
             }

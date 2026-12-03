@@ -45,6 +45,7 @@ struct PipelineInfo {
     std::vector<unsigned char> desc;
     std::vector<unsigned char> state_a, state_b;  // slot 57: the two state blocks, copied at creation (the title frees them)
     mutable FixedMeshBytes fixed_ms, fixed_ps;
+    mutable std::optional<u64> fixed_mesh_capture_variant;  // retained after the request releases its stage copies
     mutable std::vector<x2w::PixelHeapSpan> mesh57_pixel_spans;
     mutable UINT mesh57_heap_word = UINT_MAX; // R32_UINT at guest root constant[heap_word] & 1023.
     mutable std::vector<x2w_startup::Mesh57BufferRead> mesh57_reads; // Host SRV register order.

@@ -24,8 +24,8 @@ second run on the same crates builds only what changed. C++ `runtime/` tests are
 the fork-CI way). A side whose compiler crashed (a Windows crash status of rustc or a build script, an internal
 compiler error, a failed allocation) builds again once; a second crash is the verdict `compiler crashed`.
 
-Exit 0: at least one test went from red to green and no test that passes on red fails on green. 1: any other
-verdict. 2: a usage or git error.
+Exit 0: at least one test went from red to green and there are no new failures on green. 1: any other verdict.
+2: a usage or git error.
 """
 from __future__ import annotations
 
@@ -392,8 +392,16 @@ def checkout(repo: Path, tree: Path, base: str) -> None:
     git(tree, "checkout", "--detach", "--force", "-q", base)
 
 
-def conflicts(tree: Path) -> list[str]:
-    return [p for p in git(tree, "diff", "--name-only", "--diff-filter=U").splitlines() if p]
+def apply_without_commit(tree: Path, *args: str, env: dict) -> list[str]:
+    """Apply a merge or cherry-pick, returning conflicting paths or propagating the Git error."""
+    try:
+        git(tree, *args, env=env)
+    except Failure:
+        stuck = git(tree, "diff", "--name-only", "--diff-filter=U").splitlines()
+        if stuck:
+            return stuck
+        raise
+    return []
 
 
 # --- running the tests --------------------------------------------------------------------------------------------
@@ -546,7 +554,7 @@ def compare(red: dict | None, green: dict | None) -> dict:
         a, b = r.get(key), g.get(key)
         if a == "failed" and b == "ok":
             rows["red_to_green"].append(key)
-        elif a == "ok" and b == "failed":
+        elif a in ("ok", "ignored") and b == "failed":
             rows["regressions"].append(key)
         elif a == "failed" and b == "failed":
             rows["fail_on_both"].append(key)
@@ -595,7 +603,7 @@ def report(r: dict) -> str:
         elif s and s.get("rerun_after"):
             out.append(f"{name}: the compiler crashed once ({s['rerun_after']}), the second build is the one shown")
     rows = r["rows"]
-    labels = {"red_to_green": "red then green", "regressions": "pass on red, FAIL on green",
+    labels = {"red_to_green": "red then green", "regressions": "pass or skip on red, FAIL on green",
               "fail_on_both": "fail on both (failing on the base too?)", "only_on_green": "only on green",
               "only_on_red": "only on red"}
     for key, label in labels.items():
@@ -703,8 +711,7 @@ def check(repo: Path, work: Path, a, base: str, base_commit: str, head: str, mer
     if commit is None:
         red_why = "not constructible: the pull request changes no test"
     else:
-        git(tree, "cherry-pick", "--no-commit", commit, env=env, check=False)
-        stuck = conflicts(tree)
+        stuck = apply_without_commit(tree, "cherry-pick", "--no-commit", commit, env=env)
         if stuck:
             red_why = "not constructible: the tests conflict with the base in " + ", ".join(stuck)
         else:
@@ -713,8 +720,7 @@ def check(repo: Path, work: Path, a, base: str, base_commit: str, head: str, mer
 
     green, green_why, green_commit = None, None, None
     checkout(repo, tree, base_commit)
-    git(tree, "merge", "--no-commit", "--no-ff", head, env=env, check=False)
-    stuck = conflicts(tree)
+    stuck = apply_without_commit(tree, "merge", "--no-commit", "--no-ff", head, env=env)
     if stuck:
         green_why = "not constructible: the pull request conflicts with the base in " + ", ".join(stuck)
     else:

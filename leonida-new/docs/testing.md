@@ -150,7 +150,7 @@ python -I scripts/red_green.py <pull request number>
   and the target dir stay for the next run, which then builds only what changed. The target dir takes several GB.
   The worktree stays registered in git, in the default folder as with `--work-dir`: when done, run
   `git worktree remove --force <folder>/tree` and delete the folder, or delete the folder and run `git worktree prune`.
-- It prints the tests that go from red to green, those that pass on red and fail on green, those that fail on both
+- It prints the tests that go from red to green, those that pass or skip on red and fail on green, those that fail on both
   (failing on `main` too), and those found on one side only. The verdict is one of: `red then green` (exit 0),
   `no red`, `red does not build`, `green fails`, `red not constructible`, `green not constructible`, `no tests ran`,
   `compiler crashed` (exit 1). `--json` prints all of it.

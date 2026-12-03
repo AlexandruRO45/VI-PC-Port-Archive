@@ -425,6 +425,25 @@ of only 64 bytes, and an unproven overlapping write all leave the target clear.
 Run `cmake --build --preset release --target startup_indirect_draw_indexed` and
 `ctest --preset release -j1 --no-tests=error -R '^startup_indirect_copy_provenance_' -V`.
 
+`X2W_INDIRECT_ARGUMENT_SNAPSHOT=1` lets a translated `ExecuteIndirect` draw execute an argument record that has no proven
+desktop resource: a wrapper that still names title memory but has no desktop object, or the record outside a unique placed
+buffer. Buffers are created `RetireNever::buffer` and never lose their desktop object, so the only reachable wrapper of the
+first kind is a slot 133 title-memory texture released under `X2W_D3D12_RELEASE_RETIRED`; the shim's text for it is
+`argument has no desktop resource`. The record range is copied from title memory into the snapshot pool when the draw is
+recorded, at most 64 KiB, and the desktop `ExecuteIndirect` submits that copy. The default is to refuse with `argument has no
+desktop resource` or `argument record is outside a unique placed buffer`, because readable storage with no registered GPU
+backing may be stale or unrelated to the record the title meant to execute, and the copy is taken at record time: a title
+that rewrites the record before Submit executes the bytes it had at the recording, and data a GPU pass wrote into such a
+range (mesh XMem leases exist for that) is not seen. A refused snapshot logs `x2w-render indirect argument snapshot refused:
+<bytes> bytes at <address> (above the snapshot bound|title memory not readable|copy or address refused)`. The count-buffer
+path is unchanged, because its word is read at execution time. The bound and its `above the snapshot bound` cause are
+unreachable by construction: the switch only reaches a translated draw, which records one command, so the copied span is 16
+or 20 bytes (the bound matches the index snapshot's and is far above that). It shares the title-input snapshot pool described
+above, so it is off by default and enabled per run the same way. Run
+`ctest --preset dev --no-tests=error -R '^startup_indirect_translated_(indexed|argument)_snapshot_' -V`. No run with the
+switches on is reported yet: that a copied record executes what the title meant and how many of the census's argument
+refusals a copy would turn into draws remain hypotheses until such a run is reported.
+
 ### Packed pixel position in a source-built shader
 
 Run `ctest --preset dev --no-tests=error -R '^startup_packed_screen_position_(hardware|warp)$' -V`.

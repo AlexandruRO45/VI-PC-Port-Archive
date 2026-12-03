@@ -122,6 +122,7 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <charconv>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -350,7 +351,9 @@ void log(const char* format, ...);
 bool first_calls(LONG& counter, LONG limit);
 void request_translation(Wrapper* pipeline);
 struct RootParameter;
-void request_slot57_mesh(Wrapper* pipeline, const std::vector<RootParameter>* bound_root);
+struct Pass;
+std::optional<u64> request_slot57_mesh(Wrapper* pipeline, const std::vector<RootParameter>* bound_root, bool capture_state);
+void capture_slot57_targets(Pass& pass);
 std::uint64_t accepted_view_heap_descriptors(ID3D12Device* device, UINT node_mask);
 
 std::uint64_t desktop_cpu_handle(std::uint64_t handle, UINT* contiguous = nullptr, UINT* available = nullptr,
@@ -3617,6 +3620,7 @@ struct Pass {
     IndirectGraphicsPipeline indirect_graphics;
     ID3D12RootSignature* graphics_root = nullptr;
     bool targets_bound = false;
+    bool depth_unresolved = false;
     bool topology_ok = false;
     unsigned srv_bound = 0;          // bit per root parameter with a desktop address bound
     const std::vector<RootParameter>* root = nullptr;
@@ -3631,6 +3635,8 @@ struct Pass {
     Wrapper* requested_pipeline = nullptr;  // last pipeline slot 61 asked a translation for; repeats skip draw_lock
     Wrapper* requested_mesh_pipeline = nullptr;
     const std::vector<RootParameter>* requested_mesh_root = nullptr;
+    std::optional<u64> requested_mesh_variant;
+    bool mesh57_targets_pending = false;
     UINT topology = 0;
     x2w_startup::ViewTable view_tables[16]{};
     x2w_startup::ComputeTables compute_tables;  // slot 35, read by a Dispatch handler
@@ -4836,11 +4842,13 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
     const bool mesh = command == IndirectCommand::dispatch_mesh;
     const bool graphics = indexed || mesh || command == IndirectCommand::draw;
     Pass& pass = pass_of(self);
-    if (mesh && pass.pipeline && pass.pipeline->own().real && x2w_local::env_on("X2W_MESH57_CAPTURE_STATE") &&
+    const bool capture_mesh_state = mesh && pass.pipeline && x2w_local::env_on("X2W_MESH57_CAPTURE_STATE");
+    if (capture_mesh_state && pass.pipeline->own().real &&
         (pass.requested_mesh_pipeline != pass.pipeline || pass.requested_mesh_root != pass.root)) {
         pass.requested_mesh_pipeline = pass.pipeline;
         pass.requested_mesh_root = pass.root;
-        request_slot57_mesh(pass.pipeline, pass.root);
+        pass.requested_mesh_variant = request_slot57_mesh(pass.pipeline, pass.root, capture_mesh_state);
+        pass.mesh57_targets_pending = true;
     }
     refusal_pipeline = pass.pipeline;
     // A slot 62 builder pipeline is tracked by the wrapper itself, not by a slot 67 request key.
@@ -4894,6 +4902,8 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
             }
         }
 #endif
+        if (capture_mesh_state && type == D3D12_COMMAND_LIST_TYPE_DIRECT && pass.pipeline->own().real)
+            capture_slot57_targets(pass);
         if (type != D3D12_COMMAND_LIST_TYPE_DIRECT || (!translated && (!pass.indirect_graphics.root ||
             (pass.indirect_graphics.constant_guest == UINT_MAX &&
                 (pass.indirect_graphics.synthetic_root ?
@@ -4906,11 +4916,14 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
             pass.indirect_graphics.mesh != mesh))) {
             // A console pipeline (no desktop pipeline) used only here still gets the request a direct draw writes;
             // nothing is drawn.
-            if (mesh && type == D3D12_COMMAND_LIST_TYPE_DIRECT && pass.pipeline && !pass.pipeline->own().real &&
-                (pass.requested_mesh_pipeline != pass.pipeline || pass.requested_mesh_root != pass.root)) {
-                pass.requested_mesh_pipeline = pass.pipeline;
-                pass.requested_mesh_root = pass.root;
-                request_slot57_mesh(pass.pipeline, pass.root);
+            if (mesh && type == D3D12_COMMAND_LIST_TYPE_DIRECT && pass.pipeline && !pass.pipeline->own().real) {
+                if (pass.requested_mesh_pipeline != pass.pipeline || pass.requested_mesh_root != pass.root) {
+                    pass.requested_mesh_pipeline = pass.pipeline;
+                    pass.requested_mesh_root = pass.root;
+                    pass.requested_mesh_variant = request_slot57_mesh(pass.pipeline, pass.root, capture_mesh_state);
+                    pass.mesh57_targets_pending = capture_mesh_state;
+                }
+                if (capture_mesh_state) capture_slot57_targets(pass);
             } else if (!mesh && pass.pipeline && !pass.pipeline->own().real && pass.requested_pipeline != pass.pipeline) {
                 pass.requested_pipeline = pass.pipeline;
                 request_translation(pass.pipeline);
@@ -4988,22 +5001,63 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
                       indirect_other, indirect_other_refusal_code::dispatch_root_multi_command);
     }
     Wrapper* buffer = as_wrapper(argument);
-    if (!buffer || buffer->own().kind != resource_kind || !buffer->own().real)
-        return refuse("argument has no desktop resource", indirect_other, indirect_other_refusal_code::missing_argument_resource);
-    const auto base = reinterpret_cast<u64>(buffer->own().title_memory);
-    if (!base || (offset & 3) || offset > ~u64{} - base)
-        return refuse("invalid argument offset or unmapped buffer", indirect_other, indirect_other_refusal_code::invalid_argument_offset);
+    const bool argument_buffer = buffer && buffer->own().kind == resource_kind;
+    const auto base = argument_buffer ? reinterpret_cast<u64>(buffer->own().title_memory) : 0;
     // Every record up to the maximum must lie in the buffer: the count word can only lower the number executed.
     const u64 span = u64{count - 1} * sig->own().indirect_bytes + bytes;
-    if (span < bytes || base + offset > ~u64{} - span)
+    // #3899b: an argument record whose desktop backing the shim cannot prove is refused by default.  Refusing
+    // is deliberate (docs/experiments.md: readable memory with no registered GPU backing may be stale or
+    // unrelated, so a copy would execute a record the title never uploaded), and the fixture's negative
+    // controls pin it.  This opt-in path copies the record from title memory into the title-input snapshot pool
+    // while the draw is recorded, so a run can measure how many of the census's refusals a copy would turn into
+    // draws; it is off by default.  A translated draw runs one command, so its record is 16-20 bytes; the bound
+    // matches the index snapshot's and is far above that.  The ~1 MiB range a batched rootless Dispatch could
+    // present is out of reach because this switch requires a translated draw.  The copy is at record time: a
+    // title that rewrites the record before Submit executes the bytes it had at the recording, and data a GPU
+    // pass wrote into such a range (mesh XMem leases exist for that) is not seen.
+    constexpr u64 max_argument_snapshot_bytes = 64 * 1024;
+    const bool copyable_range = base && !(offset & 3) && offset <= ~u64{} - base && span >= bytes &&
+        base + offset <= ~u64{} - span;
+    ID3D12Resource* snapshot_resource = nullptr;
+    u64 snapshot_offset = 0;
+    int snapshot_refusal = 0;  // 1 above the bound, 2 unreadable, 3 copy or address
+    const auto snapshot_argument = [&] {
+        // The switch is read here rather than before the branch, like the index switch: only a record with no
+        // proven desktop resource reaches this lambda. It cannot be static: env_on reads the environment on every
+        // call and the fixture turns the switch off and on between runs of one process.
+        if (!translated || !x2w_local::env_on("X2W_INDIRECT_ARGUMENT_SNAPSHOT") || !copyable_range) return false;
+        if (span > max_argument_snapshot_bytes) snapshot_refusal = 1;
+        else if (readable_window(base + offset, span) < span) snapshot_refusal = 2;
+        else if (!ring_copy(self, base + offset, span, &snapshot_offset, &snapshot_resource, true) || !snapshot_resource ||
+                 !snapshot_resource->GetGPUVirtualAddress()) snapshot_refusal = 3;
+        return snapshot_refusal == 0;
+    };
+    const auto refuse_argument = [&](const char* reason, const char* code) {
+        static LONG snapshot_refusals;
+        if (snapshot_refusal && first_calls(snapshot_refusals, 8))
+            log("x2w-render indirect argument snapshot refused: %llu bytes at 0x%llx (%s)", span, base + offset,
+                snapshot_refusal == 1 ? "above the snapshot bound"
+                : snapshot_refusal == 2 ? "title memory not readable" : "copy or address refused");
+        return refuse(reason, indirect_other, code);
+    };
+    const auto* info = argument_buffer ? resource_info(buffer) : nullptr;
+    if (!argument_buffer || !buffer->own().real) {
+        // A resource wrapper without a desktop resource still names title memory, so the record can be copied.
+        if (!snapshot_argument())
+            return refuse_argument("argument has no desktop resource", indirect_other_refusal_code::missing_argument_resource);
+    } else if (!base || (offset & 3) || offset > ~u64{} - base) {
+        return refuse("invalid argument offset or unmapped buffer", indirect_other, indirect_other_refusal_code::invalid_argument_offset);
+    } else if (span < bytes || base + offset > ~u64{} - span) {
         return refuse("argument records overflow the address space", indirect_other, indirect_other_refusal_code::argument_address_overflow);
-    const auto found = placed_buffer_range(device, base + offset, span);
-    if (found.reject || found.owner != buffer)
-        return refuse("argument record is outside a unique placed buffer", indirect_other, indirect_other_refusal_code::argument_outside_placed_buffer);
-    const auto* info = resource_info(buffer);
-    if (!info || info->initial_state != D3D12_RESOURCE_STATE_COMMON)
+    } else if (const auto found = placed_buffer_range(device, base + offset, span); found.reject || found.owner != buffer) {
+        // The range is not one placed buffer's: its title bytes are still readable, so copy them if opted in.
+        if (!snapshot_argument())
+            return refuse_argument("argument record is outside a unique placed buffer",
+                                   indirect_other_refusal_code::argument_outside_placed_buffer);
+    } else if (!info || info->initial_state != D3D12_RESOURCE_STATE_COMMON) {
         return refuse("argument buffer does not use COMMON state tracking", indirect_other, indirect_other_refusal_code::argument_not_common_state);
-    auto* resource = static_cast<ID3D12Resource*>(buffer->own().real);
+    }
+    auto* resource = snapshot_resource ? snapshot_resource : static_cast<ID3D12Resource*>(buffer->own().real);
     if (translated_compute) {
         const TranslatedDispatch dispatch{{}, static_cast<ID3D12CommandSignature*>(sig->own().real), resource, offset};
         if (const char* failure = record_translated_dispatch(self, dispatch))
@@ -5097,7 +5151,7 @@ void __stdcall list_execute_indirect(Wrapper* self, void* signature, UINT count,
     }
     if (translated) {
         const char* failure = draw_translated_indirect(self, static_cast<ID3D12CommandSignature*>(sig->own().real), resource,
-                                                       offset, index_view);
+                                                       snapshot_resource ? snapshot_offset : offset, index_view);
         if (failure) return refuse(failure, indirect_graphics_pipeline, indirect_pipeline_refusal_code::translated_draw_record);
         InterlockedIncrement64(&indirect_calls[indirect_forwarded][static_cast<int>(kind)]);
         return;
@@ -5635,6 +5689,7 @@ void __stdcall list_targets(Wrapper* self, UINT count, const D3D12_CPU_DESCRIPTO
     auto* list = recording(self);
     Pass& pass = pass_of(self);
     pass.targets_bound = false;
+    pass.depth_unresolved = false;
     pass.targets_single_sample = false;
     pass.depth_view_writable = false;
     pass.target_count = 0;
@@ -5692,35 +5747,41 @@ void __stdcall list_targets(Wrapper* self, UINT count, const D3D12_CPU_DESCRIPTO
     ID3D12Resource* dsv_target = nullptr;
     DXGI_FORMAT dsv_format = DXGI_FORMAT_UNKNOWN;
     D3D12_RESOURCE_STATES dsv_state = D3D12_RESOURCE_STATE_DEPTH_WRITE;
-    if (depth && x2w_local::readable(depth, sizeof(*depth))) {
-        const u64 resolved = desktop_cpu_handle(depth->ptr);
-        if (!resolved) {
-            // The handle maps to no desktop descriptor: no depth is bound although the pipeline may expect one.
-            InterlockedIncrement(&render_target_unresolved);
-            if (first_calls(unresolved_logged, 6))
-                log("x2w-d3d12 OMSetRenderTargets: depth handle 0x%llx maps to no descriptor; binding no depth", static_cast<unsigned long long>(depth->ptr));
+    bool depth_unresolved = false;
+    if (depth) {
+        if (!x2w_local::readable(depth, sizeof(*depth))) {
+            depth_unresolved = true;
         } else {
-            const ResolvedView view = resolve_view(resolved, 21);
-            dsv_target = view.resource;
-            if (!dsv_target) {
+            const u64 resolved = desktop_cpu_handle(depth->ptr);
+            if (!resolved) {
+                // The handle maps to no desktop descriptor: no depth is bound although the pipeline may expect one.
+                depth_unresolved = true;
                 InterlockedIncrement(&render_target_unresolved);
-                if (first_calls(refused, 6))
-                    log("x2w-d3d12 OMSetRenderTargets refused: depth handle is %s",
-                        view.wrong_kind ? "not a depth stencil view"
-                                        : view.skipped ? "a skipped depth stencil view" : "not a known depth stencil view");
-                return;
+                if (first_calls(unresolved_logged, 6))
+                    log("x2w-d3d12 OMSetRenderTargets: depth handle 0x%llx maps to no descriptor; binding no depth", static_cast<unsigned long long>(depth->ptr));
+            } else {
+                const ResolvedView view = resolve_view(resolved, 21);
+                dsv_target = view.resource;
+                if (!dsv_target) {
+                    InterlockedIncrement(&render_target_unresolved);
+                    if (first_calls(refused, 6))
+                        log("x2w-d3d12 OMSetRenderTargets refused: depth handle is %s",
+                            view.wrong_kind ? "not a depth stencil view"
+                                            : view.skipped ? "a skipped depth stencil view" : "not a known depth stencil view");
+                    return;
+                }
+                dsv_format = view_format_of(resolved, dsv_target);
+                const bool read_depth = (view.dsv_flags & D3D12_DSV_FLAG_READ_ONLY_DEPTH) != 0;
+                // A format without a stencil plane has no second plane to disagree with.
+                const bool read_stencil = !format_has_stencil(dsv_format) ? read_depth : (view.dsv_flags & D3D12_DSV_FLAG_READ_ONLY_STENCIL) != 0;
+                if (read_depth != read_stencil) {
+                    if (first_calls(refused, 6)) log("x2w-d3d12 OMSetRenderTargets refused: depth stencil view with one read-only plane (flags 0x%x)", view.dsv_flags);
+                    return;
+                }
+                if (read_depth) dsv_state = D3D12_RESOURCE_STATE_DEPTH_READ;
+                desktop_dsv.ptr = static_cast<SIZE_T>(resolved);
+                dsv_ptr = &desktop_dsv;
             }
-            dsv_format = view_format_of(resolved, dsv_target);
-            const bool read_depth = (view.dsv_flags & D3D12_DSV_FLAG_READ_ONLY_DEPTH) != 0;
-            // A format without a stencil plane has no second plane to disagree with.
-            const bool read_stencil = !format_has_stencil(dsv_format) ? read_depth : (view.dsv_flags & D3D12_DSV_FLAG_READ_ONLY_STENCIL) != 0;
-            if (read_depth != read_stencil) {
-                if (first_calls(refused, 6)) log("x2w-d3d12 OMSetRenderTargets refused: depth stencil view with one read-only plane (flags 0x%x)", view.dsv_flags);
-                return;
-            }
-            if (read_depth) dsv_state = D3D12_RESOURCE_STATE_DEPTH_READ;
-            desktop_dsv.ptr = static_cast<SIZE_T>(resolved);
-            dsv_ptr = &desktop_dsv;
         }
     }
     if (!count && !dsv_ptr) return;
@@ -5747,8 +5808,10 @@ void __stdcall list_targets(Wrapper* self, UINT count, const D3D12_CPU_DESCRIPTO
     pass.targets_single_sample = std::all_of(targets, targets + count, single_sample) &&
         (!dsv_target || single_sample(dsv_target));
     pass.depth_view_writable = dsv_target && dsv_state == D3D12_RESOURCE_STATE_DEPTH_WRITE;
+    pass.depth_unresolved = depth_unresolved;
     list->OMSetRenderTargets(count, count ? desktop : nullptr, FALSE, dsv_ptr);
     pass.targets_bound = true;
+    if (pass.requested_mesh_variant) pass.mesh57_targets_pending = true;
     InterlockedIncrement(&render_target_binds);
 }
 // List slots 21 / 22 / 23, RSSetViewports / RSSetScissorRects / OMSetBlendFactor.
@@ -8203,6 +8266,18 @@ extern "C" __declspec(dllexport) BOOL x2w_d3d12_retire_probe(void* resource, voi
         if (const auto found = retire_list_holds.find(l); found != retire_list_holds.end())
             out->list_holds = static_cast<unsigned>(found->second.size());
         ReleaseSRWLockShared(&retire_lock);
+    }
+    return TRUE;
+}
+
+// Fixtures wait before reading or deleting their private capture directories.
+extern "C" __declspec(dllexport) BOOL x2w_d3d12_fixture_wait_mesh57_targets(DWORD timeout)
+{
+    const auto start = GetTickCount64();
+    if (auto* publisher = mesh_request_instance; publisher && !publisher->flush(timeout)) return FALSE;
+    while (InterlockedCompareExchange(&mesh57_target_writes_pending, 0, 0)) {
+        if (GetTickCount64() - start >= timeout) return FALSE;
+        Sleep(1);
     }
     return TRUE;
 }

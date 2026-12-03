@@ -2126,7 +2126,19 @@ struct DirectCompute {
         string result = subword(value, sel < 4 ? 0 : 4, i.dst_unused == 1);
         if (bit)
             result = ir.binary("shl", result, to_string(bit));
-        if (i.dst_unused == 2)
+        if (i.dst_unused == 2 && graphics_half_writes) {
+            // UNUSED_PRESERVE keeps the other bits only where they are defined, as v_cvt_f16_f32 does: a
+            // WORD_1 write over a low half written alone defines the whole register. A later read that
+            // needs a kept bit with no value is still refused by read_storage.
+            const Word written=mask << bit;
+            const auto old=graphics_registers.find(i.dst);
+            const Word keep_mask=~written &
+                (old==graphics_registers.end() || old->second.empty() ? 0u : graphics_bits(old->second));
+            if (keep_mask)
+                result = ir.binary("or", result, ir.binary("and", read_storage(i.dst,keep_mask),
+                                                           to_string(keep_mask)));
+            record_graphics_bits(result,keep_mask|written);
+        } else if (i.dst_unused == 2)
             result = ir.binary("or", result, ir.binary("and", read(i.dst), to_string(~(mask << bit))));
         return result;
     }

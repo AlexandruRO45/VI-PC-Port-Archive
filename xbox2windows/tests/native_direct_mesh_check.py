@@ -676,6 +676,23 @@ def main():
         varying = [0xd4c2001e, 0x20080]  # v_cmp_eq_u32 s[30:31], 0, v0
         text = run('or-varying-exec-mask', prefix + varying + second + select + program[8:])
         assert_readfirstlane_broadcast(text, 64)
+        # The EXEC-or-zero mask is selected under full EXEC, then read inside a per-lane CMPX skip. Every lane
+        # still active there has the same mask bit, so READFIRSTLANE needs no broadcast inside the skip.
+        def in_lane_skip(mask_setup):
+            body = [
+                0xd5010006, 128 | (129 << 9) | (30 << 18),  # v_cndmask_b32 v6, 0, 1, s[30:31]
+                0x7e240506,  # v_readfirstlane_b32 s18, v6
+                0x7e020c12,  # v_cvt_f32_u32 v1, s18
+            ]
+            return prefix + mask_setup + [program[7], 0xbe98047e,  # s_mov_b64 s[24:25], exec
+                                          0x7da40081, 0xbf880000 | len(body), *body,  # narrow to lane 0, skip if empty
+                                          0xbefe0418] + program[8:]  # s_mov_b64 exec, s[24:25]
+        text = run('uniform-exec-mask-in-lane-skip', in_lane_skip(first))
+        assert '@meshReadFirstLane' not in text and 'dx.op.barrier' not in text, text
+        assert re.search(r'select i1 %\w+, i32 1, i32 0', text), text
+        # A per-lane compare mask differs between active lanes; the read in the skip is still refused.
+        run('varying-exec-mask-in-lane-skip', in_lane_skip(varying),
+            'unsupported mesh instruction or EXEC state: v_readfirstlane_b32')
         readfirst = 0x7e240506  # v_readfirstlane_b32 s18, v6
         readfirstlane_error = 'unsupported mesh instruction or EXEC state: v_readfirstlane_b32'
         position_from_s18 = [0x7e020c12] + program[8:]  # v_cvt_f32_u32 v1, s18
@@ -935,6 +952,19 @@ def main():
             'graphics register read includes undefined bits: 266')
         run('cvt-f16-over-widen-high-half', program[:7] + half_over_widen +
             [0xd7110001 | 0x800, 266 | (266 << 9)] + program[7:],  # op_sel: pack the high half of v10
+            'graphics register read includes undefined bits: 266')
+        # An SDWA WORD_1 write with UNUSED_PRESERVE keeps the low half only where it is defined. Over the
+        # low half written above it defines the whole register; over no low half, a full read is refused.
+        def cvt_f16_sdwa_high(dst, src):  # v_cvt_f16_f32_sdwa dst, src dst_sel:WORD_1 dst_unused:PRESERVE
+            return [_vop1(0x0A, dst, 0xF9), src | (5 << 8) | (2 << 11) | (6 << 16)]
+        high_over_low = half_over_widen + [_vop1(1, 12, 240)] + cvt_f16_sdwa_high(10, 12)  # v12 = 0.5
+        text = run('cvt-f16-sdwa-high-over-low', program[:7] + high_over_low + [_v_mov_b32(1, 266)] + program[7:])
+        # The narrowed 0.5 is placed above the low half the narrowed 1.0 left.
+        assert 'lshr i32 1065353216, 16' in text and 'lshr i32 1056964608, 16' in text, text
+        assert re.search(r'(?P<hi>%t\d+) = shl i32 %t\d+, 16\s+(?P<lo>%t\d+) = and i32 %t\d+, 65535\s+'
+                         r'%t\d+ = or i32 (?P=hi), (?P=lo)', text), text
+        high_only = nested_or_widen[:7] + [0xbefe04c1, _vop1(1, 12, 240)] + cvt_f16_sdwa_high(10, 12)
+        run('cvt-f16-sdwa-high-only', program[:7] + high_only + [_v_mov_b32(1, 266)] + program[7:],
             'graphics register read includes undefined bits: 266')
         # A plain scalar write to either EXEC word would leave the CMPX predicate stale.
         scalar_exec_prefix = [
@@ -1213,6 +1243,34 @@ def main():
         wave_skip = [0xbf061414, 0x85a080c1, 0x87fe7e20, 0xbf880000 | len(diamond_body)]
         run('diamond-known-vcc', copy_root+lane_id+seed_vcc+wave_skip+diamond_body+
             restore_full_exec+controlled, vcc_refusal)
+
+        # Inside an entered lane skip, a scalar buffer load from a uniform address is the same in
+        # every running thread, so a compare of it is a wave-uniform VCC once ANDed with EXEC.
+        lane_load = words[7:]  # s_buffer_load_dword s20, s[24:27], 0
+        lane_test = [0xd4010004, 0x00010014,  # v_cmp_lt_f32_e64 s[4:5], s20, 0
+                     0x87ea047e,              # s_and_b64 vcc, exec, s[4:5]
+                     0xbf870001, 0x7e0602f2]  # s_cbranch_vccnz over v_mov_b32 v3, 1.0
+        def lane_skip(body):
+            # Before the allocation: v3 = 0 for every lane; v_cmpx_eq_u32 1, v0 and an EXECZ skip;
+            # full EXEC. After it, v1 = v3.
+            return (words[:3] + lane_id + [0x7e060280, 0x7da40081, 0xbf880000 | len(body), *body, 0xbefe04c1] +
+                    program[:7] + [0x7e020303] + program[7:])
+        text = run('scalar-buffer-vcc-under-lane-skip', lane_skip(lane_load + lane_test))
+        loaded = re.search(r'(%[\w.]+) = extractvalue %dx\.types\.ResRet\.i32 %[\w.]+, 0\n', text)
+        assert 'rawBufferLoad' in text and loaded, text
+        # The skip body branches on the compare of the loaded word alone.
+        assert re.search(r'mesh_work\d+:.*?(?P<f>%[\w.]+) = bitcast i32 ' + re.escape(loaded[1]) + r' to float\n'
+                         r'.*?(?P<c>%[\w.]+) = fcmp olt float (?P=f), %[\w.]+\n'
+                         r'.*?(?P<w>%[\w.]+) = zext i1 (?P=c) to i32\n'
+                         r'.*?(?P<t>%[\w.]+) = icmp ne i32 (?P=w), 0\n'
+                         r'\s*br i1 (?P=t), label %mesh_edge\d+, label %mesh_fall\d+', text, re.S), text
+        # Loaded under a narrower EXEC than the skip's guard, the value is missing in the other
+        # guard lanes after the restore, so the compare stays unproven.
+        narrowed_load = [0xbe88047e, 0x7da40080, *lane_load, 0xbefe0408]  # save EXEC; CMPX 0 == v0; load; restore
+        run('scalar-buffer-vcc-narrowed-load', lane_skip(narrowed_load + lane_test), vcc_refusal)
+        # Under an open scalar branch the load is not recorded as uniform.
+        open_branch = [0xbf068015, 0xbf850000 | (len(lane_load) + len(lane_test))]  # s21 == 0 skips to the restore
+        run('scalar-buffer-vcc-open-branch', lane_skip(open_branch + lane_load + lane_test), vcc_refusal)
 
         # SOP2 0x09, s20 = max(s20, 31). The joined input stays dynamic.
         scalar_max = [0x8494ff14, 31]

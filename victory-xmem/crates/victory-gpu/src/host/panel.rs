@@ -10,7 +10,8 @@
 //! - `F3` held + `0`: back to the default scale (`VICTORY_PANEL_SCALE`, else 1).
 //!
 //! `F1` opens a settings menu over the panel's place (`VICTORY_MENU=0` turns
-//! it off): Up/Down select, Left/Right change, Delete clears, `F1` or
+//! it off): Up/Down select, Left/Right change, Delete clears, `F10`
+//! saves and restarts the game, `F1` or
 //! Esc closes. It shows and edits the README's settings in `run.conf`
 //! (`VICTORY_MENU_FILE`), saved at once; they apply at the next start. The
 //! game still receives the keys while the menu is open.
@@ -37,7 +38,7 @@ use windows_sys::Win32::Foundation::FILETIME;
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes, GetSystemTimes};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_ADD, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F1, VK_F3, VK_RETURN, VK_LEFT, VK_NUMPAD0, VK_OEM_MINUS, VK_OEM_PLUS,
+    GetAsyncKeyState, VK_ADD, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F1, VK_F3, VK_F10, VK_RETURN, VK_LEFT, VK_NUMPAD0, VK_OEM_MINUS, VK_OEM_PLUS,
     VK_RIGHT, VK_SHIFT, VK_SUBTRACT, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
@@ -66,7 +67,7 @@ const MENU_ROWS: usize = 22;
 /// Units: the title, a row, and the description and footer below the rows.
 const MENU_HEAD: u32 = 28;
 const MENU_ROW: u32 = 15;
-const MENU_FOOT: u32 = 62;
+const MENU_FOOT: u32 = 76;
 
 /// The character width in pixels that fits the menu in the window: about
 /// 62% of its height and 72% of its width, never under the panel's own size.
@@ -310,33 +311,38 @@ fn menu_file() -> Option<std::path::PathBuf> {
     std::env::var_os("VICTORY_MENU_FILE").map(Into::into)
 }
 
-/// Saves the settings and ends the game; with `restart`, with the flag set
-/// that `run.sh` answers by starting it again with them.
+/// Saves the settings and ends the game; with `restart`, `run.sh` starts it
+/// again with them.
 fn leave(m: &menu::Menu, restart: bool) {
+    leave_with(m, restart.then_some(""));
+}
+
+/// `leave`, with what the restart flag is to say: nothing, or a benchmark
+/// over the settings (`rt:MINUTES`, `nort:MINUTES`).
+fn leave_with(m: &menu::Menu, restart: Option<&str>) {
     if let Some(file) = menu_file() {
         let flag = || {
-            if !restart {
-                return Ok(());
-            }
+            let Some(r) = restart else { return Ok(()) };
             let state = menu::state_dir().unwrap_or_default();
             std::fs::create_dir_all(&state)?;
-            std::fs::write(menu::restart_flag(&state), "")
+            std::fs::write(menu::restart_flag(&state), r)
         };
         if let Err(e) = m.save(&file).and_then(|()| flag()) {
             tracing::warn!(error = %e, "menu: not leaving, the settings or the flag were not written");
             return;
         }
-    } else if restart {
+    } else if restart.is_some() {
         return;
     }
-    tracing::info!(restart, "menu: leaving");
+    tracing::info!(?restart, "menu: leaving");
     std::process::exit(0);
 }
 
-/// Keys of the menu, edge-detected: F1, Esc, Up, Down, Left, Right, Delete.
+/// Keys of the menu, edge-detected: F1, Esc, Up, Down, Left, Right, Delete,
+/// Return, F10.
 #[derive(Default)]
 struct MenuKeys {
-    held: u8,
+    held: u16,
 }
 
 impl MenuKeys {
@@ -345,10 +351,10 @@ impl MenuKeys {
             self.held = 0;
             return;
         }
-        const KEYS: [u16; 8] = [
-            VK_F1, VK_ESCAPE, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_DELETE, VK_RETURN,
+        const KEYS: [u16; 9] = [
+            VK_F1, VK_ESCAPE, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_DELETE, VK_RETURN, VK_F10,
         ];
-        let mut held = 0u8;
+        let mut held = 0u16;
         for (i, &vk) in KEYS.iter().enumerate() {
             if key_down(vk) {
                 held |= 1 << i;
@@ -385,14 +391,21 @@ impl MenuKeys {
                 p if p & 4 != 0 => m.change(-1),
                 p if p & 8 != 0 => m.change(1),
                 p if p & 16 != 0 => m.reset(),
-                p if p & 32 != 0 && m.action().is_some() => {
-                    leave(m, m.action() == Some(menu::Action::Restart));
+                p if p & 32 != 0 && m.enter().is_some() => {
+                    match m.enter().flatten() {
+                        Some(bench) if !bench.is_empty() => leave_with(m, Some(&bench)),
+                        flag => leave(m, flag.is_some()),
+                    }
+                    edited = false;
+                }
+                p if p & 64 != 0 => {
+                    leave(m, true);
                     edited = false;
                 }
                 _ => edited = false,
             }
             if edited && pressed & 0b1100 == 0 {
-                if m.settings[m.selected].name == "VICTORY_PANEL" {
+                if m.settings.get(m.selected).is_some_and(|s| s.name == "VICTORY_PANEL") {
                     set_mode(mode_named(m.effective(m.selected).0));
                 }
                 if let Some(path) = menu_file() {
@@ -724,11 +737,18 @@ fn upscaler() -> &'static Upscaler {
     static IT: OnceLock<Upscaler> = OnceLock::new();
     IT.get_or_init(|| {
         let var = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_ascii_lowercase());
-        let fsr = |scale, name, short| Upscaler { scale, name, short };
+        
+        let (label, short_label) = crate::external::upscaler_label();
+        let fsr = |scale, tier, short_tier| Upscaler {
+            scale,
+            name: Box::leak(format!("{label} {tier}").into_boxed_str()),
+            short: Box::leak(format!("{short_label} {short_tier}").into_boxed_str())
+        };
+
         match var("VICTORY_FSR_4K").as_deref() {
-            Some("quality") => fsr(2.0 / 3.0, "FSR 4 Quality", "FSR4 Q"),
-            Some("balanced") => fsr(1.0 / 1.7, "FSR 4 Balanced", "FSR4 B"),
-            Some("performance") => fsr(0.5, "FSR 4 Performance", "FSR4 P"),
+            Some("quality") => fsr(2.0 / 3.0, "Quality", "Q"),
+            Some("balanced") => fsr(1.0 / 1.7, "Balanced", "B"),
+            Some("performance") => fsr(0.5, "Performance", "P"),
             _ => {
                 let host = var("VICTORY_FSR_HOST").as_deref() == Some("1");
                 Upscaler {
@@ -736,8 +756,8 @@ fn upscaler() -> &'static Upscaler {
                         .and_then(|v| v.parse::<f32>().ok())
                         .filter(|s| (0.5..=1.0).contains(s))
                         .unwrap_or(2.0 / 3.0),
-                    name: if host { "FSR 4" } else { "Built in" },
-                    short: if host { "FSR4" } else { "Built in" },
+                    name: if host { label } else { "Built in" },
+                    short: if host { short_label } else { "Built in" },
                 }
             }
         }
@@ -1556,25 +1576,31 @@ impl GdiSurface {
             COL_BG,
         );
         self.text(self.font_head, 9, 6, 300, "Settings", COL_TEXT);
-        let shown = m.rows().min(MENU_ROWS);
-        let first = m.selected.saturating_sub(shown - 1).min(m.rows() - shown);
+        let lines = m.lines();
+        let at = lines.iter().position(|l| *l == Some(m.selected)).unwrap_or(0);
+        let shown = lines.len().min(MENU_ROWS);
+        let first = at.saturating_sub(shown - 1).min(lines.len() - shown);
         let count = format!("{}/{}", m.selected + 1, m.rows());
         self.text(self.font_reg, wide - 80, 8, 70, &count, COL_DIM);
         let mut y = MENU_HEAD as i32;
-        for i in first..first + shown {
+        for line in &lines[first..first + shown] {
+            let Some(i) = *line else {
+                y += MENU_ROW as i32;
+                continue;
+            };
             let chosen = i == m.selected;
-            if i >= m.settings.len() {
-                let action = if i == m.settings.len() {
-                    menu::Action::Restart
-                } else {
-                    menu::Action::Quit
-                };
+            if let Some(action) = m.action_at(i) {
                 if chosen {
                     self.fill_rect(3, y - 1, wide - 3, y + 14, COL_TRACK);
                     self.text(self.font_bold, 6, y, 10, ">", COL_CYAN);
                 }
                 let col = if chosen { COL_AMBER } else { COL_DIM };
-                self.text(self.font_bold, 18, y, 400, action.label(), col);
+                self.text(self.font_bold, 18, y, 290, action.label(), col);
+                if let Some(value) = m.action_value(action) {
+                    let value = format!("< {value} >");
+                    let col = if chosen { COL_CYAN } else { COL_GREEN };
+                    self.text(self.font_reg, 320, y, 330, &value, col);
+                }
                 y += MENU_ROW as i32;
                 continue;
             }
@@ -1603,17 +1629,21 @@ impl GdiSurface {
             (None, Some(a)) => a.help(),
             _ => "",
         };
-        self.text(self.font_reg, 9, y + 8, wide - 18, help, COL_TEXT);
+        // Two lines of description, in characters of six units.
+        let width = (wide - 18) as usize / 6 - 2;
+        for (i, line) in menu::wrap(help, width, 2).iter().enumerate() {
+            self.text(self.font_reg, 9, y + 8 + 14 * i as i32, wide - 18, line, COL_TEXT);
+        }
         let footer = if saved {
-            "Up/Down select  Left/Right change  Del reset  Enter apply  F1 close"
+            "Up/Down select  Left/Right change  Del reset  Enter apply  F10 save and restart  F1 close"
         } else {
             "VICTORY_MENU_FILE is not set: changes are not saved"
         };
-        self.text(self.font_reg, 9, y + 26, wide - 18, footer, COL_DIM);
+        self.text(self.font_reg, 9, y + 40, wide - 18, footer, COL_DIM);
         self.text(
             self.font_reg,
             9,
-            y + 40,
+            y + 54,
             wide - 18,
             "Changes are saved at once; they apply when the game restarts.",
             COL_AMBER,
@@ -1686,7 +1716,7 @@ impl GpuHud {
                 MENU.lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .as_ref()
-                    .map_or(1, |m| m.rows()),
+                    .map_or(1, |m| m.lines().len()),
             ),
             _ => FULL_SIZE,
         };
@@ -2066,7 +2096,7 @@ impl Panel {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .as_ref()
-                .map_or(1, |m| m.rows());
+                .map_or(1, |m| m.lines().len());
             menu_advance(width, height, rows)
         } else {
             advance_for(height)

@@ -231,6 +231,30 @@ class Python(unittest.TestCase):
             "import bar\n\n\nclass T(unittest.TestCase):\n    def test_two(self):\n"
             "        self.assertEqual(bar.two(), 2)\n")
 
+    def test_a_rejected_merge_does_not_run_the_base_as_green(self):
+        repo = Repo(self)
+        repo.git("config", "commit.gpgsign", "false")
+        repo.commit("base", {"tools/bar.py": "def two():\n    return 1\n",
+                             "tests/test_bar.py": self.TEST.replace("bar.two(), 2", "bar.two(), 1")})
+        repo.git("switch", "-q", "-c", "pr")
+        repo.commit("fix", {"tools/bar.py": "def two():\n    return 2\n", "tests/test_bar.py": self.TEST})
+
+        # Require verification on the real Git command so inherited config cannot override the fixture.
+        run = rg.run
+
+        def verify_merge(args, cwd, env=None, data=None):
+            if args[:4] == ["git", "merge", "--no-commit", "--no-ff"]:
+                args = [*args[:2], "--verify-signatures", *args[2:]]
+            return run(args, cwd, env, data)
+
+        # Both tests have the same name. The old base test would pass if run as green after Git refuses the merge.
+        with mock.patch.object(rg, "run", verify_merge):
+            code, r, err = repo.run("--no-cargo")
+        self.assertEqual(code, 2, (r, err))
+        self.assertIsNone(r)
+        self.assertIn("git merge --no-commit --no-ff", err)
+        self.assertNotIn("green side...", err)
+
     def test_a_python_fix_with_its_test_goes_red_then_green(self):
         repo = Repo(self)
         repo.commit("base", {"tools/bar.py": "def two():\n    return 1\n"})
@@ -250,6 +274,25 @@ class Python(unittest.TestCase):
         self.assertEqual(r["verdict"], "red does not build", r)
         self.assertIn("does not import", r["red"]["no_build"][0])
         self.assertEqual(code, 1)
+
+    def test_a_skipped_test_that_fails_on_green_is_a_regression(self):
+        tests = self.TEST + """
+    def test_available_on_green(self):
+        if bar.two() == 1:
+            self.skipTest("available only on green")
+        self.assertEqual(bar.two(), 3)
+"""
+        repo = Repo(self)
+        repo.commit("base", {"tools/bar.py": "def two():\n    return 1\n"})
+        repo.git("switch", "-q", "-c", "pr")
+        repo.commit("fix", {"tools/bar.py": "def two():\n    return 2\n", "tests/test_bar.py": tests})
+        code, r, _ = repo.run("--no-cargo")
+        regression = "tests/test_bar.py::test_bar.T.test_available_on_green"
+        self.assertEqual(r["red"]["tests"][regression], "ignored")
+        self.assertEqual(r["green"]["tests"][regression], "failed")
+        self.assertEqual(r["rows"]["red_to_green"], ["tests/test_bar.py::test_bar.T.test_two"])
+        self.assertEqual((code, r["verdict"]), (1, "green fails"))
+        self.assertEqual(r["rows"]["regressions"], [regression])
 
     # The same test, and once more in a process it starts, as the tests of a command-line tool do.
     CHILD_TEST = TEST + (

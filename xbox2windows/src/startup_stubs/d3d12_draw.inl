@@ -268,13 +268,13 @@ u64 fnv_bytes(const void* data, std::size_t bytes, u64 hash = 146959810393466560
     return hash;
 }
 
-bool cache_path(wchar_t* out, const wchar_t* prefix, u64 key, const wchar_t* extension)
+bool cache_path(wchar_t* out, const wchar_t* prefix, u64 key, const wchar_t* extension, bool require_fit = false)
 {
     wchar_t dir[MAX_PATH];
     const DWORD n = GetEnvironmentVariableW(L"X2W_SHADER_CACHE", dir, MAX_PATH);
     if (!n || n >= MAX_PATH) return false;
-    swprintf(out, MAX_PATH, L"%s\\%s%016llx%s", dir, prefix, key, extension);
-    return true;
+    const int written = swprintf(out, MAX_PATH, L"%s\\%s%016llx%s", dir, prefix, key, extension);
+    return !require_fit || (written > 0 && written < MAX_PATH);
 }
 
 // X2W_SHADER_CACHE's top-level names (src/startup_stubs/cache_index.h). The first use starts the change feed, whose
@@ -572,6 +572,21 @@ void write_cache_revision()
     if (!complete || !MoveFileExW(temporary, path, MOVEFILE_REPLACE_EXISTING)) DeleteFileW(temporary);
 }
 
+bool publish_request_file(const wchar_t* path, const wchar_t* temporary, const void* data, std::size_t bytes,
+                          DWORD move_flags, bool* already_existed = nullptr)
+{
+    HANDLE file = CreateFileW(temporary, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    const bool complete = WriteFile(file, data, static_cast<DWORD>(bytes), &written, nullptr) && written == bytes;
+    CloseHandle(file);
+    if (complete && MoveFileExW(temporary, path, move_flags)) return true;
+    DeleteFileW(temporary);
+    const bool exists = !move_flags && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+    if (already_existed) *already_existed = exists;
+    return exists;
+}
+
 // Publish each input atomically. The callers write the request's ready marker last.
 bool publish_shader_request(u64 key, const wchar_t* ext, const void* data, std::size_t bytes)
 {
@@ -583,23 +598,12 @@ bool publish_shader_request(u64 key, const wchar_t* ext, const void* data, std::
     if (!absent && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) return true;
     swprintf(suffix, std::size(suffix), L"%s.%lu.tmp", ext, GetCurrentProcessId());
     if (!cache_path(temporary, L"req_", key, suffix)) return false;
-    HANDLE file = CreateFileW(temporary, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return false;
-    DWORD written = 0;
-    const bool complete = WriteFile(file, data, static_cast<DWORD>(bytes), &written, nullptr) && written == bytes;
-    CloseHandle(file);
-    if (complete && MoveFileExW(temporary, path, 0)) {
-        note_cache_write(L"req_", key, ext);
-        return true;
-    }
-    DeleteFileW(temporary);
-    const bool exists = GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
-    if (exists) {
-        // Another writer published the part after the listing; the index reported it absent.
-        if (absent) cache_index().count_contradiction();
-        note_cache_write(L"req_", key, ext);
-    }
-    return exists;
+    bool already_existed = false;
+    if (!publish_request_file(path, temporary, data, bytes, 0, &already_existed)) return false;
+    // Another writer published the part after the listing; the index reported it absent.
+    if (already_existed && absent) cache_index().count_contradiction();
+    note_cache_write(L"req_", key, ext);
+    return true;
 }
 
 // Mesh pipeline requests (slot 57 and slot 86) are written on one background thread (request_publisher.h), so a title
@@ -1150,39 +1154,188 @@ u64 publish_compute_request(const void* desc)
     return key;
 }
 
+constexpr unsigned mesh57_target_limit = 8;
+LONG mesh57_target_writes_pending;
+
+struct Mesh57TargetWrite {
+    u64 variant;
+    HMODULE module = nullptr;
+    wchar_t path[MAX_PATH], temporary[MAX_PATH];
+    UINT count;
+    DXGI_FORMAT rtvs[D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT];
+    DXGI_FORMAT dsv;
+    bool writable;
+    DXGI_SAMPLE_DESC samples;
+};
+
+bool write_mesh57_targets(const Mesh57TargetWrite& write)
+{
+    std::string tuple = "targets " + std::to_string(write.count);
+    for (UINT i = 0; i < write.count; ++i)
+        tuple += " " + std::to_string(static_cast<unsigned>(write.rtvs[i]));
+    tuple += " dsv " + std::to_string(static_cast<unsigned>(write.dsv)) +
+             " writable " + (write.writable ? "1" : "0") +
+             " samples " + std::to_string(write.samples.Count) + " " + std::to_string(write.samples.Quality);
+
+    // Read the previous complete file, including observations from earlier runs in this cache.
+    // Refuse oversized or malformed files so a failed diagnostic never discards earlier evidence.
+    char buffer[2048];
+    DWORD size = 0;
+    HANDLE file = CreateFileW(write.path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                              nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file != INVALID_HANDLE_VALUE) {
+        const bool complete = ReadFile(file, buffer, sizeof(buffer), &size, nullptr) && size < sizeof(buffer);
+        CloseHandle(file);
+        if (!complete) return false;
+    } else if (GetLastError() != ERROR_FILE_NOT_FOUND) {
+        return false;
+    }
+    const std::string_view old(buffer, size);
+    constexpr std::string_view overflow_prefix = "overflow ";
+    u64 overflow = 0;
+    unsigned count = 0;
+    std::size_t records_end = 0;
+    while (records_end < old.size()) {
+        const auto end = old.find('\n', records_end);
+        if (end == std::string_view::npos) return false;
+        const auto line = old.substr(records_end, end - records_end);
+        if (line.substr(0, overflow_prefix.size()) == overflow_prefix) {
+            if (count != mesh57_target_limit || end + 1 != old.size()) return false;
+            const auto* last = line.data() + line.size();
+            const auto parsed = std::from_chars(line.data() + overflow_prefix.size(), last, overflow);
+            if (parsed.ec != std::errc{} || parsed.ptr != last) return false;
+            break;
+        }
+        if (line.substr(0, 8) != "targets " || ++count > mesh57_target_limit) return false;
+        if (line == tuple) return true;
+        records_end = end + 1;
+    }
+    std::string updated(old.substr(0, records_end));
+    if (count < mesh57_target_limit) {
+        updated += tuple + '\n';
+    } else {
+        if (overflow == ~u64{0}) return true;
+        updated += std::string(overflow_prefix) + std::to_string(overflow + 1) + '\n';
+    }
+    return publish_request_file(write.path, write.temporary, updated.data(), updated.size(), MOVEFILE_REPLACE_EXISTING);
+}
+
+void CALLBACK mesh57_targets_written(PTP_CALLBACK_INSTANCE instance, void* context)
+{
+    std::unique_ptr<Mesh57TargetWrite> write(static_cast<Mesh57TargetWrite*>(context));
+    FreeLibraryWhenCallbackReturns(instance, write->module);
+    // Serialize read/modify/replace for this variant, including other writers in this session.
+    // Only background workers wait on the mutex.
+    bool ok = false;
+    wchar_t name[64];
+    swprintf(name, std::size(name), L"Local\\X2WMesh57Targets%016llx", write->variant);
+    if (const HANDLE mutex = CreateMutexW(nullptr, FALSE, name)) {
+        const DWORD wait = WaitForSingleObject(mutex, 5000);
+        if (wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED) {
+            try {
+                ok = write_mesh57_targets(*write);
+            } catch (const std::bad_alloc&) {
+            }
+            ReleaseMutex(mutex);
+        }
+        CloseHandle(mutex);
+    }
+    static LONG failures;
+    if (!ok && first_calls(failures, 12))
+        log("x2w-draw fixed mesh targets %016llx could not be published", write->variant);
+    InterlockedDecrement(&mesh57_target_writes_pending);
+}
+
+void capture_slot57_targets(Pass& pass)
+{
+    if (!pass.requested_mesh_variant || !pass.mesh57_targets_pending || !pass.targets_bound || pass.depth_unresolved) return;
+    struct RestoreLastError {
+        DWORD saved = GetLastError();
+        ~RestoreLastError() { SetLastError(saved); }
+    } restore_last_error;
+    DXGI_SAMPLE_DESC samples{};
+    const auto collect_samples = [&samples](ID3D12Resource* resource) {
+        const auto desc = resource->GetDesc().SampleDesc;
+        if (!samples.Count) samples = desc;
+        return desc.Count && desc.Count == samples.Count && desc.Quality == samples.Quality;
+    };
+    const auto typed = [](DXGI_FORMAT format) {
+        return format != DXGI_FORMAT_UNKNOWN && !x2w_view_dimension::typeless(static_cast<unsigned>(format));
+    };
+    for (UINT i = 0; i < pass.target_count; ++i)
+        if (!typed(pass.target_formats[i]) || !collect_samples(pass.bound_targets[i])) return;
+    if (pass.bound_depth && (!typed(pass.dsv_format) || !collect_samples(pass.bound_depth))) return;
+    if (!samples.Count) return;
+
+    // Bound the outstanding diagnostics. A later draw of this recording can retry a declined submission.
+    constexpr LONG pending_limit = 256;
+    if (InterlockedIncrement(&mesh57_target_writes_pending) > pending_limit) {
+        InterlockedDecrement(&mesh57_target_writes_pending);
+        return;
+    }
+    auto* write = new (std::nothrow) Mesh57TargetWrite{};
+    if (write) {
+        write->variant = *pass.requested_mesh_variant;
+        write->count = pass.target_count;
+        std::copy_n(pass.target_formats, pass.target_count, write->rtvs);
+        write->dsv = pass.dsv_format;
+        write->writable = pass.depth_view_writable;
+        write->samples = samples;
+        wchar_t suffix[32];
+        swprintf(suffix, std::size(suffix), L".t57.%lu.tmp", GetCurrentProcessId());
+        if (cache_path(write->path, L"req_", write->variant, L".t57", true) &&
+            cache_path(write->temporary, L"req_", write->variant, suffix, true) &&
+            GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                               reinterpret_cast<LPCWSTR>(&mesh57_target_writes_pending), &write->module) &&
+            TrySubmitThreadpoolCallback(mesh57_targets_written, write, nullptr)) {
+            pass.mesh57_targets_pending = false;
+            return;
+        }
+        if (write->module) FreeLibrary(write->module);
+        delete write;
+    }
+    InterlockedDecrement(&mesh57_target_writes_pending);
+}
+
 // Slot 57 fixed descriptors consumed by a decoded DispatchMesh signature.
 // The vertex span must be absent. A null/zero PS span is valid for depth-only work.
-void request_slot57_mesh(Wrapper* pipeline, const std::vector<RootParameter>* bound_root)
+std::optional<u64> request_slot57_mesh(Wrapper* pipeline, const std::vector<RootParameter>* bound_root, bool capture_state)
 {
     wchar_t marker[MAX_PATH];
-    if (!bound_root || !cache_path(marker, L"req_", 0, L".m57")) return;
+    if (!bound_root || !cache_path(marker, L"req_", 0, L".m57")) return {};
     const PipelineInfo* info = pipeline_info(pipeline);
+    const bool direct = info && info->path == 57;
     for (int depth = 0; info && info->path == 55 && info->base && depth < 8; ++depth)
         info = pipeline_info(info->base);
     constexpr std::size_t fields = 15;  // through the MS length at +0x70
-    if (!info || info->path != 57 || info->desc.size() < fields * sizeof(u64)) return;
+    if (!info || info->path != 57 || info->desc.size() < fields * sizeof(u64)) return {};
     u64 words[fields];
     std::memcpy(words, info->desc.data(), sizeof(words));
-    if (words[9] || words[10]) return;  // VS at +0x48
+    if (words[9] || words[10]) return {};  // VS at +0x48
     const Wrapper* root = as_wrapper(reinterpret_cast<const void*>(words[0]));
-    if (!root || root_info(root) != bound_root) return;
+    if (!root || root_info(root) != bound_root) return {};
     std::vector<unsigned char> root_blob;
     {
         AcquireSRWLockShared(&note_lock);
         if (const auto found = root_blobs().find(root); found != root_blobs().end()) root_blob = found->second;
         ReleaseSRWLockShared(&note_lock);
     }
-    if (root_blob.empty()) return;
+    if (root_blob.empty()) return {};
     static SRWLOCK request_lock = SRWLOCK_INIT;
     static std::unordered_set<u64> written;
     x2w_startup::ExclusiveNoteLock guard(request_lock);
-    if (!info->fixed_ms) return;
+    // A derived slot-55 pipeline can publish the base creation bytes, but its effective attachment
+    // signature is not evidence for the base variant.
+    const auto captured_variant = [&] {
+        return capture_state && direct ? info->fixed_mesh_capture_variant : std::optional<u64>{};
+    };
+    if (!info->fixed_ms) return captured_variant();
     const auto& mesh = *info->fixed_ms;
     const std::vector<unsigned char> empty;
     const auto& pixel = info->fixed_ps ? *info->fixed_ps : empty;
     const u64 key = fnv_part(root_blob, fnv_part(pixel, fnv_part(mesh, fnv_bytes(shader_cache::mesh57_revision,
                                                                                  sizeof(shader_cache::mesh57_revision) - 1))));
-    if (x2w_local::env_on("X2W_MESH57_CAPTURE_STATE") &&
+    if (capture_state && !info->fixed_mesh_capture_variant &&
         words[2] == info->state_a.size() && words[4] == info->state_b.size()) {
         // Payload: request key, three uint32 lengths, normalized descriptor, state A, state B.
         const auto desc = x2w_startup::normalize_mesh57_descriptor(info->desc);
@@ -1195,7 +1348,9 @@ void request_slot57_mesh(Wrapper* pipeline, const std::vector<RootParameter>* bo
         for (const auto* bytes : {&desc, &info->state_a, &info->state_b})
             packed.insert(packed.end(), bytes->begin(), bytes->end());
         const x2w_startup::RequestPublisher::Part state{L".s57", packed.data(), packed.size()};
-        if (!publish_mesh_request(variant, &state, 1))
+        if (publish_mesh_request(variant, &state, 1))
+            info->fixed_mesh_capture_variant = variant;
+        else
             log("x2w-draw fixed mesh state %016llx could not be published", variant);
     }
     const unsigned char none = 0;
@@ -1219,6 +1374,7 @@ void request_slot57_mesh(Wrapper* pipeline, const std::vector<RootParameter>* bo
             info->fixed_ps.reset();
         }
     }
+    return captured_variant();
 }
 
 // The INPUT_LAYOUT subobject as the request text tools/startup/gfx2hlsl.py reads: "ia1 <count>", then one
