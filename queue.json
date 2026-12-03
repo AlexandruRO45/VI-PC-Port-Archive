@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T09:04:54Z",
+  "generated_at": "2026-12-03T09:15:57Z",
   "counts": {
     "total_open_scanned": 901,
     "gate_passing_candidates": 431,
@@ -2670,6 +2670,36 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 1218,
+      "title": "kernelx: the title's LoadLibrary of a system DLL takes its own reference",
+      "url": "https://github.com/xcl-dev/xcl/pull/1218",
+      "author": "emirduran707",
+      "base": "main",
+      "head_sha": "8200da864e6576b8a63d6b33effc2ec441666ff7",
+      "updated_at": "2026-12-03T09:14:25Z",
+      "goal": false,
+      "gpu_targets": [],
+      "needs_nvidia": false,
+      "needs_amd": false,
+      "test_tier": 1,
+      "areas": [
+        "area:hle"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "fromthemoonx"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify that LoadLibrary followed by FreeLibrary on a System32 DLL leaves it loaded for the cached handle, and that a path-qualified LoadLibrary loads that exact file. Check under Wine too.",
+      "red_flags": [
+        "The bare-name test in load_library_impl duplicates the directory check in resolver::system_module and could drift from it.",
+        "GetModuleHandleExW return value is ignored, so a failed reference take would be silent.",
+        "Test depends on dciman32.dll and version.dll being present, and on Wine builtin-DLL behavior that is special-cased."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 1185,
       "title": "kernelx: use checked size rounding in VirtualAlloc and Uma::sparse_reserve",
       "url": "https://github.com/xcl-dev/xcl/pull/1185",
@@ -4815,34 +4845,6 @@
       "red_flags": [
         "The diff is cut off mid-function in `decode`, so the displayed code does not show its full tail handling or return path.",
         "`insn_len` is a hand-written x86-64 length decoder with many opcode-specific branches; a wrong length would misplace patch sites, and the li"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 1218,
-      "title": "kernelx: the title's LoadLibrary of a system DLL takes its own reference",
-      "url": "https://github.com/xcl-dev/xcl/pull/1218",
-      "author": "emirduran707",
-      "base": "main",
-      "head_sha": "8200da864e6576b8a63d6b33effc2ec441666ff7",
-      "updated_at": "2026-12-03T09:03:40Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 1,
-      "areas": [
-        "area:hle"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify that LoadLibrary followed by FreeLibrary on a System32 DLL leaves it loaded for the cached handle, and that a path-qualified LoadLibrary loads that exact file. Check under Wine too.",
-      "red_flags": [
-        "The bare-name test in load_library_impl duplicates the directory check in resolver::system_module and could drift from it.",
-        "GetModuleHandleExW return value is ignored, so a failed reference take would be silent.",
-        "Test depends on dciman32.dll and version.dll being present, and on Wine builtin-DLL behavior that is special-cased."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
