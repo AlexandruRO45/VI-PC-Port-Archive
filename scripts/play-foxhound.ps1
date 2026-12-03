@@ -74,6 +74,9 @@ $settings = @{
     # A rewritten texture slot keeps what it showed until the new texture is up; the texture queue taken as a
     # snapshot (with 24 ms passes and, below, memory pressure by the PC's size: 19.9 -> 25.1 fps median at Recommended)
     VICTORY_KEEP_SHOWN = '2'; VICTORY_QUEUE_SNAPSHOT = '1'
+    # A thread also remembers what its asks for memory outside buffers found, while the buffers' and windows' tables
+    # are unchanged (shadow.rs, quick_windows; after mandy d27ba8b68: frame -0.9 to -2.4 ms). '0' in -More: off.
+    VICTORY_QUICK_FIND_WINDOWS = '1'
 }
 # More than 16 GB of RAM: memory pressure by the PC's own size (measured with 32 GB; 16 GB keeps the old rule)
 if ((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB -gt 16.5) { $settings.VICTORY_PRESSURE_RELATIVE = '1' }
