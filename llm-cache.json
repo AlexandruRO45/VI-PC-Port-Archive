@@ -2012,6 +2012,20 @@
       "test_tier": 2,
       "testing_hint": "With XCL_TEXTURE_BUDGET=1, confirm sampled texture creation and lazy mip uploads fall back correctly under local DXGI pressure, and that l0_phys_ram_guard_denials reports at powers of two. Also run with XCL_L0_MIN_FREE_P"
     },
+    "3778:6010258fb178ae6322517da55eca215c688f11a0": {
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "model": "claude-haiku-5-5",
+      "red_flags": [
+        "sub_foldable only inspects the first two sources for zero literals and checks x == y on emitted names, so modifiers or zeros reaching a regi",
+        "sub_ieee is emitted into every translated shader and the DXC args change globally, so rendering output across all translated programs is aff",
+        "Driver-folding fix relies on AMD behavior reported from a single RX 9060 XT run, and the GPU test is gated by gpu_ready"
+      ],
+      "test_tier": 3,
+      "testing_hint": "On NVIDIA and AMD, check that translated shaders give +0 for 0 - (+0), NaN for inf - inf, and -0 for -0 - (+0), in both wave32 and wave64. Confirm the DXIL cache key changed so old fast-math DXIL is not reused."
+    },
     "700:95aab05e915c17e3076b7fa329a3f1e4c9cf1721": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",

@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T14:26:27Z",
+  "generated_at": "2026-12-03T14:28:15Z",
   "counts": {
     "total_open_scanned": 901,
-    "gate_passing_candidates": 438,
-    "needing_tests": 165,
+    "gate_passing_candidates": 439,
+    "needing_tests": 166,
     "ready_to_merge": 15,
-    "llm_cached": 165,
-    "llm_calls_this_run": 0
+    "llm_cached": 166,
+    "llm_calls_this_run": 1
   },
   "items": [
     {
@@ -3049,6 +3049,38 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3778,
+      "title": "Recompiler: compile translated HLSL with strict IEEE float rules",
+      "url": "https://github.com/xcl-dev/xcl/pull/3778",
+      "author": "Raul-Paiva",
+      "base": "main",
+      "head_sha": "6010258fb178ae6322517da55eca215c688f11a0",
+      "updated_at": "2026-12-03T14:26:14Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": true,
+      "needs_amd": true,
+      "test_tier": 3,
+      "areas": [
+        "area:recompiler",
+        "area:tests"
+      ],
+      "safe_checks": 0,
+      "not_yet_checks": 0,
+      "checked_by": [],
+      "disagrees": false,
+      "testing_hint": "On NVIDIA and AMD, check that translated shaders give +0 for 0 - (+0), NaN for inf - inf, and -0 for -0 - (+0), in both wave32 and wave64. Confirm the DXIL cache key changed so old fast-math DXIL is not reused.",
+      "red_flags": [
+        "sub_foldable only inspects the first two sources for zero literals and checks x == y on emitted names, so modifiers or zeros reaching a regi",
+        "sub_ieee is emitted into every translated shader and the DXC args change globally, so rendering output across all translated programs is aff",
+        "Driver-folding fix relies on AMD behavior reported from a single RX 9060 XT run, and the GPU test is gated by gpu_ready"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3740,
       "title": "D3D12.X: budget sampled L0 textures with a physical RAM floor",
       "url": "https://github.com/xcl-dev/xcl/pull/3740",
@@ -4647,7 +4679,7 @@
       "author": "mokkamokacaffe",
       "base": "main",
       "head_sha": "7f108b8d0378be39cfa6b546d87c5fe465743056",
-      "updated_at": "2026-12-03T14:24:47Z",
+      "updated_at": "2026-12-03T14:26:15Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -4775,7 +4807,7 @@
       "author": "mokkamokacaffe",
       "base": "main",
       "head_sha": "37b3bf1458f8210fa80f42e8e436e44fe35b3eb0",
-      "updated_at": "2026-12-03T13:45:13Z",
+      "updated_at": "2026-12-03T14:26:03Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
@@ -4865,7 +4897,7 @@
       "author": "mokkamokacaffe",
       "base": "main",
       "head_sha": "dfff5714d051ab638ebd272f7ba69ebb32f89c2d",
-      "updated_at": "2026-12-03T14:00:12Z",
+      "updated_at": "2026-12-03T14:26:07Z",
       "goal": false,
       "gpu_targets": [
         "nvidia"
@@ -4895,7 +4927,7 @@
       "author": "mokkamokacaffe",
       "base": "main",
       "head_sha": "cea3f4fa1ae79e7a956cea6394c0495d1e9f2cfe",
-      "updated_at": "2026-12-01T06:54:48Z",
+      "updated_at": "2026-12-03T14:26:45Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
