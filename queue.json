@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T01:27:10Z",
+  "generated_at": "2026-12-03T01:34:57Z",
   "counts": {
     "total_open_scanned": 892,
-    "gate_passing_candidates": 452,
+    "gate_passing_candidates": 451,
     "needing_tests": 179,
     "ready_to_merge": 16,
     "llm_cached": 179,
@@ -1250,6 +1250,39 @@
       "red_flags": [
         "Index field follows the opcode table M0[9:0] rather than the spec's printed M0[7:0] in table 25; the discrepancy is noted but not resolved.",
         "Behavior change for an RDNA2-specific instruction that no known compiler emits, so real-workload impact is likely minimal and the test cover"
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
+      "number": 3729,
+      "title": "D3D12.X: resource-creation fallbacks accept console descriptions (desc, flags, clear values, heap props)",
+      "url": "https://github.com/xcl-dev/xcl/pull/3729",
+      "author": "Kalmarv",
+      "base": "main",
+      "head_sha": "e751b21215c8adf623372915e2a389a96de4ebad",
+      "updated_at": "2026-12-03T01:25:46Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "jsalzy"
+      ],
+      "disagrees": false,
+      "testing_hint": "Verify resource creation for buffer, depth, render-target, and UAV descriptors with mixed console flags, and confirm no E_INVALIDARG from clear values or initial states. Run the D3D12.X smoke test.",
+      "red_flags": [
+        "Diff ends mid-statement at '// console-only', so the change appears truncated and may not compile.",
+        "pc_clear_for_desc is now #[cfg(test)] but its production-era doc comment remains; confirm no non-test caller still needs it.",
+        "pc_clear_for_resource_desc now returns null for buffers and for textures without RT/DS, which changes clear-value behavior on existing paths"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -2791,37 +2824,6 @@
         "Diff is truncated mid-hunk in real.rs; srv_tsharp_from_desc body and the MIN_LOD call site cannot be fully reviewed",
         "MaxAnisotropy is clamped and reduced via ilog2, so non-power-of-two values silently round down; confirm this matches D3D12 behavior",
         "Sampler and SRV encoding changes alter shader-visible descriptor words for all heap samplers, so regressions could affect many rendering pat"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 3729,
-      "title": "D3D12.X: resource-creation fallbacks accept console descriptions (desc, flags, clear values, heap props)",
-      "url": "https://github.com/xcl-dev/xcl/pull/3729",
-      "author": "Kalmarv",
-      "base": "main",
-      "head_sha": "e751b21215c8adf623372915e2a389a96de4ebad",
-      "updated_at": "2026-12-03T01:25:46Z",
-      "goal": false,
-      "gpu_targets": [
-        "nvidia",
-        "amd"
-      ],
-      "needs_nvidia": true,
-      "needs_amd": true,
-      "test_tier": 2,
-      "areas": [
-        "area:d3d12"
-      ],
-      "safe_checks": 0,
-      "not_yet_checks": 0,
-      "checked_by": [],
-      "disagrees": false,
-      "testing_hint": "Verify resource creation for buffer, depth, render-target, and UAV descriptors with mixed console flags, and confirm no E_INVALIDARG from clear values or initial states. Run the D3D12.X smoke test.",
-      "red_flags": [
-        "Diff ends mid-statement at '// console-only', so the change appears truncated and may not compile.",
-        "pc_clear_for_desc is now #[cfg(test)] but its production-era doc comment remains; confirm no non-test caller still needs it.",
-        "pc_clear_for_resource_desc now returns null for buffers and for textures without RT/DS, which changes clear-value behavior on existing paths"
       ],
       "triaged_by": "claude-haiku-5-5"
     },
