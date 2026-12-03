@@ -8,6 +8,8 @@
 //! stencil reference, topology, targets) is set on the host list as the
 //! title sets it.
 
+mod texture_time;
+
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use victory_shader::resource::RootIndexedView;
@@ -863,19 +865,100 @@ fn sweep_per_heap() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_SWEEP_PER_HEAP").is_some_and(|v| v == "1"))
 }
 
+/// Each copy keeps the contributing slot intervals and their cached union.
+#[derive(Default)]
+struct CopySpan {
+    slots: std::collections::BTreeMap<u32, (u64, u64)>,
+    extent: Option<(u64, u64)>,
+}
+
+type CopyRange = (usize, u64, u64);
+
+#[derive(Default)]
+struct SpanIndex(crate::host::ByCopy<CopySpan>);
+
+impl SpanIndex {
+    fn replace(&mut self, slot: u32, old: Option<CopyRange>, new: Option<CopyRange>) -> bool {
+        if old == new {
+            return true;
+        }
+        if let Some((key, from, to)) = old {
+            let Some(copy) = self.0.get_mut(&key) else {
+                return false;
+            };
+            if copy.slots.remove(&slot) != Some((from, to)) {
+                return false;
+            }
+            copy.extent = None;
+            if copy.slots.is_empty() {
+                self.0.remove(&key);
+            }
+        }
+        if let Some((key, from, to)) = new {
+            let copy = self.0.entry(key).or_default();
+            if copy.slots.insert(slot, (from, to)).is_some() {
+                return false;
+            }
+            copy.extent = None;
+        }
+        true
+    }
+
+    /// Keep the first contributing slot's order, as in the original fold.
+    fn ordered(&mut self) -> Vec<(u32, CopyRange, usize)> {
+        let mut spans = Vec::with_capacity(self.0.len());
+        for (&key, copy) in &mut self.0 {
+            let Some((&first, _)) = copy.slots.first_key_value() else {
+                continue;
+            };
+            let (low, high) = *copy.extent.get_or_insert_with(|| {
+                copy.slots.values().fold((u64::MAX, 0), |(low, high), &(a, b)| {
+                    (low.min(a), high.max(b))
+                })
+            });
+            spans.push((first, (key, low, high), copy.slots.len()));
+        }
+        spans.sort_unstable_by_key(|s| s.0);
+        spans
+    }
+}
+
+type ShadowRange = (std::sync::Arc<crate::shadow::Shadow>, u64, u64);
+fn remember_buffer_range(
+    ranges: &mut HeapRanges<std::sync::Arc<crate::shadow::Shadow>>,
+    spans: &mut Option<SpanIndex>,
+    slot: u32,
+    new: Option<ShadowRange>,
+) {
+    if let Some(index) = spans {
+        let identity = |shadow: &std::sync::Arc<crate::shadow::Shadow>, from, to| {
+            (std::sync::Arc::as_ptr(shadow) as usize, from, to)
+        };
+        let old = ranges.get(slot).map(|(_, shadow, from, to)| identity(shadow, *from, *to));
+        let next = new.as_ref().map(|(shadow, from, to)| identity(shadow, *from, *to));
+        if !index.replace(slot, old, next) {
+            *spans = None;
+        }
+    }
+    ranges.set(slot, new);
+}
+
 /// What the heap buffer pass keeps of a view heap, on the heap
 /// ([`crate::descriptor::host::HostHeap`]), so that a heap made where one was
 /// let go starts afresh (codec-d/cool_fox c64fc9b4).
 pub(crate) struct BufferSweep {
     passes: u64,
     ranges: HeapRanges<std::sync::Arc<crate::shadow::Shadow>>,
+    spans: Option<SpanIndex>,
     // Last refresh frame and covered interval for throttled, unwatched copies.
     unwatched: std::collections::HashMap<u64, (u64, u64, u64)>,
 }
 
 impl Default for BufferSweep {
     fn default() -> Self {
-        Self { passes: 0, ranges: HeapRanges::default(), unwatched: Default::default() }
+        static INDEXED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let indexed = *INDEXED.get_or_init(|| std::env::var_os("VICTORY_HEAP_SPAN_INDEX").is_some_and(|v| v == "1"));
+        Self { passes: 0, ranges: HeapRanges::default(), spans: indexed.then(SpanIndex::default), unwatched: Default::default() }
     }
 }
 
@@ -885,6 +968,10 @@ impl<T> HeapRanges<T> {
     #[inline]
     fn has(&self, slot: u32) -> bool {
         self.pos.get(slot as usize).is_some_and(|&p| p != Self::ABSENT)
+    }
+
+    fn get(&self, slot: u32) -> Option<&(u32, T, u64, u64)> {
+        self.dense.get(*self.pos.get(slot as usize)? as usize)
     }
 
     fn clear(&mut self) {
@@ -960,7 +1047,39 @@ impl<T> HeapRanges<T> {
 
 #[cfg(test)]
 mod heap_range_tests {
-    use super::{HEAP_ROUND, HeapRanges};
+    use super::{HEAP_ROUND, HeapRanges, SpanIndex};
+
+    #[test]
+    fn copy_spans_match_a_full_fold_after_slot_churn() {
+        let mut index = SpanIndex::default();
+        let mut slots = [None; 384];
+        let mut random = 17u64;
+        for i in 0..8192 {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            let slot = (random as usize % slots.len()) as u32;
+            let start = (random >> 32) & 127;
+            let next = (random & 3 != 0).then_some((random as usize % 19, start, start + 1 + (random & 15)));
+            assert!(index.replace(slot, slots[slot as usize], next));
+            slots[slot as usize] = next;
+            if i % 16 != 0 {
+                continue;
+            }
+            let mut reference = std::collections::BTreeMap::<_, (u32, (_, u64, u64), usize)>::new();
+            for (slot, entry) in slots.iter().enumerate() {
+                if let Some((key, from, to)) = *entry {
+                    let entry = reference.entry(key).or_insert((slot as u32, (key, from, to), 0));
+                    entry.1.1 = entry.1.1.min(from);
+                    entry.1.2 = entry.1.2.max(to);
+                    entry.2 += 1;
+                }
+            }
+            let mut reference: Vec<_> = reference.into_values().collect();
+            reference.sort_unstable_by_key(|s| s.0);
+            assert_eq!(index.ordered(), reference);
+        }
+    }
 
     /// Round by round every slot is looked at again once, whatever was
     /// written between, and what a slot holds is what was found last.
@@ -1611,18 +1730,33 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
     // released resource goes stale without a write, and a slot written
     // before its memory had a host copy is only made then.
     let mut kept = host.buffer_sweep.lock().unwrap_or_else(|e| e.into_inner());
-    let BufferSweep { passes, ranges, unwatched } = &mut *kept;
+    let BufferSweep { passes, ranges, spans: indexed, unwatched } = &mut *kept;
     let changed = host.buffer_changes();
     HEAP_BUFFER_LOOKED[1].fetch_add(changed.len() as u64, Ordering::Relaxed);
     let all = *passes == 0 || (*passes % HEAP_ROUND == 0 && !heap_spread());
     let slots = if all {
         ranges.clear();
+        if let Some(index) = indexed {
+            index.0.clear();
+        }
         host.buffer_slots()
     } else if heap_spread() {
         // The written ones, and this pass's part of the others.
         let (part, parts) = ((*passes % HEAP_ROUND) as u32, HEAP_ROUND as u32);
-        ranges.forget_part(part, parts);
         let mut slots = host.buffer_slots_of::<{ HEAP_ROUND as u32 }>(part);
+        if indexed.is_some() {
+            // Revisit old slots absent from the current heap census as well.
+            // A slot that no longer resolves must leave both indexes.
+            let present: std::collections::HashSet<_> = slots.iter().copied().collect();
+            let missing: Vec<_> = ranges.dense.iter().filter_map(|&(slot, _, _, _)| {
+                (slot % parts == part && !present.contains(&slot)).then_some(slot)
+            }).collect();
+            for slot in missing {
+                remember_buffer_range(ranges, indexed, slot, None);
+            }
+        } else {
+            ranges.forget_part(part, parts);
+        }
         slots.extend(changed);
         slots
     } else {
@@ -1708,7 +1842,7 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
             }
             range
         });
-        ranges.set(index, range);
+        remember_buffer_range(ranges, indexed, index, range);
     }
     if crate::picked::on() {
         crate::picked::shown(unordered, all);
@@ -1720,27 +1854,35 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
     // to skip redundant hash lookups).
     let mut spans: crate::host::ByCopy<(&std::sync::Arc<crate::shadow::Shadow>, u64, u64)> = Default::default();
     let mut views = 0u32;
-    let mut last: Option<(usize, &std::sync::Arc<crate::shadow::Shadow>, u64, u64)> = None;
-    for (shadow, from, to) in ranges.ranges() {
-        views += 1;
-        let key = std::sync::Arc::as_ptr(shadow) as usize;
-        if let Some((lk, _, lf, lt)) = &mut last
-            && *lk == key
-        {
-            *lf = (*lf).min(from);
-            *lt = (*lt).max(to);
-            continue;
+    if let Some(index) = indexed {
+        for (slot, (key, from, to), count) in index.ordered() {
+            let Some((_, shadow, _, _)) = ranges.get(slot) else { continue };
+            spans.insert(key, (shadow, from, to));
+            views += count as u32;
         }
-        if let Some((lk, ls, lf, lt)) = last.replace((key, shadow, from, to)) {
+    } else {
+        let mut last: Option<(usize, &std::sync::Arc<crate::shadow::Shadow>, u64, u64)> = None;
+        for (shadow, from, to) in ranges.ranges() {
+            views += 1;
+            let key = std::sync::Arc::as_ptr(shadow) as usize;
+            if let Some((lk, _, lf, lt)) = &mut last
+                && *lk == key
+            {
+                *lf = (*lf).min(from);
+                *lt = (*lt).max(to);
+                continue;
+            }
+            if let Some((lk, ls, lf, lt)) = last.replace((key, shadow, from, to)) {
+                let span = spans.entry(lk).or_insert((ls, lf, lt));
+                span.1 = span.1.min(lf);
+                span.2 = span.2.max(lt);
+            }
+        }
+        if let Some((lk, ls, lf, lt)) = last {
             let span = spans.entry(lk).or_insert((ls, lf, lt));
             span.1 = span.1.min(lf);
             span.2 = span.2.max(lt);
         }
-    }
-    if let Some((lk, ls, lf, lt)) = last {
-        let span = spans.entry(lk).or_insert((ls, lf, lt));
-        span.1 = span.1.min(lf);
-        span.2 = span.2.max(lt);
     }
     let bytes: u64 = spans.values().map(|s| s.2 - s.1).sum();
     // Memory that is not write-watched is copied whole by every refresh.
@@ -3437,6 +3579,14 @@ impl State {
         static FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
         static SPENT: AtomicU64 = AtomicU64::new(0);
         let frame = crate::frame::current();
+        let frame_time = if matches!(how, How::Whole) && PASS_BUDGET.get().is_none() && !crate::texture::BAKING.get() {
+            match texture_time::reserve(frame, HEAP_TEXTURES_QUEUE[1].load(Ordering::Relaxed)) {
+                Ok(grant) => grant,
+                Err(()) => return End::Done,
+            }
+        } else {
+            None
+        };
         if FRAME.swap(frame, Ordering::Relaxed) != frame {
             SPENT.store(0, Ordering::Relaxed);
         }
@@ -3625,6 +3775,10 @@ impl State {
         // get to.
         let mut reached = 0usize;
         for (index, write) in due {
+            if frame_time.as_ref().is_some_and(texture_time::Grant::expired) {
+                served = false;
+                break;
+            }
             reached += 1;
             if SPENT.load(Ordering::Relaxed) >= bytes_at_most || began.elapsed() > span {
                 served = false;

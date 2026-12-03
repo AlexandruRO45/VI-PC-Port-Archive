@@ -28,6 +28,12 @@ mod crash;
 #[cfg(windows)]
 pub mod descriptor_sites;
 pub mod detail;
+#[cfg(windows)]
+mod dualsense;
+#[cfg(windows)]
+pub mod haptics;
+#[cfg(windows)]
+pub mod pad_effects;
 pub mod frame_rate;
 pub mod glass_ssr;
 #[cfg(windows)]

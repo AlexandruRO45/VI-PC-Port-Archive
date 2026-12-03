@@ -896,6 +896,71 @@ impl Drop for Asking {
     }
 }
 
+/// Batch publication still serializes with other standalone ahead batches.
+/// A whole-submission asking takes the full range and excludes this batch.
+static AHEAD_BATCH: Mutex<()> = Mutex::new(());
+
+fn scoped_ahead_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_ASK_AHEAD_SCOPED"))
+}
+
+/// Whether `[first, last)` overlaps any sorted, coalesced interval.
+fn overlaps_asking(ranges: &[(usize, usize)], first: usize, last: usize) -> bool {
+    ranges
+        .get(ranges.partition_point(|&(_, end)| end <= first))
+        .is_some_and(|&(start, _)| start < last)
+}
+
+#[cfg(test)]
+#[test]
+fn scoped_asking_excludes_adjacent_pages_but_covers_the_query_gap() {
+    let runs = [(2, 14), (20, 40)];
+    for (first, last, expected) in [(0, 2, false), (4, 8, true), (14, 20, false), (13, 21, true), (40, 41, false)] {
+        assert_eq!(overlaps_asking(&runs, first, last), expected);
+    }
+}
+
+struct AheadAsking(Vec<(usize, usize)>);
+
+impl AheadAsking {
+    fn hold(mut ranges: Vec<(usize, usize)>) -> Self {
+        ranges.sort_unstable();
+        let mut union: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+        for (first, last) in ranges {
+            if let Some((_, end)) = union.last_mut() && first <= *end {
+                *end = (*end).max(last);
+            } else {
+                union.push((first, last));
+            }
+        }
+        let mut held = ASKING.0.lock().unwrap_or_else(|e| e.into_inner());
+        let overlaps = |held: &[(usize, usize)]| {
+            held.iter().any(|&(first, last)| overlaps_asking(&union, first, last))
+        };
+        if overlaps(&held) {
+            held = waited(0, || {
+                let mut held = held;
+                while overlaps(&held) {
+                    held = ASKING.1.wait(held).unwrap_or_else(|e| e.into_inner());
+                }
+                held
+            });
+        }
+        held.extend_from_slice(&union);
+        Self(union)
+    }
+}
+
+impl Drop for AheadAsking {
+    fn drop(&mut self) {
+        let mut held = ASKING.0.lock().unwrap_or_else(|e| e.into_inner());
+        held.retain(|range| self.0.binary_search(range).is_err());
+        drop(held);
+        ASKING.1.notify_all();
+    }
+}
+
 thread_local! {
     /// Room for the kernel's answer.
     static FOUND: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -1117,8 +1182,6 @@ fn ask_ahead_held(ranges: &[(usize, usize)], held: bool) {
         return;
     }
     pieces.sort_unstable();
-    let _all = (!held).then(Asking::hold_all);
-    let (mut asked, mut written) = (Vec::new(), Vec::new());
     let mut runs = Vec::new();
     let gap = ahead_gap();
     let mut i = 0;
@@ -1143,12 +1206,22 @@ fn ask_ahead_held(ranges: &[(usize, usize)], held: bool) {
         if k - i > 1 {
             BETWEEN.fetch_add((between * (PAGE >> 10)) as u64, std::sync::atomic::Ordering::Relaxed);
         }
-        runs.push(i..k);
+        if k - i >= 2 {
+            runs.push((i..k, (first, last)));
+        }
         i = k;
     }
+    let scoped = !held && !runs.is_empty() && scoped_ahead_on();
+    let _batch = scoped.then(|| AHEAD_BATCH.lock().unwrap_or_else(|e| e.into_inner()));
+    let _scoped = scoped.then(|| AheadAsking::hold(runs.iter().map(|&(_, span)| span).collect()));
+    let _all = (!held && !scoped).then(Asking::hold_all);
+    if scoped && journal().kept {
+        return;
+    }
+    let (mut asked, mut written) = (Vec::new(), Vec::new());
     for (a, w) in spread_each(runs.len(), |r| {
         let (mut a, mut w) = (Vec::new(), Vec::new());
-        ask_run(&pieces[runs[r].clone()], &mut a, &mut w);
+        ask_run(&pieces[runs[r].0.clone()], &mut a, &mut w);
         (a, w)
     }) {
         asked.extend(a);

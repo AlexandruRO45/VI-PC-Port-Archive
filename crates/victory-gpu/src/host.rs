@@ -3016,6 +3016,8 @@ impl CardPlan {
 
 /// What a submission does for copies in the card's memory.
 struct CardPlan {
+    #[cfg(feature = "diagnostics")]
+    stamps: Option<cardstamps::Stamps>,
     ranges: Vec<CardRange>,
     /// The compare, run after the submission's lists.
     check: Option<ID3D12CommandList>,
@@ -4920,6 +4922,7 @@ fn late_line(frames: f64) {
 pub(crate) mod aside;
 pub(crate) mod awake;
 mod card_steps;
+mod cardstamps;
 mod early;
 mod front;
 use front::*;
@@ -5622,6 +5625,8 @@ impl Host {
         let mut looks = None;
         let mut up = None;
         let mut pre_sync = None;
+        #[cfg(feature = "diagnostics")]
+        let mut stamps = None;
         // The bytes as they are now, whatever later submissions put there.
         let taking = crate::timeline::span("copies in the card's memory: taken");
         let own = if send::own() { send::take(self, &dirty) } else { None };
@@ -5637,6 +5642,8 @@ impl Host {
             };
             let _recording = crate::timeline::span("copies in the card's memory: the list");
             let (allocator, list) = &sync;
+            #[cfg(feature = "diagnostics")]
+            { stamps = cardstamps::Stamps::make(self); }
             let mut up_wait = None;
             // SAFETY: the list's last run finished (it ran ahead of a
             // submission that was waited for, and came back after that);
@@ -5645,6 +5652,8 @@ impl Host {
                 (|| -> windows::core::Result<Option<ID3D12CommandList>> {
                     allocator.Reset()?;
                     list.Reset(allocator, None)?;
+                    #[cfg(feature = "diagnostics")]
+                    cardstamps::mark(stamps.as_ref(), list, 0);
                     if upcheck::on() {
                         looks = upcheck::record(self, list, &dirty);
                     }
@@ -5724,6 +5733,8 @@ impl Host {
                     if !sent.is_empty() {
                         list.ResourceBarrier(&sent);
                     }
+                    #[cfg(feature = "diagnostics")]
+                    cardstamps::mark(stamps.as_ref(), list, 1);
                     list.SetComputeRootSignature(&work.root);
                     list.SetPipelineState(&work.pso);
                     list.SetComputeRootUnorderedAccessView(3, work.differs.0.GetGPUVirtualAddress());
@@ -5762,6 +5773,8 @@ impl Host {
                             card_pass(list, &run, size as u32, 0, 0);
                         }
                     }
+                    #[cfg(feature = "diagnostics")]
+                    cardstamps::finish(stamps.as_mut(), list, 0, 2);
                     list.Close()?;
                     let cmd: ID3D12CommandList = list.cast()?;
                     if defer_sync {
@@ -5795,6 +5808,8 @@ impl Host {
             }
         }
         let mut plan = CardPlan {
+            #[cfg(feature = "diagnostics")]
+            stamps,
             ranges: Vec::new(),
             check: None,
             _synced: dirty.into_iter().map(|(shadow, _)| shadow).collect(),
@@ -5861,6 +5876,10 @@ impl Host {
                 fail(format_args!("no host list for the compare of host copies in the card's memory"));
             };
             let (allocator, list) = &check;
+            #[cfg(feature = "diagnostics")]
+            if plan.stamps.is_none() {
+                plan.stamps = cardstamps::Stamps::make(self);
+            }
             // SAFETY: the list's last run finished (its submission was
             // waited for, and it came back after that); live buffers; the
             // compare's own root signature.
@@ -5868,6 +5887,8 @@ impl Host {
                 (|| -> windows::core::Result<ID3D12CommandList> {
                     allocator.Reset()?;
                     list.Reset(allocator, None)?;
+                    #[cfg(feature = "diagnostics")]
+                    cardstamps::mark(plan.stamps.as_ref(), list, 3);
                     // What the submission's shaders wrote, first — targeted to
                     // the compared buffers instead of a global NULL UAV drain.
                     let mut uav_barriers: Vec<D3D12_RESOURCE_BARRIER> = Vec::new();
@@ -5905,6 +5926,8 @@ impl Host {
                         card_pass(list, &r.span, size as u32, r.at, if flown && !r.picked { 2 } else { 1 });
                         CARD_PASSES[2].fetch_add(1, Ordering::Relaxed);
                     }
+                    #[cfg(feature = "diagnostics")]
+                    cardstamps::finish(plan.stamps.as_mut(), list, 3, 4);
                     list.Close()?;
                     list.cast()
                 })()
@@ -5928,35 +5951,6 @@ impl Host {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .is_some_and(|work| u64::from(work.taken) * 8 > work.differs.2)
-    }
-
-    /// The plan's submission has run and its results were read
-    /// ([`Host::card_back`]): its lists are free for the next plan. Called
-    /// when nothing of ours is on the card, so the compare's results start
-    /// from the beginning again.
-    fn card_done(&self, plan: CardPlan) {
-        if let Some(looks) = plan.looks {
-            looks.read();
-        }
-        if let Some(memory) = plan.sends {
-            send::give_back(memory);
-        }
-        if let Some(slot) = plan.up {
-            upq::give_back(slot);
-        }
-        let mut work = CARD_WORK.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(work) = work.as_mut() else {
-            return;
-        };
-        for (check, list) in plan.lists {
-            if check { work.check.push(list) } else { work.sync.push(list) }
-        }
-        work.out = work.out.saturating_sub(1);
-        // With the relay other plans may be on the card, their results
-        // not read yet: the area starts again only when none is out.
-        if !relay() || work.out == 0 {
-            work.taken = 0;
-        }
     }
 
     /// The relay's own list, fence, event for [`Host::relay_card_back`].
@@ -9515,7 +9509,7 @@ impl HostList {
         let (at, len) = upload.staging.memory();
         let mut deferred = self.deferred();
         let idx = deferred.copies.len();
-        deferred.front.on_texture(&upload.staging);
+        deferred.front.on_texture(&upload);
         deferred.copies.push(Step::Texture(upload));
         deferred.blockers.push((idx, Blocker::Texture { at, len }));
     }
@@ -9719,7 +9713,7 @@ impl HostList {
                     continue;
                 }
                 Step::Texture(upload) => {
-                    if batch.texture_due(&upload.staging) {
+                    if upload.needs_refresh(0) && batch.texture_due(&upload.staging) {
                         batch.due.push(upload.staging.clone());
                     }
                     textures.push(upload.clone());
@@ -10488,13 +10482,15 @@ impl Batch {
         let planned = || SPLIT[16].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
         let mut planning = crate::timeline::span("refreshes in front: the steps gathered");
         let mut due = Vec::new();
+        let mut earlier = ByCopy::default();
         if let Some(fronts) = folded {
             planning.next("refreshes in front: the spans");
-            for front in &fronts {
-                for staging in &front.textures {
-                    if self.texture_due(staging) {
-                        due.push(staging.clone());
-                    }
+            for (list, front) in runs.iter().zip(&fronts) {
+                for upload in &front.textures {
+                    self.plan_texture(upload, &earlier, &mut due);
+                }
+                if crate::texture::skip_covered_staging() {
+                    Self::remember_texture_writes(&list.deferred_read(), &mut earlier);
                 }
             }
             let spans = join_fronts(&fronts, parts);
@@ -10532,11 +10528,12 @@ impl Batch {
             drop(lists);
             planning.next("refreshes in front: the spans");
             let fronts: Vec<ListFront> = fronts.iter().map(|m| m.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default()).collect();
-            for front in &fronts {
-                for staging in &front.textures {
-                    if self.texture_due(staging) {
-                        due.push(staging.clone());
-                    }
+            for (list, front) in runs.iter().zip(&fronts) {
+                for upload in &front.textures {
+                    self.plan_texture(upload, &earlier, &mut due);
+                }
+                if crate::texture::skip_covered_staging() {
+                    Self::remember_texture_writes(&list.deferred_read(), &mut earlier);
                 }
             }
             let spans = join_fronts(&fronts, parts);
@@ -10552,7 +10549,8 @@ impl Batch {
                 touches.push(Touch::Part);
             }
             let mut last = 0;
-            for step in &list.deferred().copies {
+            let deferred = list.deferred_read();
+            for step in &deferred.copies {
                 match step {
                     Step::Refresh(shadow, at, len) => {
                         let key = std::sync::Arc::as_ptr(shadow) as usize;
@@ -10564,13 +10562,12 @@ impl Batch {
                     }
                     Step::GpuWrite(shadow, ..) => touches.push(Touch::Write(std::sync::Arc::as_ptr(shadow) as usize)),
                     Step::Texture(upload) if wide_textures() => {
-                        if self.texture_due(&upload.staging) {
-                            due.push(upload.staging.clone());
-                        }
+                        self.plan_texture(upload, &earlier, &mut due);
                     }
                     _ => {}
                 }
             }
+            Self::remember_texture_writes(&deferred, &mut earlier);
         }
         planning.next("refreshes in front: the spans");
         let spans: Vec<_> = front_spans(touches.into_iter())

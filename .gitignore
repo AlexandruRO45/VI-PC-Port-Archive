@@ -11,6 +11,10 @@
 /target/
 /tests/fixtures/*/target/
 
+# Local diagnostic output
+*.log
+/logs/
+
 # Local configuration (contains paths to YOUR files)
 /victory.toml
 

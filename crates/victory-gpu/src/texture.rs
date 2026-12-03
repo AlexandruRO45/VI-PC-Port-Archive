@@ -1375,6 +1375,25 @@ fn low_bits(count: usize) -> u64 {
     if count >= 64 { u64::MAX } else { (1 << count) - 1 }
 }
 
+fn upload_fully_covered(mask: u64, count: usize) -> bool {
+    (1..=64).contains(&count) && mask == low_bits(count)
+}
+
+#[cfg(test)]
+#[test]
+fn covered_staging_requires_every_part_even_at_mask_limit() {
+    assert!(!upload_fully_covered(0, 0));
+    assert!(!upload_fully_covered(0b101, 3));
+    assert!(upload_fully_covered(0b111, 3));
+    assert!(upload_fully_covered(u64::MAX, 64));
+    assert!(!upload_fully_covered(u64::MAX, 65));
+}
+
+pub(crate) fn skip_covered_staging() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_SKIP_COVERED_STAGING"))
+}
+
 /// Whether an upload of the levels from `first` on of `resource`, a texture
 /// the host copied into, still has a level to bring: one that no recorded
 /// copy or resolve writes.
@@ -1443,6 +1462,17 @@ impl PreludeUpload {
         self.staging.memory()
     }
 
+    /// Includes writes from strictly earlier bodies during front planning.
+    pub(crate) fn needs_refresh(&self, earlier: u64) -> bool {
+        if !skip_covered_staging() {
+            return true;
+        }
+        let count = self.staging.footprints.len();
+        let first = self.staging.first - self.staging.level0;
+        let mask = self.copy.gpu_written.submitted_of(first, count) | earlier.checked_shr(first).unwrap_or(0);
+        !upload_fully_covered(mask & low_bits(count), count)
+    }
+
     /// Called on the submitting thread after `self.staging.refresh()` has
     /// completed for this submission. Returns `Some(first_upload)` when the
     /// list's prelude must record `CopyTextureRegion` into `self.copy.texture`.
@@ -1451,7 +1481,7 @@ impl PreludeUpload {
         let parts = self.staging.footprints.len();
         let first = self.staging.first - self.staging.level0;
         self.spared = self.copy.gpu_written.submitted_of(first, parts);
-        if self.spared != 0 && self.spared == low_bits(parts) {
+        if upload_fully_covered(self.spared, parts) {
             spared_upload(self, parts, parts);
             return None;
         }

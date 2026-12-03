@@ -470,6 +470,15 @@ pub fn run(
         // VICTORY_SMALL_CULL, VICTORY_VEHICLE_LOD_BIAS; each off without it).
         unsafe { victory_loader::detail::apply_asked(image.base(), size) };
     }
+    #[cfg(windows)]
+    if execute {
+        let size = image.info().size_of_image as usize;
+        // SAFETY: the image stays mapped and has yet to run. Each hook checks its site.
+        unsafe {
+            victory_loader::pad_effects::apply_asked(image.base(), size);
+            victory_loader::haptics::apply_asked(image.base(), size);
+        }
+    }
     if !execute {
         println!("not executing (pass --execute to start the title)");
         return Ok(());

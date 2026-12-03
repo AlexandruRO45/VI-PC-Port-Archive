@@ -3303,11 +3303,20 @@ pub(crate) fn let_go_idle() {
     let from = if part == PART { FROM.load(Relaxed) } else { 0 };
     let mut looked = 0;
     let began = std::time::Instant::now();
+    static SWEEP_MB: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let sweep_mb = *SWEEP_MB.get_or_init(|| {
+        std::env::var("VICTORY_SWEEP_MB").ok().and_then(|v| v.parse().ok()).unwrap_or(0)
+    });
+    let bounded = sweep_mb != 0 && most != u64::MAX && !empties_only;
+    let sweep_bytes = sweep_mb.saturating_mul(if idle_ms <= 1_500 { 2 << 20 } else { 1 << 20 });
     let mut look = |at: usize, gives: Option<u64>| {
-        if given >= most {
+        if given >= most || (bounded && bytes >= sweep_bytes) {
             return false;
         }
         looked += 1;
+        if bounded && looked % 256 == 0 && began.elapsed().as_millis() >= 4 {
+            return false;
+        }
         if part == PART {
             FROM.store(if looked == PART { at + 1 } else { 0 }, Relaxed);
         }

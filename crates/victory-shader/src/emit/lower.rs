@@ -9158,7 +9158,12 @@ impl<'a> Lower<'a> {
                 // A waterfall loop's load at the first lane's offset reads
                 // each lane's own entry (see `resource::Waterfall`).
                 let per_lane = self.x.res.waterfall.loads.contains(load);
-                let index = if own {
+                // Mandy #3334 / MiniVI #385. The descriptor index stays
+                // uniform, but the driver must keep this handle separate.
+                static NONUNIFORM_SIZE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                let nonuniform_size = own && !sampler && matches!(props.0 & 0xff, 10..=12)
+                    && *NONUNIFORM_SIZE.get_or_init(|| std::env::var_os("VICTORY_SIZE_HANDLE_NONUNIFORM").is_some_and(|v| v == "1"));
+                let index = if own && !nonuniform_size {
                     let i32t = self.s.t.i32;
                     self.s.flags |= flags::WAVE_OPS;
                     self.s
@@ -9168,7 +9173,10 @@ impl<'a> Lower<'a> {
                 };
                 let h = self
                     .s
-                    .heap_handle_at(self.cur, index, sampler, per_lane, props, bounded);
+                    .heap_handle_at(self.cur, index, sampler, per_lane || nonuniform_size, props, bounded);
+                if nonuniform_size && !per_lane {
+                    self.s.nonuniform_handles -= 1;
+                }
                 self.handles.insert(key, h);
                 Ok(h)
             }

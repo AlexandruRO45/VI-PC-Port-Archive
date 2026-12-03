@@ -14,7 +14,7 @@ pub(super) struct FrontAcc {
     whole: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)>,
     whole_at: ByCopy<usize>,
     whole_last: usize,
-    textures: Vec<std::sync::Arc<crate::texture::Staging>>,
+    textures: Vec<crate::texture::PreludeUpload>,
     #[cfg(feature = "diagnostics")]
     exact: Vec<(usize, usize)>,
     /// Set if `put_refreshes` spliced steps out of order; falls back to
@@ -120,9 +120,9 @@ impl FrontAcc {
     }
 
     #[inline]
-    pub(super) fn on_texture(&mut self, staging: &std::sync::Arc<crate::texture::Staging>) {
+    pub(super) fn on_texture(&mut self, upload: &crate::texture::PreludeUpload) {
         if !self.dirty {
-            self.textures.push(staging.clone());
+            self.textures.push(upload.clone());
         }
     }
 
@@ -239,7 +239,7 @@ pub(super) struct ListFront {
     /// ([`join_whole`]).
     pub(super) whole: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)>,
     /// The textures to bring up to date, in order.
-    pub(super) textures: Vec<std::sync::Arc<crate::texture::Staging>>,
+    pub(super) textures: Vec<crate::texture::PreludeUpload>,
     /// Diagnostics ([`ASK_COVER`]): the title ranges of its refreshes of
     /// copies asked about ahead, those that touch the one before joined.
     #[cfg(feature = "diagnostics")]
@@ -307,7 +307,7 @@ pub(super) fn list_front(steps: &[Step], textures: bool) -> ListFront {
     let mut whole: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)> = Vec::new();
     let mut whole_at: ByCopy<usize> = ByCopy::default();
     let mut whole_last = usize::MAX;
-    let mut staged: Vec<std::sync::Arc<crate::texture::Staging>> = Vec::new();
+    let mut staged: Vec<crate::texture::PreludeUpload> = Vec::new();
     #[cfg(feature = "diagnostics")]
     let mut exact: Vec<(usize, usize)> = Vec::new();
     for step in steps {
@@ -362,7 +362,7 @@ pub(super) fn list_front(steps: &[Step], textures: bool) -> ListFront {
                 copies[ci].3 = true;
             }
             Step::Texture(upload) if textures => {
-                staged.push(upload.staging.clone());
+                staged.push(upload.clone());
             }
             _ => {}
         }
@@ -647,6 +647,28 @@ mod front_tests {
             let want = front_spans(whole.into_iter());
             let got = join_keys(folds.iter().map(|f| f.as_slice()), &parts);
             assert_eq!(got, want, "parts {parts:?}");
+        }
+    }
+}
+
+impl Batch {
+    pub(super) fn plan_texture(
+        &mut self,
+        upload: &crate::texture::PreludeUpload,
+        earlier: &ByCopy<u64>,
+        due: &mut Vec<std::sync::Arc<crate::texture::Staging>>,
+    ) {
+        let written = earlier.get(&(std::sync::Arc::as_ptr(&upload.copy) as usize)).copied().unwrap_or(0);
+        if upload.needs_refresh(written) && self.texture_due(&upload.staging) {
+            due.push(upload.staging.clone());
+        }
+    }
+
+    pub(super) fn remember_texture_writes(deferred: &Deferred, earlier: &mut ByCopy<u64>) {
+        if crate::texture::skip_covered_staging() {
+            for (copy, written) in &deferred.copied_into {
+                *earlier.entry(std::sync::Arc::as_ptr(copy) as usize).or_default() |= written;
+            }
         }
     }
 }

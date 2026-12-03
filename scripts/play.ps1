@@ -128,6 +128,7 @@
 #               cores), on threads of at most 8 processes (VICTORY_WARM_PROCESSES); with -Shaders:
 #               N translating threads (default: every core). Run "victory shaders" first after a
 #               translator change, so the processes do not each translate the shaders they need.
+# -AmdDonorTrial  60 FPS RX 9070 XT profile for the experimental donor ports.
 # -More         other settings: -More @{VICTORY_PANEL='1'}
 # -Console      series-x (the default) or series-s: the console model the title sees. It picks its
 #               resolution and memory budgets by it.
@@ -163,6 +164,7 @@ param(
     [switch]$NoNvidia,
     [switch]$PcQuality,
     [switch]$NoPcQuality,
+    [switch]$AmdDonorTrial,
     [switch]$Log,
     [switch]$StreamLog,
     [switch]$Warm,
@@ -337,6 +339,21 @@ if ($StreamLog) {
     New-Item -ItemType Directory -Force $dir | Out-Null
     $settings.VICTORY_DSTORAGE_LOG = Join-Path $dir ('stream-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
     Write-Host "Streaming log: $($settings.VICTORY_DSTORAGE_LOG)"
+}
+if ($AmdDonorTrial) {
+    $settings.VICTORY_FRAME_INTERVAL_MS = '16.667'
+    $settings.VICTORY_PORT_CONSTANTS = '0'
+    $settings.VICTORY_PORT_CBV = '0'
+    $settings.VICTORY_JOIN_SEND = '0'
+    $settings.VICTORY_TITLE_CBV_ALIGN = '0'
+    $settings.Remove('VICTORY_TITLE_RING_PAGES')
+    $settings.VICTORY_FILE_PHYSICAL = '0'
+    $settings.VICTORY_SIZE_HANDLE_NONUNIFORM = '1'
+    $settings.VICTORY_TEXTURE_DUE_INDEX = '1'
+    $settings.VICTORY_SKIP_COVERED_STAGING = '1'
+    $settings.VICTORY_ASK_AHEAD_SCOPED = '1'
+    $settings.VICTORY_SWEEP_MB = '256'
+    $settings.VICTORY_HEAP_SPAN_INDEX = '1'
 }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 

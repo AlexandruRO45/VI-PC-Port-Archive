@@ -160,6 +160,39 @@ with many tabs, Discord or its hardware acceleration, AMD Chat, screen recorders
 Windows gives the game less video memory while they run. Each copy of the game commits
 about 30 GB of memory, so make sure no earlier copy of `victory.exe` is still running.
 
+### AMD donor trial
+
+Use the same profile at each stage so the driver warms the selected shader
+variant. The profile uses a 60 FPS cap and disables the constant-buffer rewrite
+and file-backed physical memory for the RX 9070 XT.
+
+```powershell
+.\scripts\play.ps1 -AmdDonorTrial -Shaders
+.\scripts\play.ps1 -AmdDonorTrial -Warm
+.\scripts\play.ps1 -AmdDonorTrial -Exe "C:\Games\GTA6\game_scarlett_master.exe" -Log
+```
+
+| Setting | What the trial enables | Source |
+|---|---|---|
+| `VICTORY_SIZE_HANDLE_NONUNIFORM=1` | Alternate RDNA4 shader buffer-size lowering, cached separately | [Mandy #3334](https://github.com/ProjectLeonida/mandy/pull/3334), [MiniVI #385](https://github.com/Androtim/MiniVI/pull/385) |
+| `VICTORY_TEXTURE_DUE_INDEX=1` | Index queued texture slots by the frame they become due | [VIctory-xmem #295](https://github.com/lobomfz/VIctory-xmem/pull/295) |
+| `VICTORY_SKIP_COVERED_STAGING=1` | Skip staging refresh when GPU copies cover the complete upload | [VIctory-xmem #248](https://github.com/lobomfz/VIctory-xmem/pull/248) |
+| `VICTORY_ASK_AHEAD_SCOPED=1` | Limit the ahead-query guard to the spans passed to the kernel | [VIctory-xmem #312](https://github.com/lobomfz/VIctory-xmem/pull/312) |
+| `VICTORY_HEAP_SPAN_INDEX=1` | Cache the union of buffer-view ranges per host copy | [VIctory-xmem #304](https://github.com/lobomfz/VIctory-xmem/pull/304) |
+| `VICTORY_SWEEP_MB=256` | Bound the pressure eviction pass by bytes and periodically check its elapsed time | [Mandy #3296](https://github.com/ProjectLeonida/mandy/pull/3296) |
+
+Use `-More` to override individual switches. To measure a shared time limit on
+foreground texture passes, add `-More @{VICTORY_TEXTURE_FRAME_MS='8'}`
+([Mandy #3291](https://github.com/ProjectLeonida/mandy/pull/3291)). Add
+`-More @{VICTORY_CARD_BATCH_TIMING='1'}` on a diagnostic run to log separate
+GPU timings for card sync, hashing and compares ([Mandy #3323](https://github.com/ProjectLeonida/mandy/pull/3323)).
+Timing adds query and readback work. Compare FPS with it set identically on
+both runs. To test controller output, use
+`-More @{VICTORY_DUALSENSE='1'}` with a DualSense over USB
+([VIctory-xmem #273](https://github.com/lobomfz/VIctory-xmem/pull/273)).
+This enables light-bar effects, trigger effects and mixer haptics where the
+title's hook sites match. Logs go to `%LOCALAPPDATA%\revictory\logs`.
+
 ## The launcher
 
 `victory.exe` started without arguments opens a frameless launcher window that mirrors

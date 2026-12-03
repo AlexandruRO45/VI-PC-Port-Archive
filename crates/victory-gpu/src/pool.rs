@@ -99,17 +99,23 @@ pub(crate) fn room(memory: Option<[u64; 4]>) {
         SPARES.store(limit, Ordering::Relaxed);
         let tick = now();
         if let Ok(mut pool) = TEXTURES.try_lock() {
-            pool.reclaim(tick, limit, true);
+            let retired = pool.reclaim(tick, limit, true);
+            drop(pool);
+            drop(retired);
         }
         if let Ok(mut pool) = STAGING.try_lock() {
-            pool.reclaim(tick, usize::from(!pressed), true);
+            let retired = pool.reclaim(tick, usize::from(!pressed), true);
+            drop(pool);
+            drop(retired);
         }
         return;
     }
     if !crate::residency::on() {
         let tick = now();
         if let Ok(mut pool) = STAGING.try_lock() {
-            pool.reclaim(tick, staging_kept(), true);
+            let retired = pool.reclaim(tick, staging_kept(), true);
+            drop(pool);
+            drop(retired);
         }
         if crate::vram::on() {
             // (`VICTORY_VRAM_POLICY`: as many as half the room left under
@@ -118,7 +124,9 @@ pub(crate) fn room(memory: Option<[u64; 4]>) {
             if let Ok(mut pool) = TEXTURES.try_lock() {
                 let limit = spares_under(memory, crate::host::keep_freed(), pool.empty_blocks(), crate::vram::target_percent(), pool.size);
                 SPARES.store(limit, Ordering::Relaxed);
-                pool.reclaim(tick, limit, true);
+                let retired = pool.reclaim(tick, limit, true);
+                drop(pool);
+                drop(retired);
             }
             return;
         }
@@ -133,7 +141,9 @@ pub(crate) fn room(memory: Option<[u64; 4]>) {
     SPARES.store(limit, Ordering::Relaxed);
     let tick = now();
     if let Ok(mut pool) = TEXTURES.try_lock() {
-        pool.reclaim(tick, limit, true);
+        let retired = pool.reclaim(tick, limit, true);
+        drop(pool);
+        drop(retired);
     }
     if let Ok(mut pool) = STAGING.try_lock() {
         let staging_limit = if crate::residency::critical_commit() {
@@ -143,7 +153,9 @@ pub(crate) fn room(memory: Option<[u64; 4]>) {
         } else {
             limit
         };
-        pool.reclaim(tick, staging_limit, true);
+        let retired = pool.reclaim(tick, staging_limit, true);
+        drop(pool);
+        drop(retired);
     }
 }
 
@@ -453,8 +465,9 @@ impl<B: Clone> Pool<B> {
 
     /// A piece of `len` bytes and the memory it lies in, and whether that
     /// part was ever used before; `make` makes a block when none has room.
+    #[cfg(test)]
     fn take(&mut self, len: u64, align: u64, now: u64, make: impl FnMut() -> Option<B>) -> Option<(Piece, B, bool)> {
-        self.take_ripe(len, align, now, Ripe::ALL, make)
+        self.take_ripe(len, align, now, Ripe::ALL, make, &mut Vec::new())
     }
 
     /// The same from a block that is ripe, if one has room; `make` makes one
@@ -466,13 +479,14 @@ impl<B: Clone> Pool<B> {
         now: u64,
         ripe: Ripe,
         mut make: impl FnMut() -> Option<B>,
+        retired: &mut Vec<B>,
     ) -> Option<(Piece, B, bool)> {
         // With blocks made ahead, what would be an allocation of its own (and
         // new when the card first reads it) lies in one of those too.
         if len == 0 || len > if ripe.ahead > 0 { self.size } else { self.size / 2 } {
             return None;
         }
-        self.rested(now);
+        *retired = self.rested(now);
         let mut found = if self.fullest {
             // The fullest first: sparse blocks drain, and go once empty;
             // small pieces to blocks of small ones first, empty blocks last.
@@ -596,13 +610,14 @@ impl<B: Clone> Pool<B> {
 
     /// Makes the pieces that rested long enough free, and lets go of empty
     /// blocks past [`SPARE`].
-    fn rested(&mut self, now: u64) {
-        self.reclaim(now, SPARES.load(Ordering::Relaxed), false);
+    fn rested(&mut self, now: u64) -> Vec<B> {
+        self.reclaim(now, SPARES.load(Ordering::Relaxed), false)
     }
 
     /// [`Pool::rested`] with at most `limit` empty blocks kept; `sweep`: the
     /// empty blocks are looked at even if no piece came back.
-    fn reclaim(&mut self, now: u64, limit: usize, sweep: bool) {
+    fn reclaim(&mut self, now: u64, limit: usize, sweep: bool) -> Vec<B> {
+        let mut retired = Vec::new();
         let mut any = false;
         while let Some(&(ready, piece)) = self.resting.front()
             && ready <= now
@@ -627,12 +642,13 @@ impl<B: Clone> Pool<B> {
                 if block.as_ref().is_some_and(|b| b.free.whole(self.size)) {
                     spare += 1;
                     if spare > most {
-                        *block = None;
+                        retired.extend(block.take().map(|block| block.memory));
                         self.released += 1;
                     }
                 }
             }
         }
+        retired
     }
 
     fn blocks(&self) -> usize {
@@ -781,10 +797,11 @@ pub(crate) fn staging(host: &crate::host::Host, bytes: u64) -> Option<(StagingPi
     let _taken = crate::list::thin::timed(crate::list::thin::Cost::Staging);
     // Copies from a buffer begin at multiples of 512.
     let bytes = bytes.next_multiple_of(512);
+    let mut retired = Vec::new();
     let mut pool = lock(&STAGING);
     pool.fullest = fullest_first();
     pool.most = staging_kept();
-    let (piece, memory, again) = pool.take(bytes, 512, now(), || {
+    let (piece, memory, again) = pool.take_ripe(bytes, 512, now(), Ripe::ALL, || {
         // (`VICTORY_RESIDENCY=1`: no new block for a texture picked by index
         // while commit is short; those a draw samples now still get one.)
         let speculative = crate::texture::PICKING.get().is_some() && !crate::texture::BAKING.get();
@@ -794,7 +811,7 @@ pub(crate) fn staging(host: &crate::host::Host, bytes: u64) -> Option<(StagingPi
         let (buffer, data) = host.upload_buffer(STAGING_BLOCK)?;
         crate::host::name(&buffer, || "staging of textures (a block)".into());
         Some(Upload(buffer, data))
-    })?;
+    }, &mut retired)?;
     drop(pool);
     let owned = StagingPiece(piece);
     // SAFETY: the piece lies in the block's mapping.
@@ -1184,6 +1201,8 @@ pub(crate) unsafe fn texture(
     }
     #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
     let taken = {
+        // Declared first so the driver backing is released after the guard.
+        let mut retired = Vec::new();
         let mut pool = lock(&TEXTURES);
         if pool.size != block() && pool.blocks() == 0 {
             pool.size = block();
@@ -1191,9 +1210,10 @@ pub(crate) unsafe fn texture(
         }
         pool.grow_aside = ripener_on();
         pool.fullest = fullest_first();
-        let taken = pool.take_ripe(info.SizeInBytes, info.Alignment.max(1), now(), Ripe::now(), || texture_block(device));
+        let taken = pool.take_ripe(info.SizeInBytes, info.Alignment.max(1), now(), Ripe::now(), || texture_block(device), &mut retired);
         if std::mem::take(&mut pool.wants_ahead) {
             drop(pool);
+            drop(retired);
             ripen(device);
         }
         taken
@@ -1654,7 +1674,7 @@ mod tests {
             Some(made.get())
         };
         let at = |started, finished| Ripe { started, finished, ahead: 2 };
-        let take = |pool: &mut Pool<u64>, ripe| pool.take_ripe(BLOCK / 2, 65536, 0, ripe, make).unwrap().1;
+        let take = |pool: &mut Pool<u64>, ripe| pool.take_ripe(BLOCK / 2, 65536, 0, ripe, make, &mut Vec::new()).unwrap().1;
         // Nothing runs: at once, and two are made ahead, one a time.
         assert_eq!(take(&mut pool, at(0, 0)), 1);
         assert_eq!(made.get(), 2);
@@ -1670,7 +1690,7 @@ mod tests {
         assert_eq!(take(&mut pool, at(7, 4)), 4);
         assert_eq!(take(&mut pool, at(7, 5)), 4);
         // A whole block's worth too.
-        assert_eq!(pool.take_ripe(BLOCK, 65536, 0, at(8, 7), make).unwrap().1, 5);
+        assert_eq!(pool.take_ripe(BLOCK, 65536, 0, at(8, 7), make, &mut Vec::new()).unwrap().1, 5);
         // Off: the first with room, whatever its age, none ahead.
         let n = made.get();
         assert_eq!(pool.take(BLOCK / 2, 65536, 0, make).unwrap().1, 6);
@@ -1749,7 +1769,8 @@ mod tests {
             assert!(at.is_multiple_of(512));
             std::ptr::write_bytes(data, 0xAB, 4096);
             drop(piece);
-            lock(&STAGING).rested(u64::MAX);
+            let retired = lock(&STAGING).rested(u64::MAX);
+            drop(retired);
             let (_piece, _, _, data) = staging(host, 4096).unwrap();
             assert!((0..4096).all(|i| *data.add(i) == 0));
             // SAFETY: plain query.
