@@ -1,6 +1,6 @@
 # TuxBox GitHub export
 
-Issues, pull requests and comments from `brcly/TuxBox`, exported from the GitHub REST API on 2026-12-02.
+Issues, pull requests and comments from `brcly/TuxBox`, exported from the GitHub REST API on 2026-12-03.
 
 Each file in `data/` is gzipped JSON Lines: one API object per line, unchanged.
 
