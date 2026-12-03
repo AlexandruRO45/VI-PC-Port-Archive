@@ -156,6 +156,11 @@ class CommandTests(unittest.TestCase):
     def test_tools(self):
         self.assertEqual(launcher.tool_command("get_dlss", repo="R", windows=True)[:2], ["cmd", "/c"])
         self.assertTrue(launcher.tool_command("build", repo="R", windows=True)[-1].endswith("build-nvidia.ps1"))
+        fidelityfx = launcher.tool_command("get_fidelityfx", repo="R", windows=True)
+        self.assertEqual(fidelityfx[0], "powershell")
+        self.assertEqual(fidelityfx[-1], os.path.join("R", "d3d12", "scripts", "get-amd-fidelityfx.ps1"))
+        with self.assertRaises(ValueError):
+            launcher.tool_command("get_fidelityfx", windows=False)
         with self.assertRaises(ValueError):
             launcher.tool_command("build", windows=False)
         with self.assertRaises(ValueError):
@@ -771,6 +776,141 @@ class SplitBindsTests(unittest.TestCase):
         self.assertEqual(rows, [("both", "G", "Square"), ("foot", "V", "RB")])
         self.assertEqual(kept, ["vehicle:N=FutureAction", "foot:F1=A"])
         self.assertEqual(launcher.split_kbm_binds(""), ([], []))
+
+
+class NeededFilesTests(unittest.TestCase):
+    """What PLAY fetches first for the card (needed_files), the FSR 3 note, the FidelityFX fetcher."""
+
+    @staticmethod
+    def card(*names, known=True):
+        vendors = [launcher.card_vendor(n) for n in names]
+        return {"known": known, "nvidia": "nvidia" in vendors, "vendor": vendors[0] if vendors else "",
+                "vram": 8 << 30, "names": list(names)}
+
+    @staticmethod
+    def put(repo, *rels):
+        for rel in rels:
+            path = os.path.join(repo, *rel.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, "wb").close()
+
+    DLSS = ("d3d12/nvidia-sdk/DLSS/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib",
+            "d3d12/nvidia-sdk/DLSS/lib/Windows_x86_64/rel/nvngx_dlss.dll",
+            "d3d12/nvidia-sdk/Streamline/bin/x64/sl.interposer.dll")
+    FFX = ("d3d12/amd-sdk/FidelityFX/bin/amd_fidelityfx_loader_dx12.dll",
+           "d3d12/amd-sdk/FidelityFX/bin/amd_fidelityfx_framegeneration_dx12.dll")
+
+    def test_each_card_with_nothing_there(self):
+        with tempfile.TemporaryDirectory() as repo:
+            cases = {"NVIDIA GeForce RTX 4070 Laptop GPU": ["get_dlss"],
+                     "NVIDIA GeForce RTX 5080": ["get_dlss"],
+                     "NVIDIA GeForce RTX 3060": ["get_dlss", "get_fidelityfx"],
+                     "NVIDIA GeForce RTX 2080 SUPER": ["get_dlss", "get_fidelityfx"],
+                     "NVIDIA GeForce GTX 1660": ["get_fidelityfx"],
+                     "AMD Radeon RX 9070": ["get_fidelityfx"],
+                     "Intel(R) Arc(TM) B580 Graphics": ["get_fidelityfx"]}
+            for name, want in cases.items():
+                self.assertEqual(launcher.needed_files(self.card(name), repo, windows=True), want, name)
+
+    def test_nothing_once_the_files_are_there(self):
+        with tempfile.TemporaryDirectory() as repo:
+            self.put(repo, *self.DLSS)
+            self.assertEqual(launcher.needed_files(self.card("NVIDIA GeForce RTX 4070"), repo, windows=True), [])
+            self.assertEqual(launcher.needed_files(self.card("NVIDIA GeForce RTX 3060"), repo, windows=True),
+                             ["get_fidelityfx"])
+            self.put(repo, *self.FFX)
+            for name in ("NVIDIA GeForce RTX 3060", "AMD Radeon RX 9070", "Intel(R) Arc(TM) B580 Graphics"):
+                self.assertEqual(launcher.needed_files(self.card(name), repo, windows=True), [], name)
+        with tempfile.TemporaryDirectory() as repo:
+            self.put(repo, *self.DLSS[:2])   # DLSS without Streamline: the DLSS fetch again (it takes both)
+            self.assertEqual(launcher.needed_files(self.card("NVIDIA GeForce RTX 4070"), repo, windows=True),
+                             ["get_dlss"])
+            self.put(repo, self.FFX[0])      # one DLL of the two: still fetched
+            self.assertIn("get_fidelityfx", launcher.needed_files(self.card("AMD Radeon RX 9070"), repo, windows=True))
+
+    def test_nothing_without_a_card_or_off_windows(self):
+        with tempfile.TemporaryDirectory() as repo:
+            self.assertEqual(launcher.needed_files(self.card(known=False), repo, windows=True), [])
+            self.assertEqual(launcher.needed_files(self.card("AMD Radeon RX 9070"), repo, windows=False), [])
+            # card_facts of an unread class: known False, nothing fetched.
+            self.assertEqual(launcher.needed_files(launcher.card_facts([]), repo, windows=True), [])
+
+    def test_card_facts_names_the_judged_cards(self):
+        entries = card_class(("NVIDIA GeForce RTX 4060", 8), ("AMD Radeon RX 9070", 16))
+        self.assertEqual(launcher.card_facts(entries, "radeon")["names"], ["AMD Radeon RX 9070"])
+        self.assertEqual(len(launcher.card_facts(entries)["names"]), 2)
+
+    def test_the_rtx_40_50_test_is_the_scripts(self):
+        script = (ROOT / "d3d12" / "scripts" / "play-nvidia.ps1").read_text(encoding="utf-8")
+        self.assertIn(r"$card -match 'RTX\s*(40|50)\d\d'", script)
+        self.assertEqual(launcher.DLSS_FG_CARD.pattern, r"RTX\s*(40|50)\d\d")
+
+    def test_the_folder_is_the_scripts(self):
+        script = (ROOT / "d3d12" / "scripts" / "play-nvidia.ps1").read_text(encoding="utf-8")
+        self.assertIn(r"Join-Path $root 'amd-sdk\FidelityFX\bin'", script)
+        self.assertEqual(launcher.fidelityfx_dir("R"), os.path.join("R", "d3d12", "amd-sdk", "FidelityFX", "bin"))
+
+    def test_fsr3_note(self):
+        self.assertIsNone(launcher.fsr3_note("dlss", False, True))
+        self.assertIsNone(launcher.fsr3_note("fsr", True, True))
+        self.assertIn("PLAY downloads them first", launcher.fsr3_note("fsr", False, True))
+        self.assertIn("Tools", launcher.fsr3_note("fsr", False, False))
+
+    def test_the_setting(self):
+        self.assertTrue(launcher.normalise({})["fetch_needed"])
+        self.assertFalse(launcher.normalise({"fetch_needed": False})["fetch_needed"])
+        self.assertTrue(launcher.normalise({"fetch_needed": "no"})["fetch_needed"])   # not a bool: the default
+
+    FETCHER = ROOT / "d3d12" / "scripts" / "get-amd-fidelityfx.ps1"
+
+    def test_the_fetcher_pins_and_checks(self):
+        text = self.FETCHER.read_text(encoding="utf-8")
+        self.assertIn("https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/$Tag/Kits/FidelityFX",
+                      text)
+        self.assertIn("[string]$Tag = 'v2.4.0'", text)
+        self.assertIn("Get-AuthenticodeSignature", text)
+        self.assertIn("Advanced Micro Devices", text)
+        # Only the two DLLs fsr.rs loads, each with a size and a git blob hash.
+        names = set(__import__("re").findall(r"'(amd_fidelityfx_\w+\.dll)' = @\{ Size = \d+; Blob = '[0-9a-f]{40}' \}",
+                                              text))
+        self.assertEqual(names, set(launcher.FIDELITYFX_DLLS))
+        fsr = (ROOT / "d3d12" / "crates" / "leonida-gpu" / "src" / "fsr.rs").read_text(encoding="utf-8")
+        for name in launcher.FIDELITYFX_DLLS:
+            self.assertIn(f'"{name}"', fsr)
+        # The structure versions fsr.rs speaks are v2.4.0's (frame generation 4.0.2, its DX12 swap chain 4.0.0).
+        self.assertIn("const FRAMEGENERATION_VERSION: u32 = (4 << 22) | 2;", fsr)
+        self.assertIn("const SWAPCHAIN_VERSION: u32 = 4 << 22;", fsr)
+        cmd = (ROOT / "d3d12" / "Get-AMD-FidelityFX.cmd").read_bytes()
+        self.assertIn(b"scripts\\get-amd-fidelityfx.ps1", cmd)
+        self.assertIn(b"\r\n", cmd)
+
+    @unittest.skipUnless(os.name == "nt" and shutil.which("powershell.exe"), "requires Windows PowerShell")
+    def test_the_fetcher_keeps_nothing_it_cannot_check(self):
+        # A copy of d3d12\scripts in a scratch d3d12, and files "from GitHub" (-From) that are not AMD's: nothing kept.
+        with tempfile.TemporaryDirectory() as tmp:
+            scripts = os.path.join(tmp, "d3d12", "scripts")
+            os.makedirs(scripts)
+            shutil.copy2(self.FETCHER, scripts)
+            fake = os.path.join(tmp, "from")
+            os.makedirs(fake)
+            for name in launcher.FIDELITYFX_DLLS:
+                with open(os.path.join(fake, name), "wb") as f:
+                    f.write(b"MZ not AMD's")
+            done = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                                   os.path.join(scripts, "get-amd-fidelityfx.ps1"), "-From", fake],
+                                  capture_output=True, text=True, timeout=120)
+            self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertIn("were not kept", done.stdout)
+            kit = os.path.join(tmp, "d3d12", "amd-sdk", "FidelityFX")
+            self.assertFalse(launcher.fidelityfx_present(tmp))
+            self.assertFalse(os.path.exists(os.path.join(kit, "download")))
+            self.assertFalse(os.path.exists(os.path.join(kit, "bin")))
+            # An unknown tag has no pins: refused before anything.
+            done = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                                   os.path.join(scripts, "get-amd-fidelityfx.ps1"), "-Tag", "v9.9.9", "-From", fake],
+                                  capture_output=True, text=True, timeout=120)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn("No sizes and hashes are pinned", done.stdout)
 
 
 class OutputPumpTests(unittest.TestCase):
