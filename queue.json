@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T01:02:05Z",
+  "generated_at": "2026-12-03T01:09:09Z",
   "counts": {
     "total_open_scanned": 892,
     "gate_passing_candidates": 452,
@@ -2584,7 +2584,7 @@
       "author": "mokkamokacaffe",
       "base": "main",
       "head_sha": "468faa47a2af45678fc2ea6c18793a8b3b17f434",
-      "updated_at": "2026-12-02T21:34:15Z",
+      "updated_at": "2026-12-03T01:07:46Z",
       "goal": false,
       "gpu_targets": [],
       "needs_nvidia": false,
