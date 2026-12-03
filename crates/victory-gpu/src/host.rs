@@ -3221,6 +3221,7 @@ pub(crate) mod awake;
 pub(crate) mod image_fence;
 #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 pub(crate) mod indirects;
+mod neko;
 pub mod node_test;
 mod panel;
 mod place;

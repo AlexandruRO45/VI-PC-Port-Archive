@@ -25,6 +25,9 @@
 //!   axes together so the text keeps its shape, and the corner opposite the
 //!   one dragged stands still. This needs no key. `F3` + an arrow takes it
 //!   back to a corner.
+//! - While edit mode is on, oneko's cat (its own sprites) runs around the
+//!   whole window after the cursor, sits to wash and scratch when it stops,
+//!   and curls up asleep.
 //!
 //! With `VICTORY_MENU=1` (off by default) `F1` opens a settings menu over the
 //! panel's place: Up/Down select, Left/Right change, Delete clears, `F1` or
@@ -63,6 +66,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
+use super::neko;
 use super::{Host, HostList, transition};
 use victory_core::{menu, panel_edit};
 
@@ -261,6 +265,28 @@ float4 ps(V v) : SV_Target {
 
     return float4(col, alpha);
 }
+
+// oneko's cat is one quad over the whole window: `panel.xy` is its size and
+// `window.xy` its place, the constants the panel's mesh uses too.
+[RootSignature(RS)]
+V cat_vs(uint id : SV_VertexID) {
+    float across = (id == 1 || id == 2 || id == 4) ? 1.0 : 0.0;
+    float down = (id == 2 || id == 4 || id == 5) ? 1.0 : 0.0;
+    V v;
+    v.uv = float2(across, down);
+    float2 at_window = window.xy + float2(across, down) * panel.xy;
+    v.pos = float4(
+        at_window / window.zw * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+    return v;
+}
+
+[RootSignature(RS)]
+float4 cat_ps(V v) : SV_Target {
+    float4 c = hud.SampleLevel(samp, v.uv, 0);
+    // The frames are pixel art with hard edges: nothing to blend into.
+    if (c.a < 0.5) discard;
+    return c;
+}
 "#;
 
 fn initial_mode() -> u8 {
@@ -333,6 +359,13 @@ fn advance_for(height: u32) -> i32 {
     let base = base_advance(height);
     BASE_ADVANCE.store(base, Ordering::Relaxed);
     (base + SCALE_STEPS.load(Ordering::Relaxed)).clamp(ADVANCE_MIN, ADVANCE_MAX)
+}
+
+/// How many pixels a oneko sprite pixel is drawn at: the resolution's scale
+/// only, so the cat does not change size with the panel's `F3` steps. Five
+/// pixel characters is ten at 1440p, and a sprite pixel a fifth of one.
+fn cat_scale(height: u32) -> i32 {
+    (base_advance(height) / 5).max(1)
 }
 
 fn mode_cell() -> &'static AtomicU8 {
@@ -479,6 +512,7 @@ fn toggle_edit() {
     panel_edit::set_cursor_shape(0);
     if editing {
         show();
+        neko::wake();
     }
     tracing::info!(
         editing,
@@ -2486,6 +2520,118 @@ fn compile_shader(entry: PCSTR, target: PCSTR) -> windows::core::Result<ID3DBlob
     code.ok_or_else(windows::core::Error::empty)
 }
 
+/// What the HUD's pixels do to the title's: drawn over it, with a straight
+/// alpha.
+fn hud_blend() -> D3D12_RENDER_TARGET_BLEND_DESC {
+    D3D12_RENDER_TARGET_BLEND_DESC {
+        BlendEnable: true.into(),
+        LogicOpEnable: false.into(),
+        SrcBlend: D3D12_BLEND_SRC_ALPHA,
+        DestBlend: D3D12_BLEND_INV_SRC_ALPHA,
+        BlendOp: D3D12_BLEND_OP_ADD,
+        SrcBlendAlpha: D3D12_BLEND_ONE,
+        DestBlendAlpha: D3D12_BLEND_INV_SRC_ALPHA,
+        BlendOpAlpha: D3D12_BLEND_OP_ADD,
+        LogicOp: D3D12_LOGIC_OP_NOOP,
+        RenderTargetWriteMask: D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8,
+    }
+}
+
+/// A pipeline the HUD draws through: the panel's mesh and the cat's quad share
+/// the root signature, so they only differ by their shaders.
+fn hud_pipeline(
+    device: &ID3D12Device,
+    root: &ID3D12RootSignature,
+    vs: &ID3DBlob,
+    ps: &ID3DBlob,
+    format: DXGI_FORMAT,
+) -> Option<ID3D12PipelineState> {
+    // SAFETY: plain D3D12 pipeline creation from live shader bytecode.
+    unsafe {
+        let code = |b: &ID3DBlob| D3D12_SHADER_BYTECODE {
+            pShaderBytecode: b.GetBufferPointer(),
+            BytecodeLength: b.GetBufferSize(),
+        };
+        let mut desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
+            pRootSignature: std::mem::transmute_copy(root),
+            VS: code(vs),
+            PS: code(ps),
+            SampleMask: u32::MAX,
+            RasterizerState: D3D12_RASTERIZER_DESC {
+                FillMode: D3D12_FILL_MODE_SOLID,
+                CullMode: D3D12_CULL_MODE_NONE,
+                ..Default::default()
+            },
+            PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
+            NumRenderTargets: 1,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            ..Default::default()
+        };
+        desc.RTVFormats[0] = format;
+        desc.BlendState.RenderTarget[0] = hud_blend();
+        device.CreateGraphicsPipelineState(&desc).ok()
+    }
+}
+
+/// A texture the HUD's shaders sample, with its own one-view heap: it waits in
+/// `COPY_DEST` for its first copy.
+fn hud_texture(
+    device: &ID3D12Device,
+    w: u32,
+    h: u32,
+) -> Option<(ID3D12Resource, ID3D12DescriptorHeap)> {
+    // SAFETY: plain D3D12 texture and descriptor heap creation.
+    unsafe {
+        let heap = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_DEFAULT,
+            ..Default::default()
+        };
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: u64::from(w),
+            Height: h,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
+            ..Default::default()
+        };
+        let mut texture: Option<ID3D12Resource> = None;
+        device
+            .CreateCommittedResource(
+                &heap,
+                D3D12_HEAP_FLAG_NONE,
+                &desc,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                None,
+                &mut texture,
+            )
+            .ok()?;
+        let texture = texture?;
+        let srv_heap: ID3D12DescriptorHeap = device
+            .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                NumDescriptors: 1,
+                Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                NodeMask: 0,
+            })
+            .ok()?;
+        device.CreateShaderResourceView(
+            &texture,
+            None,
+            srv_heap.GetCPUDescriptorHandleForHeapStart(),
+        );
+        Some((texture, srv_heap))
+    }
+}
+
 struct GpuHud {
     format: DXGI_FORMAT,
     mode: u8,
@@ -2502,6 +2648,8 @@ struct GpuHud {
     turn: usize,
     fresh: bool,
     initialized: bool,
+    /// oneko's cat, when its shaders and texture could be made.
+    cat: Option<CatHud>,
 }
 
 // SAFETY: free-threaded D3D12 resources + GdiSurface accessed only under presenter lock.
@@ -2536,87 +2684,10 @@ impl GpuHud {
                 std::slice::from_raw_parts(b.GetBufferPointer().cast::<u8>(), b.GetBufferSize())
             };
             let root: ID3D12RootSignature = device.CreateRootSignature(0, bytes(&vs)).ok()?;
-            let code = |b: &ID3DBlob| D3D12_SHADER_BYTECODE {
-                pShaderBytecode: b.GetBufferPointer(),
-                BytecodeLength: b.GetBufferSize(),
-            };
-            let mut desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
-                pRootSignature: std::mem::transmute_copy(&root),
-                VS: code(&vs),
-                PS: code(&ps),
-                SampleMask: u32::MAX,
-                RasterizerState: D3D12_RASTERIZER_DESC {
-                    FillMode: D3D12_FILL_MODE_SOLID,
-                    CullMode: D3D12_CULL_MODE_NONE,
-                    ..Default::default()
-                },
-                PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
-                NumRenderTargets: 1,
-                SampleDesc: DXGI_SAMPLE_DESC {
-                    Count: 1,
-                    Quality: 0,
-                },
-                ..Default::default()
-            };
-            desc.RTVFormats[0] = format;
-            desc.BlendState.RenderTarget[0] = D3D12_RENDER_TARGET_BLEND_DESC {
-                BlendEnable: true.into(),
-                LogicOpEnable: false.into(),
-                SrcBlend: D3D12_BLEND_SRC_ALPHA,
-                DestBlend: D3D12_BLEND_INV_SRC_ALPHA,
-                BlendOp: D3D12_BLEND_OP_ADD,
-                SrcBlendAlpha: D3D12_BLEND_ONE,
-                DestBlendAlpha: D3D12_BLEND_INV_SRC_ALPHA,
-                BlendOpAlpha: D3D12_BLEND_OP_ADD,
-                LogicOp: D3D12_LOGIC_OP_NOOP,
-                RenderTargetWriteMask: D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8,
-            };
-            let pso = device.CreateGraphicsPipelineState(&desc).ok()?;
+            let pso = hud_pipeline(device, &root, &vs, &ps, format)?;
 
-            let heap = D3D12_HEAP_PROPERTIES {
-                Type: D3D12_HEAP_TYPE_DEFAULT,
-                ..Default::default()
-            };
-            let tex_desc = D3D12_RESOURCE_DESC {
-                Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-                Width: u64::from(w),
-                Height: h,
-                DepthOrArraySize: 1,
-                MipLevels: 1,
-                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                SampleDesc: DXGI_SAMPLE_DESC {
-                    Count: 1,
-                    Quality: 0,
-                },
-                Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
-                ..Default::default()
-            };
-            let mut texture: Option<ID3D12Resource> = None;
-            device
-                .CreateCommittedResource(
-                    &heap,
-                    D3D12_HEAP_FLAG_NONE,
-                    &tex_desc,
-                    D3D12_RESOURCE_STATE_COPY_DEST,
-                    None,
-                    &mut texture,
-                )
-                .ok()?;
-            let texture = texture?;
-
-            let srv_heap: ID3D12DescriptorHeap = device
-                .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
-                    Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-                    NumDescriptors: 1,
-                    Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
-                    NodeMask: 0,
-                })
-                .ok()?;
-            device.CreateShaderResourceView(
-                &texture,
-                None,
-                srv_heap.GetCPUDescriptorHandleForHeapStart(),
-            );
+            let (texture, srv_heap) = hud_texture(device, w, h)?;
+            let cat = CatHud::new(host, format, &root);
 
             Some(Self {
                 format,
@@ -2634,6 +2705,7 @@ impl GpuHud {
                 turn: 0,
                 fresh: false,
                 initialized: false,
+                cat,
             })
         }
     }
@@ -2651,6 +2723,132 @@ impl GpuHud {
         self.gdi
             .copy_to_upload(self.uploads[self.turn].1, self.pitch as usize);
         self.fresh = true;
+    }
+}
+
+/// oneko's cat in edit mode: one 32 x 32 texture of the frame it is on, drawn
+/// as a quad wherever in the window it has walked to.
+struct CatHud {
+    pso: ID3D12PipelineState,
+    heap: ID3D12DescriptorHeap,
+    texture: ID3D12Resource,
+    uploads: Vec<(ID3D12Resource, *mut u8)>,
+    turn: usize,
+    /// The frame in the texture, or [`NO_FRAME`] before the first one.
+    frame: u8,
+    /// Whether the texture has been made the shader's already.
+    ready: bool,
+}
+
+const NO_FRAME: u8 = u8::MAX;
+
+impl CatHud {
+    fn new(host: &Host, format: DXGI_FORMAT, root: &ID3D12RootSignature) -> Option<CatHud> {
+        let vs = compile_shader(s!("cat_vs"), s!("vs_5_1")).ok()?;
+        let ps = compile_shader(s!("cat_ps"), s!("ps_5_1")).ok()?;
+        let pitch = (neko::SPRITE as u32 * 4).next_multiple_of(256);
+        let bytes = u64::from(pitch) * neko::SPRITE as u64;
+        let uploads = (0..UPLOADS)
+            .map(|_| host.upload_buffer(bytes))
+            .collect::<Option<Vec<_>>>()?;
+        let pso = hud_pipeline(&host.device, root, &vs, &ps, format)?;
+        let (texture, heap) = hud_texture(&host.device, neko::SPRITE as u32, neko::SPRITE as u32)?;
+        Some(CatHud {
+            pso,
+            heap,
+            texture,
+            uploads,
+            turn: 0,
+            frame: NO_FRAME,
+            ready: false,
+        })
+    }
+
+    /// Draws the frame in `pose`, over the title and anything else on it.
+    fn draw(&mut self, cmd: &ID3D12GraphicsCommandList, pose: neko::Pose, window: (u32, u32)) {
+        // SAFETY: open command list, live backbuffer in RENDER_TARGET, and the
+        // resources this HUD made.
+        unsafe {
+            if self.frame != pose.frame {
+                self.upload(cmd, pose.frame);
+            }
+            cmd.SetDescriptorHeaps(&[Some(self.heap.clone())]);
+            cmd.SetPipelineState(&self.pso);
+            // The shader's `panel` and `window` float4s: the cat's size, its
+            // place, and the window it sits on.
+            let mut dims = [0.0f32; 8];
+            dims[0] = pose.size as f32;
+            dims[1] = pose.size as f32;
+            dims[3] = 1.0;
+            dims[4] = pose.left as f32;
+            dims[5] = pose.top as f32;
+            dims[6] = window.0 as f32;
+            dims[7] = window.1 as f32;
+            cmd.SetGraphicsRoot32BitConstants(0, dims.len() as u32, dims.as_ptr().cast(), 0);
+            cmd.SetGraphicsRootDescriptorTable(1, self.heap.GetGPUDescriptorHandleForHeapStart());
+            cmd.DrawInstanced(6, 1, 0, 0);
+        }
+    }
+
+    /// Copies one of oneko's frames into the texture, in its own colours.
+    fn upload(&mut self, cmd: &ID3D12GraphicsCommandList, frame: u8) {
+        let sprite = neko::sprite(frame);
+        let side = neko::SPRITE as usize;
+        let pitch = (side * 4).next_multiple_of(256);
+        let turn = self.turn;
+        self.turn = (self.turn + 1) % UPLOADS;
+        let (source, bits) = &self.uploads[turn];
+        // SAFETY: `bits` is `pitch * side` bytes of this HUD's upload buffer,
+        // and `sprite` is one 32 x 32 frame.
+        unsafe {
+            for (k, index) in sprite.iter().enumerate() {
+                let colour = if *index == neko::CLEAR {
+                    [0; 4]
+                } else {
+                    neko::PALETTE[*index as usize]
+                };
+                let at = (k / side) * pitch + (k % side) * 4;
+                std::ptr::copy_nonoverlapping(colour.as_ptr(), bits.add(at), 4);
+            }
+            if self.ready {
+                cmd.ResourceBarrier(&[transition(
+                    &self.texture,
+                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                )]);
+            }
+            let dst = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::transmute_copy(&self.texture),
+                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                    SubresourceIndex: 0,
+                },
+            };
+            let src = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::transmute_copy(source),
+                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                    PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                        Offset: 0,
+                        Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                            Width: side as u32,
+                            Height: side as u32,
+                            Depth: 1,
+                            RowPitch: pitch as u32,
+                        },
+                    },
+                },
+            };
+            cmd.CopyTextureRegion(&dst, 0, 0, 0, &src, None);
+            cmd.ResourceBarrier(&[transition(
+                &self.texture,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+            )]);
+        }
+        self.ready = true;
+        self.frame = frame;
     }
 }
 
@@ -3028,6 +3226,20 @@ impl Panel {
         LAST_PLACE[0].store(x, Ordering::Relaxed);
         LAST_PLACE[1].store(y, Ordering::Relaxed);
 
+        // oneko's cat is out in edit mode only: it runs the whole window after
+        // the cursor, in its own frames, and settles when the cursor rests. It
+        // has a quad of its own, so moving it does not draw the panel again.
+        let cat = if editing && !in_menu {
+            Some(neko::tick(
+                Instant::now(),
+                cursor_in(hwnd, (width, height)),
+                (width, height),
+                cat_scale(height),
+            ))
+        } else {
+            None
+        };
+
         let cmd = &list.list;
         // SAFETY: open command list, live backbuffer in COPY_DEST, live HUD resources.
         unsafe {
@@ -3119,6 +3331,10 @@ impl Panel {
             }]);
             cmd.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             cmd.DrawInstanced(6 * MESH_X * MESH_Y, 1, 0, 0);
+            // oneko's cat, over everything: its own quad and its own frame.
+            if let (Some(pose), Some(cat)) = (cat, &mut gpu.cat) {
+                cat.draw(cmd, pose, (width, height));
+            }
             cmd.ResourceBarrier(&[transition(
                 back,
                 D3D12_RESOURCE_STATE_RENDER_TARGET,
@@ -3273,7 +3489,6 @@ mod tests {
             }
         }
     }
-
     fn write_bmp(path: &std::path::Path, surf: &GdiSurface) {
         let (w, h) = (surf.w, surf.h);
         let size = (w * h * 4) as usize;
