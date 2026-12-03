@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "repo": "xcl-dev/xcl",
-  "generated_at": "2026-12-03T02:21:06Z",
+  "generated_at": "2026-12-03T02:25:48Z",
   "counts": {
     "total_open_scanned": 900,
-    "gate_passing_candidates": 447,
-    "needing_tests": 174,
-    "ready_to_merge": 18,
-    "llm_cached": 174,
+    "gate_passing_candidates": 446,
+    "needing_tests": 172,
+    "ready_to_merge": 19,
+    "llm_cached": 171,
     "llm_calls_this_run": 0
   },
   "items": [
@@ -1258,7 +1258,7 @@
       "author": "Kalmarv",
       "base": "main",
       "head_sha": "e751b21215c8adf623372915e2a389a96de4ebad",
-      "updated_at": "2026-12-03T01:34:36Z",
+      "updated_at": "2026-12-03T02:24:22Z",
       "goal": false,
       "gpu_targets": [
         "nvidia",
@@ -1685,6 +1685,41 @@
       "triaged_by": "claude-haiku-5-5"
     },
     {
+      "number": 3546,
+      "title": "Memory: plan the coherent GPU heaps on the commit the page files can grow to",
+      "url": "https://github.com/xcl-dev/xcl/pull/3546",
+      "author": "Chrysana",
+      "base": "main",
+      "head_sha": "ae8050f16375a210d3a3f12f56293d039cfe54bc",
+      "updated_at": "2026-12-02T17:13:16Z",
+      "goal": false,
+      "gpu_targets": [
+        "nvidia",
+        "amd"
+      ],
+      "needs_nvidia": false,
+      "needs_amd": true,
+      "test_tier": 2,
+      "areas": [
+        "area:d3d12",
+        "area:memory",
+        "area:recompiler"
+      ],
+      "safe_checks": 1,
+      "not_yet_checks": 0,
+      "checked_by": [
+        "Foniass"
+      ],
+      "disagrees": false,
+      "testing_hint": "On a PC with growable page files, confirm the coherent heaps are planned when growth is counted, and that compile admission still gates on free-now commit. Under a job commit limit, confirm growth is excluded.",
+      "red_flags": [
+        "Uses undocumented NtQuerySystemInformation class 144 via raw-dylib linking and reads its struct by pointer cast.",
+        "Job-limit detection can't see limits on outer jobs of nested jobs, so growth may be counted wrongly there.",
+        "Summary text is truncated mid-measurement, so the claimed 1.7 GB reading and its context can't be verified from the PR."
+      ],
+      "triaged_by": "claude-haiku-5-5"
+    },
+    {
       "number": 3486,
       "title": "Recompiler: flat heap reads outside the windows take the null view",
       "url": "https://github.com/xcl-dev/xcl/pull/3486",
@@ -1817,91 +1852,6 @@
         "Diff adds only the test file, but it imports windows_sys (ProcessStatus, Threading); confirm the Cargo.toml dev-dependency and features exis",
         "Process commit falls back from PrivateUsage to PagefileUsage based on a Wine-specific behavior; this can mix metrics across platforms.",
         "ws3 and ws7 are measurement reports with few hard assertions, so a passing run does not show vendor parity."
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2686,
-      "title": "Ignore rotated runtime reports",
-      "url": "https://github.com/xcl-dev/xcl/pull/2686",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "568d085d0aa08f83e961addf9e57e84ebe859a9b",
-      "updated_at": "2026-12-02T08:58:46Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Decodere"
-      ],
-      "disagrees": false,
-      "testing_hint": "Confirm that logs/report.prev.json is ignored by git status after a rotation, and that tracked files and report.json ignore behavior are unchanged.",
-      "red_flags": [],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2685,
-      "title": "Accept spaced tiling table terminators",
-      "url": "https://github.com/xcl-dev/xcl/pull/2685",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "9915c8b37119f85c370fc25dd02f331b5a743c09",
-      "updated_at": "2026-12-02T09:10:07Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Decodere"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test_tiling_table_spacing.py and confirm generated tiling_tables.rs stays byte-identical across the indented, inline, all-inline, and comment-containing table endings.",
-      "red_flags": [
-        "Comment stripping runs as a global regex pre-pass over the whole source, so it could alter non-table content the tests do not cover.",
-        "Table matching relies on a regex with one level of nested braces; deeper nesting or unusual initializers may not match or may match the wron"
-      ],
-      "triaged_by": "claude-haiku-5-5"
-    },
-    {
-      "number": 2684,
-      "title": "Resolve relative game path in smoke runs",
-      "url": "https://github.com/xcl-dev/xcl/pull/2684",
-      "author": "luckyteagirl",
-      "base": "main",
-      "head_sha": "a9d11d6c6f85367c10c77e3b5275987405b50904",
-      "updated_at": "2026-12-02T09:14:48Z",
-      "goal": false,
-      "gpu_targets": [],
-      "needs_nvidia": false,
-      "needs_amd": false,
-      "test_tier": 0,
-      "areas": [
-        "area:docs-ci",
-        "area:tests"
-      ],
-      "safe_checks": 1,
-      "not_yet_checks": 0,
-      "checked_by": [
-        "Decodere"
-      ],
-      "disagrees": false,
-      "testing_hint": "Run scripts/test-smoke-relative-game.tests.ps1 and confirm relative -Game values ('.\\Game With Spaces' and '.') produce the same title hash as the absolute path.",
-      "red_flags": [
-        "Absolute-path regex does not cover drive-relative (C:foo) or extended (\\\\?\\) paths, which may be resolved incorrectly.",
-        "Test finally block calls Resolve-Path on $fixture, which throws if setup failed before the directory was created.",
-        "Stand-in launcher checks %~2 for the game path; this must match the argument order smoke.ps1 actually passes."
       ],
       "triaged_by": "claude-haiku-5-5"
     },
@@ -5728,6 +5678,16 @@
       "checked_by": [
         "Decodere",
         "stijn-boer"
+      ]
+    },
+    {
+      "number": 2686,
+      "title": "Ignore rotated runtime reports",
+      "url": "https://github.com/xcl-dev/xcl/pull/2686",
+      "head_sha": "568d085d0aa08f83e961addf9e57e84ebe859a9b",
+      "checked_by": [
+        "Decodere",
+        "grathepic"
       ]
     },
     {
