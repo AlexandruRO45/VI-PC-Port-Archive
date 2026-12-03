@@ -1,6 +1,8 @@
-"""tools/leonida_launcher.py: settings, the command line and the mod list (no display, no game data).
+"""tools/leonida_launcher.py: settings, the command line and the update card (no game data).
 
     python -I tests/test_leonida_launcher.py -v
+
+The update card's widget test requires a Tk display.
 """
 import contextlib
 import io
@@ -12,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -440,6 +443,45 @@ class UpdateTests(unittest.TestCase):
     def test_the_check_can_be_turned_off(self):
         self.assertTrue(launcher.DEFAULTS["check_updates"])
         self.assertFalse(launcher.normalise({"check_updates": False})["check_updates"])
+
+    def test_update_card_redraw_discards_pending_layout(self):
+        try:
+            import tkinter as tk
+        except ImportError:
+            self.skipTest("Tkinter is unavailable")
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            self.skipTest(f"Tk display unavailable: {exc}")
+        self.addCleanup(root.destroy)
+        root.withdraw()
+        errors = []
+        current = {"kind": "current", "behind": 0}
+        behind = {"kind": "behind", "behind": 1,
+                  "changes": [{"title": "An update", "pr": 1, "hash": "0123456"}]}
+
+        def redraw():
+            # run_gui installs a bound method on the real root before entering the event loop.
+            app = root.report_callback_exception.__self__
+            root.report_callback_exception = lambda _kind, error, _tb: errors.append(str(error))
+            root.tk.createcommand("bgerror", errors.append)
+            app.show_update(behind)
+            app.show_update(current)
+            root.update()
+            app.show_update(behind)
+            app.build_all("Play")
+            root.update()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with (patch.object(tk, "Tk", return_value=root), patch.object(root, "mainloop", redraw),
+                  patch.object(launcher, "load_settings", return_value=settings(data_dir=tmp, game_dir="")),
+                  patch.object(launcher, "update_status", return_value=current),
+                  patch.object(launcher, "rail_version", return_value=""),
+                  patch.object(launcher, "graphics_cards", return_value=[]),
+                  patch("tkinter.messagebox.showerror") as showerror):
+                result = launcher.run_gui()
+            self.assertEqual(result, 0, showerror.call_args)
+        self.assertEqual(errors, [])
 
 
 @unittest.skipIf(shutil.which("git") is None, "git is not installed")

@@ -3237,10 +3237,13 @@ def run_gui() -> int:
                 row += 1
                 # A log: the pull request's number in mono in a column of its own (blank for a direct commit),
                 # the title in the interface font, cut to the card's width.
+                entries = tk.Frame(body, bg=PANEL)
+                entries.grid(row=row, column=0, sticky="ew")
+                entries.columnconfigure(0, weight=1)
                 lines = []
-                for change in changes[:6]:
-                    entry = tk.Frame(body, bg=PANEL)
-                    entry.grid(row=row, column=0, sticky="ew")
+                for index, change in enumerate(changes[:6]):
+                    entry = tk.Frame(entries, bg=PANEL)
+                    entry.grid(row=index, column=0, sticky="ew")
                     number = f"#{change['pr']}" if change.get("pr") else ""
                     tk.Label(entry, text=number, bg=PANEL, fg=MUTED, font=("Consolas", 9), width=6, anchor="w",
                              padx=0).pack(side="left")
@@ -3248,8 +3251,8 @@ def run_gui() -> int:
                     label.pack(side="left", fill="x", expand=True, padx=(px(4), 0))
                     title = change_line(dict(change, pr=None), limit=200)
                     lines.append((label, title))
-                    row += 1
-                self.fit_lines(body, lines, indent=lines[0][0].master.winfo_children()[0])
+                self.fit_lines(entries, lines, indent=lines[0][0].master.winfo_children()[0])
+                row += 1
                 more = status["behind"] - min(6, len(changes))
                 if more > 0:
                     tk.Label(body, text=t("+ {n} more", n=more), bg=PANEL, fg=FAINT, font=("Segoe UI", 8),
@@ -3317,7 +3320,8 @@ def run_gui() -> int:
             for label, text in lines:
                 label.configure(text=text)
             body.bind("<Configure>", fit)
-            body.after_idle(fit)
+            job = body.after_idle(fit)
+            body.bind("<Destroy>", lambda _event: body.after_cancel(job))
 
         def last_check_text(self):
             if self.checking:
