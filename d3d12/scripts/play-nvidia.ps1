@@ -795,6 +795,10 @@ foreach ($s in 'Resolution', 'Lowest', 'Dlss', 'FrameGen', 'Aspect', 'PresentSca
     if ($PSBoundParameters[$s]) { $again += "-$s '$($PSBoundParameters[$s] -replace "'", "''")'" }
 }
 if ($PSBoundParameters.ContainsKey('WindowsBarMB')) { $again += "-WindowsBarMB $WindowsBarMB" }
+# -CardMask too: a card that cannot run the menu's DLSS, DLSS frame generation or Smooth Motion cannot run them after
+# a SAVE AND RESTART either (review of #3272). Its names are switch names, quoted all the same.
+$cardMaskNames = @($CardMask | Where-Object { $_ })
+if ($cardMaskNames.Count) { $again += '-CardMask ' + (@($cardMaskNames | ForEach-Object { "'$($_ -replace "'", "''")'" }) -join ',') }
 # -More too (the launcher's frame limit and advanced options, LEONIDA_FG_WITH_RT ...): without it a SAVE AND RESTART
 # started the game without them. The menu runs these words with -Command, so the table goes as a PowerShell literal,
 # every quote doubled (PowerShell takes the typographic single quotes U+2018 to U+201B for ' too).

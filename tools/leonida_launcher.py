@@ -1387,11 +1387,13 @@ def needed_files(card: dict, repo: str = REPO, windows: bool = WINDOWS, settings
     return needed
 
 
-def launch_snapshot(settings: dict, card: dict) -> str:
-    """The switches a normal PLAY passes (switch_args of for_card), as last_switches keeps them: taken with the
-    command, so a start that waits for downloads records what it passed, not a change saved while they ran (review
-    of #3272)."""
-    return json.dumps(switch_args(for_card(settings, card)))
+def launch_snapshot(settings: dict, card: dict | None = None) -> str:
+    """The player's own switches at this PLAY (switch_args of the saved settings, before for_card), as last_switches
+    keeps them: taken with the command, so a start that waits for downloads records what it was given, not a change
+    saved while they ran. Not the card's output: a switch for_card adds (-NoDlss on an AMD card) is no choice of the
+    player's, and counting it as one would make -Chosen drop the F1 menu's values when the card changes (review of
+    #3272; the card's part goes as -CardMask). `card` is not used; kept for the callers."""
+    return json.dumps(switch_args(settings))
 
 
 # The settings play-nvidia.ps1 decides frame generation with ray tracing from (after the menu merge and -More).
@@ -1783,6 +1785,11 @@ def shader_cache_dir(settings: dict, windows: bool = WINDOWS, environ=None) -> s
     """The runtime's cache for PLAY's starts: translated shaders, pipelines, the title's prepared images. Windows:
     play-d3d12.ps1's <data>\\cache-2. Linux: play-linux.sh's LEONIDA_CACHE_DIR, by default
     ${XDG_DATA_HOME:-~/.local/share}/leonida/cache (the launcher passes no data folder there; review of #3272)."""
+    # LEONIDA_CACHE_DIR in the Advanced options goes to the runtime on both systems (-More over play-d3d12.ps1's own
+    # value; the environment of play-linux.sh), so the cache PLAY uses is that one (review of #3272).
+    typed = parse_advanced(settings.get("advanced", ""))[0].get("LEONIDA_CACHE_DIR", "").strip()
+    if typed:
+        return typed
     if windows:
         return os.path.join(data_root(settings), SHADER_CACHE)
     env = os.environ if environ is None else environ
@@ -1812,12 +1819,12 @@ def size_text(n: int) -> str:
     return f"{n} B"
 
 
-def clear_shader_cache(settings: dict, running=None) -> tuple[bool, str]:
+def clear_shader_cache(settings: dict, running=None, windows: bool = WINDOWS) -> tuple[bool, str]:
     """Tools > Clear shader cache: deletes the data folder's cache-2 (shader_cache_dir), nothing else, the saves in
     <data>/data included; the next start makes it again. Refused while the game runs. (done, message)."""
     if (running or game_running)():
         return False, t("Close the game first: its cache is in use.")
-    path = shader_cache_dir(settings)
+    path = shader_cache_dir(settings, windows=windows)
     if not os.path.isdir(path):
         return True, t("The shader cache is already empty.")
     try:
@@ -3441,14 +3448,16 @@ def run_gui() -> int:
             if diagnostic:
                 settings["log"] = True
                 extra = {"LEONIDA_D3D12_DRED": "1"}
-            args = switch_args(settings)
+            # -Chosen compares the player's own switches with the last PLAY's (both before the card's filter, as
+            # last_switches keeps them): the card's output (for_card, -CardMask) is not a change of theirs.
+            own = dict(self.settings, log=True) if diagnostic else dict(self.settings)
             try:
                 command = play_command(settings, extra=extra, mask=card_mask(card),
-                                       chosen=chosen_switches(args, self.settings["last_switches"]))
+                                       chosen=chosen_switches(switch_args(own), self.settings["last_switches"]))
             except ValueError as exc:
                 messagebox.showwarning(t("Play"), str(exc))
                 return
-            snapshot = launch_snapshot(dict(self.settings), card)   # what this start passes, recorded once it runs
+            snapshot = launch_snapshot(dict(self.settings))   # the player's switches at this start, recorded once it runs
             fetches = needed_files(card, settings=settings) if self.settings.get("fetch_needed", True) else []
             if fetches:
                 # The files the card needs first, one after another in the Output panel, then the game, whatever the

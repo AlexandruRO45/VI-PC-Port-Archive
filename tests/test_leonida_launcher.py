@@ -597,15 +597,15 @@ class ClearShaderCacheTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self.make(tmp)
             settings = launcher.normalise({"data_dir": tmp})
-            self.assertEqual(launcher.shader_cache_dir(settings), os.path.join(tmp, "cache-2"))
-            self.assertEqual(launcher.folder_size(launcher.shader_cache_dir(settings)), 2000)
-            done, message = launcher.clear_shader_cache(settings, running=lambda: False)
+            self.assertEqual(launcher.shader_cache_dir(settings, windows=True), os.path.join(tmp, "cache-2"))
+            self.assertEqual(launcher.folder_size(launcher.shader_cache_dir(settings, windows=True)), 2000)
+            done, message = launcher.clear_shader_cache(settings, running=lambda: False, windows=True)
             self.assertTrue(done, message)
             self.assertFalse(os.path.exists(os.path.join(tmp, "cache-2")))
             self.assertTrue(os.path.isfile(os.path.join(tmp, "data", "7952987A", "saves", "x", "0")))
             self.assertTrue(os.path.isfile(os.path.join(tmp, "leonida-settings.txt")))
             # Again: already empty, nothing else touched.
-            done, message = launcher.clear_shader_cache(settings, running=lambda: False)
+            done, message = launcher.clear_shader_cache(settings, running=lambda: False, windows=True)
             self.assertTrue(done)
             self.assertIn("already empty", message)
 
@@ -621,8 +621,25 @@ class ClearShaderCacheTests(unittest.TestCase):
         script = (Path(launcher.REPO) / "scripts" / "play-d3d12.ps1").read_text(encoding="utf-8")
         self.assertIn(f'$env:LEONIDA_CACHE_DIR = Join-Path $Data "{launcher.SHADER_CACHE}"', script)
 
+    def test_an_advanced_cache_dir_is_the_one_cleared(self):
+        """Review of #3272: LEONIDA_CACHE_DIR typed in the advanced options is the cache PLAY uses on both systems
+        (-More over play-d3d12.ps1's; play-linux.sh's environment), so it is the one Clear shader cache deletes."""
+        with tempfile.TemporaryDirectory() as tmp:
+            self.make(tmp)
+            mine = os.path.join(tmp, "my cache")
+            os.makedirs(os.path.join(mine, "shaders"))
+            with open(os.path.join(mine, "shaders", "a.bin"), "wb") as f:
+                f.write(b"x")
+            settings = launcher.normalise({"data_dir": tmp, "advanced": f"LEONIDA_CACHE_DIR={mine}"})
+            for windows in (True, False):
+                self.assertEqual(launcher.shader_cache_dir(settings, windows=windows, environ={}), mine)
+            done, message = launcher.clear_shader_cache(settings, running=lambda: False, windows=True)
+            self.assertTrue(done, message)
+            self.assertFalse(os.path.exists(mine))
+            self.assertTrue(os.path.isdir(os.path.join(tmp, "cache-2")))   # the default one is not the one in use
+
     def test_the_default_data_folder_and_sizes(self):
-        default = launcher.shader_cache_dir(launcher.normalise({}))
+        default = launcher.shader_cache_dir(launcher.normalise({}), windows=True)
         self.assertEqual(default, os.path.join(launcher.local_data_dir(), "Leonida", "d3d12", "cache-2"))
         self.assertEqual(launcher.size_text(512), "512 B")
         self.assertEqual(launcher.size_text(3 << 30), "3.0 GB")
@@ -891,9 +908,29 @@ class NeededFilesTests(unittest.TestCase):
         body = source[source.index("        def start_game("):source.index("        def fetch_chain(")]
         self.assertIn('self.settings["last_switches"] = snapshot', body)
         self.assertNotIn("switch_args(", body)
-        # AMD: what for_card passes.
+        # The player's own switches, not the card's output: an AMD card's -NoDlss is no choice of theirs.
         amd = self.card("AMD Radeon RX 9070")
-        self.assertIn("-NoDlss", json.loads(launcher.launch_snapshot(dict(settings), amd)))
+        self.assertNotIn("-NoDlss", json.loads(launcher.launch_snapshot(dict(settings), amd)))
+
+    def test_a_new_card_is_no_change_of_the_players(self):
+        """Review of #3272: after an NVIDIA PLAY, choosing the AMD card only made -Chosen name Adapter, Dlss,
+        FrameGen, NoDlss and SmoothMotion, so the F1 menu's saved DLSS, frame generation and Smooth Motion were
+        dropped from its file. -Chosen compares the player's own switches; the card's part goes as -CardMask."""
+        settings = launcher.normalise({"dlss": True, "dlss_mode": "quality", "frame_gen": 2, "smooth_motion": True,
+                                       "adapter": ""})
+        settings["last_switches"] = launcher.launch_snapshot(dict(settings))   # the NVIDIA PLAY
+        settings["adapter"] = "AMD Radeon RX 9070"
+        chosen = launcher.chosen_switches(launcher.switch_args(settings), settings["last_switches"])
+        self.assertEqual(chosen, ["Adapter"])
+        amd = self.card("AMD Radeon RX 9070")
+        command = launcher.play_command(dict(launcher.for_card(settings, amd), game_dir="D:\\G"), repo="R",
+                                        windows=True, chosen=chosen, mask=launcher.card_mask(amd))
+        self.assertEqual(command[command.index("-Chosen") + 1], "Adapter")
+        self.assertEqual(command[command.index("-CardMask") + 1], "NoDlss,NoFrameGen,SmoothMotion")
+        # play() computes -Chosen from the player's settings (dict(self.settings)), not from for_card's.
+        source = (ROOT / "tools" / "leonida_launcher.py").read_text(encoding="utf-8")
+        body = source[source.index("        def play(self, diagnostic=False):"):source.index("        def start_game(")]
+        self.assertIn("chosen=chosen_switches(switch_args(own)", body)
 
     def test_fsr3_note(self):
         self.assertIsNone(launcher.fsr3_note("dlss", False, True))

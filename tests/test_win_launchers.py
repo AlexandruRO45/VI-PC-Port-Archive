@@ -374,6 +374,16 @@ $mask = @('NoDlss', 'NoFrameGen', 'NoSmoothMotion')
 Show-Case 'menu-wins' $nvidiaMenu @()
 Show-Case 'card' $nvidiaMenu $mask
 Show-Case 'card-fsr' "LEONIDA_FSR_FRAMEGEN=1`r`nLEONIDA_MENU_SMOOTH_MOTION=1" $mask
+# SAVE AND RESTART: the menu starts the script again with LEONIDA_MENU_ARGS, which carries -CardMask, so the menu's
+# saved DLSS frame generation stays masked on the second start too.
+Set-Content -LiteralPath $menuFile -Value $nvidiaMenu -Encoding ascii
+$first = & $env:TEST_NVIDIA_LAUNCHER -Exe $env:TEST_NVIDIA_EXE -DryRun -NoDlss -NoSmoothMotion -NoPrecompile `
+    -WindowsBarMB 0 -StreamlineDir $env:TEST_STREAMLINE -Typed @() -CardMask $mask
+$replay = ($first | Where-Object { $_ -like 'LEONIDA_MENU_ARGS=*' }) -replace '^LEONIDA_MENU_ARGS=', ''
+"REPLAY-MASK $([bool]($replay -match '-CardMask '))"
+$second = & ([scriptblock]::Create("& '$($env:TEST_NVIDIA_LAUNCHER -replace "'", "''")' $replay -DryRun"))
+"CASE restart LEONIDA_FRAME_GEN=$(($second | Where-Object { $_ -like 'LEONIDA_FRAME_GEN=*' }) -replace '^LEONIDA_FRAME_GEN=', '')"
+"CASE restart LEONIDA_UPSCALE=$(($second | Where-Object { $_ -like 'LEONIDA_UPSCALE=*' }) -replace '^LEONIDA_UPSCALE=', '')"
 # A real start (no -DryRun), the title's launch stubbed: the menu file keeps the masked values.
 Set-Content -LiteralPath $menuFile -Value "$nvidiaMenu`r`nLEONIDA_FSR_FRAMEGEN=1" -Encoding ascii
 try {
@@ -410,6 +420,10 @@ $lines = & $env:TEST_NVIDIA_LAUNCHER -Exe $env:TEST_NVIDIA_EXE -DryRun -NoPrecom
             # ... with it this start runs without them, the menu's FSR frame generation kept ...
             for line in ("card LEONIDA_UPSCALE=stretch", "card LEONIDA_FRAME_GEN=", "card LEONIDA_MENU_SMOOTH_MOTION=0",
                          "card-fsr LEONIDA_FSR_FRAMEGEN=1", "card-fsr LEONIDA_MENU_SMOOTH_MOTION=0"):
+                self.assertIn(line, got, result.stdout + result.stderr)
+            # ... a SAVE AND RESTART keeps the mask (review of #3272) ...
+            self.assertIn("REPLAY-MASK True", result.stdout, result.stdout + result.stderr)
+            for line in ("restart LEONIDA_FRAME_GEN=", "restart LEONIDA_UPSCALE=stretch"):
                 self.assertIn(line, got, result.stdout + result.stderr)
             # ... and a real start leaves every one of them in the menu file.
             for line in ("LEONIDA_UPSCALE=dlss", "LEONIDA_FRAME_GEN=2", "LEONIDA_MENU_SMOOTH_MOTION=1",
