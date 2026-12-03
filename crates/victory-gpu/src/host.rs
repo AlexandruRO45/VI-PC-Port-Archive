@@ -8597,9 +8597,17 @@ impl Host {
         showing: &mut crate::timeline::Span,
     ) -> bool {
         if let Some(started) = started {
-            if crate::um::residency::adaptive() && status == windows::Win32::Foundation::S_OK {
+            let residency = crate::um::residency::adaptive();
+            let streaming = crate::draw::adaptive_texture_stream();
+            if (residency || streaming) && status == windows::Win32::Foundation::S_OK {
                 if let Some(last) = p.last_present.replace(started) {
-                    crate::um::residency::present_interval(started.duration_since(last));
+                    let interval = started.duration_since(last);
+                    if residency {
+                        crate::um::residency::present_interval(interval);
+                    }
+                    if streaming {
+                        crate::draw::texture_stream_present(interval);
+                    }
                 }
             } else {
                 p.last_present = None;

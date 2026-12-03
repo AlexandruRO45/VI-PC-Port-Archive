@@ -161,6 +161,76 @@ thread_local! {
 /// when its bytes are.
 const EARLY_BUDGETS: (u64, u64) = (12, 1500);
 
+static STREAM_PRESENT_US: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn adaptive_texture_stream() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_TEXTURE_STREAM_FRAME"))
+}
+
+pub(crate) fn texture_stream_present(interval: std::time::Duration) {
+    let us = interval.as_micros().clamp(1, 250_000) as u64;
+    let _ = STREAM_PRESENT_US.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
+        Some(if old == 0 { us } else { (old * 7 + us) / 8 })
+    });
+}
+
+fn texture_stream_micros(interval: u64, pending: usize, room: bool) -> u64 {
+    if !room || interval >= 33_333 {
+        2_000
+    } else if (1..=20_000).contains(&interval) && pending >= 1024 {
+        8_000
+    } else if interval >= 25_000 {
+        4_000
+    } else {
+        6_000
+    }
+}
+
+/// One optional queue pass at a time. Never wait here. Material requests
+/// and bake passes don't acquire this budget or wait for its owner.
+struct TextureStreamPass {
+    budget: std::sync::MutexGuard<'static, (u64, u64)>,
+    started: crate::clock::Instant,
+    limit: u64,
+}
+
+impl TextureStreamPass {
+    fn start(frame: u64, pending: usize, room: bool) -> Option<Self> {
+        static BUDGET: std::sync::Mutex<(u64, u64)> = std::sync::Mutex::new((0, 0));
+        let mut budget = BUDGET.try_lock().ok()?;
+        if budget.0 > frame {
+            return None;
+        }
+        if budget.0 != frame {
+            *budget = (frame, 0);
+        }
+        let limit = texture_stream_micros(STREAM_PRESENT_US.load(Ordering::Relaxed), pending, room);
+        (budget.1 < limit).then(|| Self { budget, started: crate::clock::Instant::now(), limit })
+    }
+
+    fn expired(&self) -> bool {
+        self.budget.1.saturating_add(self.started.elapsed().as_micros() as u64) >= self.limit
+    }
+}
+
+impl Drop for TextureStreamPass {
+    fn drop(&mut self) {
+        self.budget.1 = self.budget.1.saturating_add(self.started.elapsed().as_micros() as u64);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn background_texture_budget_stays_bounded_as_demand_and_pressure_change() {
+    assert_eq!(texture_stream_micros(0, 4096, true), 6_000);
+    assert_eq!(texture_stream_micros(16_667, 2048, true), 8_000);
+    assert_eq!(texture_stream_micros(16_667, 12, true), 6_000);
+    assert_eq!(texture_stream_micros(27_000, 2048, true), 4_000);
+    assert_eq!(texture_stream_micros(36_000, 2048, true), 2_000);
+    assert_eq!(texture_stream_micros(16_667, 2048, false), 2_000);
+}
+
 /// Frames ahead the pass before a bake takes slots from that are due only
 /// then: those of notices (1 and 2), and the first looks
 /// again ([`RECHECK_FRAMES`]), these at the frame's first bake alone (a
@@ -3436,10 +3506,25 @@ impl State {
         let began = crate::clock::Instant::now();
         BAKE_SERVED.store(0, Ordering::Relaxed);
         let mut served = true;
+        let priority = (PASS_BUDGET.get().is_none() && adaptive_texture_stream()).then(|| {
+            let priority: std::collections::HashSet<_> = wanted.iter().map(|&(slot, _)| slot).collect();
+            due.sort_by_key(|&(slot, _)| !priority.contains(&slot));
+            priority
+        });
+        let mut stream = None;
         for (index, write) in due {
             if SPENT.load(Ordering::Relaxed) >= bytes_at_most || began.elapsed() > span {
                 served = false;
                 break;
+            }
+            if priority.as_ref().is_some_and(|p| !p.contains(&index)) {
+                if stream.is_none() {
+                    stream = TextureStreamPass::start(frame, on_time, room);
+                }
+                if stream.as_ref().is_none_or(TextureStreamPass::expired) {
+                    served = false;
+                    break;
+                }
             }
             // A placed texture whose memory is not mapped (not streamed in
             // yet, or streamed out again: the heap keeps tens of thousands
