@@ -40,17 +40,6 @@
       "test_tier": 2,
       "testing_hint": "Verify that sparse UMA window dirty-chunk detection reports the same changed chunks as before, including all-zero chunks and page-aligned versus unaligned inputs. Confirm a 60s smoke run shows no regressions."
     },
-    "1062:0117b92df882ded62dda4060a4f0444499ee4c2d": {
-      "gpu_targets": [],
-      "model": "claude-haiku-5-5",
-      "red_flags": [
-        "The new deliberate_null_write doc comment sits between code_at's doc comment and its fn, so code_at is now undocumented and its doc describe",
-        "Any `mov dword ptr [0], imm32` is labeled 'the title's own deliberate crash', which can misattribute ordinary null writes that share the enc",
-        "The readability guard relies on code_bytes_at(addr, 11), whose definition is not in this diff, so its return semantics are unverified."
-      ],
-      "test_tier": 1,
-      "testing_hint": "Run the new unit test, then trigger an unhandled write to address 0 with and without the `C7 04 25 00 00 00 00 imm32` pattern. Only the matching case should gain the suffix."
-    },
     "1072:6de9cf7945400f125efe10bf14a5e8f80cde81f2": {
       "gpu_targets": [],
       "model": "claude-haiku-5-5",
