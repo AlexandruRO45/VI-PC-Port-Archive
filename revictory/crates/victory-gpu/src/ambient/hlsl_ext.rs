@@ -440,7 +440,7 @@ void clean_probe_raymiss(uint3 at : SV_DispatchThreadID, uint gi : SV_GroupIndex
         gs_pcf = decode_view288(view_buf);
         float4 sp = sky_probe_mean();
         float se = sp.w > 0.0 ? energy(sp.rgb) : 6.0;
-        gs_sky_cap = clamp(6.0 * se, 12.0, 48.0);
+        gs_sky_cap = clamp(6.0 * se, 2.0, 48.0);
         uint rad_len = 0u, dist_len = 0u, dir_len = 0u, hdr_bytes = 0u;
         probe_rad.GetDimensions(rad_len);
         probe_dist.GetDimensions(dist_len);
@@ -1384,23 +1384,25 @@ void gather_lights(uint3 gtid : SV_GroupThreadID) {
             float dist = length(rel);
             float reach = min(lrad + 10.0, 28.0);
             if (dist < 0.05 || dist > reach) continue;
+            float dist_fade = smoothstep(reach, reach * 0.6, dist);
 
             float3 pos_vs = float3(dot(rel, cf.right), dot(rel, cf.up), dot(rel, cf.forward));
             float offscreen = 1.0;
             if (pos_vs.z > 0.2) {
                 float nx = abs(pos_vs.x / (pos_vs.z * cf.tan_x));
                 float ny = abs(pos_vs.y / (pos_vs.z * cf.tan_y));
-                offscreen = smoothstep(0.85, 1.15, max(nx, ny));
+                offscreen = smoothstep(0.98, 1.35, max(nx, ny));
             }
-            if (offscreen <= 0.02) continue;
+            float w_light = offscreen * dist_fade;
+            if (w_light <= 0.02) continue;
 
             float4 col4 = asfloat(light_colors.Load4(cidx * 16u));
             float3 col = max(col4.rgb, 0.0);
             if (!ok3(col)) continue;
             float luma = dot(col, LUMA);
             if (luma < 0.05) continue;
-            float scale = offscreen * (ltype == 1u ? 0.5 : 1.0);
-            if (luma * scale > 15.0) scale = 15.0 / luma;
+            float scale = w_light * (ltype == 1u ? 0.5 : 1.0);
+            if (luma * scale > 4.0) scale = 4.0 / luma;
             col *= scale;
 
             uint slot;
@@ -1492,15 +1494,15 @@ void add_lights(uint3 at : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         add_g += contrib.g * dir;
         add_b += contrib.b * dir;
     }
-    float gain = level * 0.38;
+    float gain = level * 0.18;
     add_rgb *= gain;
     add_r *= gain;
     add_g *= gain;
     add_b *= gain;
     float add_luma = dot(add_rgb, LUMA);
     if (add_luma <= 1e-6) return;
-    float base_luma = max(dot(cells[CELLS].rgb, LUMA), 0.025);
-    float cap = 2.5 * base_luma + 0.40;
+    float base_luma = max(dot(cells[CELLS].rgb, LUMA), 0.01);
+    float cap = 2.0 * base_luma + 0.04;
     if (add_luma > cap) {
         float k = cap / add_luma;
         add_rgb *= k;

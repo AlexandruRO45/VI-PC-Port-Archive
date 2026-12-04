@@ -303,7 +303,7 @@ void gather(uint3 at : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
                 float dd = dot(d, d);
                 float inv_dr = rcp(dd + r2);
                 bool is_sky = c.z > 900.0;
-                float3 L = cell.rgb * (1.0 + max(cell.a - 1.0, 0.0) * (r2 * inv_dr));
+                float3 L = cell.rgb * (1.0 + min(max(cell.a - 1.0, 0.0), 4.0) * (r2 * inv_dr));
                 float w_raw = c.w * inv_dr;
                 // Strongly suppress distant sky cells in the room bounce SH so
                 // a bright doorway/window never turns indoor walls sky-blue.

@@ -35,6 +35,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::Shell::{SHCreateMemStream, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+use super::agility::{self, PromptChoice};
 use super::choices::{
     CAPS, Choices, INPLACE_MODES, OUTPUT_RESOLUTIONS, PROFILES, THREAD_PROFILES, extra, logical_cpus,
     thread_counts, threads_for,
@@ -50,6 +51,11 @@ use victory_shader::emit::host::{AdapterInfo, GpuVendor};
 
 /// A job is over: its exit code, and what it was.
 pub(super) const DONE: u32 = WM_APP + 1;
+/// Startup check for Windows 10 D3D12 Agility SDK requirement.
+const AGILITY_CHECK: u32 = WM_APP + 2;
+/// Background D3D12 Agility SDK download & extraction finished.
+const AGILITY_DONE: u32 = WM_APP + 3;
+static AGILITY_RESULT: Mutex<Option<Result<PathBuf, String>>> = Mutex::new(None);
 const MOUSE_LEAVE: u32 = 0x2a3;
 const EXE: i32 = 100;
 const EXTRA: i32 = 101;
@@ -2344,6 +2350,23 @@ fn open_pagefile_helper(window: HWND) {
     again(window);
 }
 
+fn start_agility_install(window: HWND) {
+    if BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    status(
+        window,
+        &format!("Downloading D3D12 Agility SDK {} (~34 MB)...", agility::SDK_VERSION),
+    );
+    let hwnd = window as usize;
+    std::thread::spawn(move || {
+        let res = agility::download_and_install();
+        *AGILITY_RESULT.lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
+        // SAFETY: posts completion back to our launcher window.
+        unsafe { PostMessageW(hwnd as HWND, AGILITY_DONE, 0, 0) };
+    });
+}
+
 fn apply_dropdown_choice(window: HWND, what: What, idx: usize) {
     let save_now = with(|s| {
         choose_for(what, idx, &mut s.choices, &s.profiles);
@@ -2862,6 +2885,16 @@ fn act(window: HWND, what: What) {
     if let Err(e) = keep(&c) {
         say(window, &format!("The settings could not be saved: {e:#}"));
     }
+    if jobs.iter().any(|j| matches!(j, Job::Warm | Job::WarmAll | Job::Play)) && agility::needs_install() {
+        match agility::prompt_before_launch(window) {
+            PromptChoice::Install => {
+                start_agility_install(window);
+                return;
+            }
+            PromptChoice::SkipAndLaunch => {}
+            PromptChoice::Cancel => return,
+        }
+    }
     start(window, jobs, c);
 }
 
@@ -3105,6 +3138,31 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             }
             0
         }
+        AGILITY_CHECK => {
+            if !BUSY.load(Ordering::Acquire)
+                && agility::needs_install()
+                && agility::prompt_on_startup(window)
+            {
+                start_agility_install(window);
+            }
+            0
+        }
+        AGILITY_DONE => {
+            BUSY.store(false, Ordering::Release);
+            if let Some(result) = AGILITY_RESULT.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                if result.is_ok() {
+                    status(
+                        window,
+                        &format!("D3D12 Agility SDK {} installed. Ready.", agility::SDK_VERSION),
+                    );
+                } else {
+                    status(window, "D3D12 Agility SDK install failed.");
+                }
+                again(window);
+                agility::notify_result(window, &result);
+            }
+            0
+        }
         DONE => {
             let (code, play) = (w as u32, l == Job::Play as LPARAM);
             show(window, kept());
@@ -3251,6 +3309,7 @@ pub(super) fn run() -> Result<()> {
         show(window, first);
         refresh_cache(window);
         ShowWindow(window, SW_SHOW);
+        PostMessageW(window, AGILITY_CHECK, 0, 0);
         let mut message = MSG::default();
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
             if message.message == WM_KEYDOWN

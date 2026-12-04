@@ -3308,8 +3308,8 @@ impl State {
             let held = crate::host::aside::texture_pass_here();
             host.texture_slots_flip();
             let need_ahead = match &picks {
-                crate::bake::Picks::These(slots, _) => !slots_ready(slots) && crate::texture::ahead::busy(),
-                _ => crate::texture::ahead::busy(),
+                crate::bake::Picks::These(slots, _) => !slots_ready(slots),
+                _ => true,
             };
             if need_ahead {
                 let until = began + std::time::Duration::from_millis(budget.0);

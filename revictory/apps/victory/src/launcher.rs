@@ -4,6 +4,7 @@
 //! each of these is this same executable with the arguments
 //! `scripts/play.ps1` gives it.
 
+mod agility;
 mod choices;
 mod pagefile;
 mod profile_dialog;

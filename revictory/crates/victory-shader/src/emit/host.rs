@@ -62,6 +62,29 @@ fn err(e: windows::core::Error) -> String {
     e.message().to_string()
 }
 
+/// Returns whether the active D3D12 runtime accepts Shader Model 6.6 directly
+/// indexed descriptor heap root signature flags (`0xc00`).
+///
+/// Windows 10's in-box `d3d12.dll` stops at Shader Model 6.5 and rejects these
+/// flags with `E_INVALIDARG` (`0x80070057`) unless a newer D3D12 Agility SDK
+/// (`D3D12\D3D12Core.dll`) is loaded alongside the executable.
+pub fn supports_directly_indexed_heaps() -> bool {
+    let desc = D3D12_VERSIONED_ROOT_SIGNATURE_DESC {
+        Version: D3D_ROOT_SIGNATURE_VERSION_1_1,
+        Anonymous: D3D12_VERSIONED_ROOT_SIGNATURE_DESC_0 {
+            Desc_1_1: D3D12_ROOT_SIGNATURE_DESC1 {
+                Flags: D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED
+                    | D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED,
+                ..Default::default()
+            },
+        },
+    };
+    let mut blob: Option<ID3DBlob> = None;
+    let mut error: Option<ID3DBlob> = None;
+    // SAFETY: empty root signature description with owned output blobs.
+    unsafe { D3D12SerializeVersionedRootSignature(&desc, &mut blob, Some(&mut error)) }.is_ok()
+}
+
 /// PCI vendor IDs for common discrete GPU vendors.
 pub const VENDOR_AMD: u32 = 0x1002;
 pub const VENDOR_NVIDIA: u32 = 0x10de;

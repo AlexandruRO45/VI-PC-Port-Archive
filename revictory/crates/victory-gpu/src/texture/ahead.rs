@@ -56,14 +56,16 @@ pub(crate) struct Job {
 }
 
 impl Job {
-    /// Calls `f` when the copy has run: now if it has.
+    /// Calls `f` when the copy has run: now if it has (never if aborted/unstaged).
     pub(crate) fn then(&self, f: impl FnOnce() + Send + 'static) {
         let mut then = self.then.lock().unwrap_or_else(|e| e.into_inner());
         match then.as_mut() {
             Some(then) => then.push(Box::new(f)),
             None => {
                 drop(then);
-                f();
+                if self.copy.ahead.load(std::sync::atomic::Ordering::Acquire) == DONE {
+                    f();
+                }
             }
         }
     }
@@ -125,7 +127,11 @@ fn claim(resource: This, first: u32, there: u64) -> Option<Taken> {
     let staging = super::staging(resource, &copy, first);
     super::PICKING.set(None);
     let Some(staging) = staging.filter(|s| {
-        !s.on_demand && s.first == s.level0 && !s.uploaded.load(Relaxed) && s.once.load(Relaxed)
+        !s.on_demand
+            && s.first == s.level0
+            && !s.uploaded.load(Relaxed)
+            && s.once.load(Relaxed)
+            && matches!(*s.card.lock().unwrap_or_else(|e| e.into_inner()), super::Card::None)
     }) else {
         copy.ahead.store(LISTED, Relaxed);
         return turned_down();
@@ -174,11 +180,11 @@ pub(crate) fn wait_room(until: std::time::Instant) -> bool {
 }
 
 /// How long the submissions of a frame wait in all for uploads on their way,
-/// in microseconds (`VICTORY_TEXTURES_LAND_US`, 1,000; 0: not at all, as
+/// in microseconds (`VICTORY_TEXTURES_LAND_US`, 2,000; 0: not at all, as
 /// before): [`land`].
 pub(crate) fn land_us() -> u64 {
     static US: OnceLock<u64> = OnceLock::new();
-    *US.get_or_init(|| std::env::var("VICTORY_TEXTURES_LAND_US").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(1_000))
+    *US.get_or_init(|| std::env::var("VICTORY_TEXTURES_LAND_US").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(2_000))
 }
 
 /// Since the start: submissions that waited ([`land`]), the microseconds, and
@@ -323,12 +329,24 @@ impl Worker {
                     jobs.push(job);
                 }
             }
+            for job in &jobs {
+                job.staging.refresh();
+            }
+            let (staged, unstaged): (Vec<_>, Vec<_>) = jobs
+                .into_iter()
+                .partition(|job| job.staging.staged.load(std::sync::atomic::Ordering::Acquire));
+            if !unstaged.is_empty() {
+                abort_jobs(unstaged);
+            }
+            if staged.is_empty() {
+                continue;
+            }
             value += 1;
-            match self.copy(&jobs, value) {
-                Ok(()) => finish(jobs),
+            match self.copy(&staged, value) {
+                Ok(()) => finish(staged),
                 Err(e) => {
-                    tracing::warn!(error = %e, textures = jobs.len(), fence = value, "uploads ahead did not run");
-                    abort_jobs(jobs);
+                    tracing::warn!(error = %e, textures = staged.len(), fence = value, "uploads ahead did not run");
+                    abort_jobs(staged);
                 }
             }
         }
@@ -349,9 +367,6 @@ impl Worker {
     }
 
     fn copy(&mut self, jobs: &[Arc<Job>], value: u64) -> windows::core::Result<()> {
-        for job in jobs {
-            job.staging.refresh();
-        }
         let list = self.record_batch(jobs).or_else(|error| {
             // Nothing was submitted yet; a list that failed Close cannot be reset.
             let host = crate::host::host().ok_or_else(|| error.clone())?;
@@ -387,11 +402,13 @@ fn verify_copy_fence(expected: u64, completed: u64) -> windows::core::Result<()>
     Ok(())
 }
 
-/// Drops failed background upload jobs without publishing unuploaded textures.
+/// Drops failed or unstaged background upload jobs without publishing
+/// unuploaded/recycled staging memory, and re-queues their slots.
 fn abort_jobs(jobs: Vec<Arc<Job>>) {
     for job in &jobs {
         job.copy.ahead.store(NONE, Relaxed);
         BYTES.fetch_sub(job.staging.read as u64, Relaxed);
+        crate::descriptor::host::read_short(job.staging.memory as u64);
     }
     {
         let mut way = ON_THEIR_WAY.lock().unwrap_or_else(|e| e.into_inner());
@@ -440,7 +457,7 @@ fn finish(jobs: Vec<Arc<Job>>) {
         job.staging.dirty.store(false, Relaxed);
         job.staging.note_held();
         job.staging.note_filled(&job.copy, 0);
-        job.copy.ahead.store(DONE, Relaxed);
+        job.copy.ahead.store(DONE, std::sync::atomic::Ordering::Release);
         BYTES.fetch_sub(job.staging.read as u64, Relaxed);
     }
     {

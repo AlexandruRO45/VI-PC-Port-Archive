@@ -551,6 +551,231 @@ pub fn ui_safezone_scale_code() -> Vec<u8> {
     )
 }
 
+/// Pause-map cursor setter helper (`FUN_1423247b0`), called by `FUN_1423246d0`
+/// to write `m_cursorX` (`+0x140`) and `m_cursorY` (`+0x144`) and notify `fwui`
+/// data bindings.
+pub const MAP_CURSOR_SET_PROP: usize = 0x23247b0;
+
+/// `+0x2324330..+0x2324380` (`FUN_142324330` + trailing `int3` padding, 80 B):
+/// originally divides `*(this + 0x140)` by physical `(W, H)` to recover
+/// normalized cursor coordinates, which `FUN_1423246d0` already stores at
+/// `this + 0xa8`. Replaced with a 11-byte copy from `[rcx + 0xa8]`, two leaf
+/// helpers (`+0x0b` for `rsi`, `+0x15` for `rdi`) that compute physical pixel
+/// coordinates `[reg + 0xa8] * (W, H)` into `xmm0`, and 16-byte-aligned
+/// `[W, H, 0, 0]` at `+0x40`.
+pub const MAP_CURSOR_NORM: Site = Site {
+    at: 0x2324330,
+    what: "pause-map cursor normalized getter and physical helpers",
+    bytes: &[
+        0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x30, 0x48, 0x89, 0xcf, 0x48, 0x8b, 0x49, 0x30, 0x48, 0x89,
+        0xd6, 0xe8, 0x7a, 0x00, 0x00, 0x00, 0x48, 0x8d, 0x5c, 0x24, 0x28, 0x48, 0x89, 0xc1, 0x48, 0x89,
+        0xda, 0xe8, 0xea, 0x64, 0xfb, 0xff, 0xc5, 0xfb, 0x10, 0x87, 0x40, 0x01, 0x00, 0x00, 0xc5, 0xfb,
+        0x10, 0x0b, 0xc5, 0xf8, 0x5e, 0xc1, 0xc5, 0xf8, 0x13, 0x06, 0x48, 0x83, 0xc4, 0x30, 0x5b, 0x5f,
+        0x5e, 0xc3, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    ],
+};
+
+pub const MAP_CURSOR_RSI_HELPER_OFF: usize = 0x0b;
+pub const MAP_CURSOR_RDI_HELPER_OFF: usize = 0x15;
+pub const MAP_CURSOR_DATA_WH_OFF: usize = 0x40;
+
+/// `+0x2324770..+0x23247b0` (`FUN_142324770` + trailing `int3` padding, 64 B):
+/// converts normalized cursor coordinates `*r8` to physical pixels `*rdx`.
+/// Replaced with an 18-byte multiply against `[W, H]`, a 30-byte `px_to_ui`
+/// helper at `+0x12` that maps physical `[rbx]` into centered `3840x2160`
+/// `fwuiSafeZone`-local coordinates at `[rbx - 8]` (returning `ux` in `xmm1`),
+/// and 16-byte-aligned `[inv_scale, inv_scale, off_x, off_y]` at `+0x30`.
+pub const MAP_CURSOR_NORM_TO_PX: Site = Site {
+    at: 0x2324770,
+    what: "pause-map cursor norm-to-px and safezone UI transform",
+    bytes: &[
+        0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x30, 0x4c, 0x89, 0xc6, 0x48, 0x89, 0xd7, 0xe8, 0x3e, 0xfc,
+        0xff, 0xff, 0x48, 0x8d, 0x5c, 0x24, 0x28, 0x48, 0x89, 0xc1, 0x48, 0x89, 0xda, 0xe8, 0xae, 0x60,
+        0xfb, 0xff, 0xc5, 0xfb, 0x10, 0x06, 0xc5, 0xfb, 0x10, 0x0b, 0xc5, 0xf0, 0x59, 0xc0, 0xc5, 0xf8,
+        0x13, 0x07, 0x48, 0x83, 0xc4, 0x30, 0x5b, 0x5f, 0x5e, 0xc3, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    ],
+};
+
+pub const MAP_CURSOR_PX_TO_UI_OFF: usize = 0x12;
+
+/// `+0x2324701..+0x2324725` inside `FUN_1423246d0`: writes `m_cursorX/+0x140`
+/// and `m_cursorY/+0x144` via `FUN_1423247b0`. Patched to convert physical
+/// `[rbx]` into `fwuiSafeZone`-local coordinates before publishing to the UI.
+pub const MAP_CURSOR_SET_UI: Site = Site {
+    at: 0x2324701,
+    what: "pause-map cursor UI binding transform",
+    bytes: &[
+        0xc5, 0xfa, 0x10, 0x0b, // vmovss xmm1, [rbx]
+        0x48, 0x8d, 0xb7, 0x40, 0x01, 0x00, 0x00, // lea rsi, [rdi+0x140]
+        0x48, 0x89, 0xf1, // mov rcx, rsi
+        0xe8, 0x9c, 0x00, 0x00, 0x00, // call +0x23247b0
+        0xc5, 0xfa, 0x10, 0x4b, 0x04, // vmovss xmm1, [rbx+4]
+        0x48, 0x8d, 0x8f, 0x44, 0x01, 0x00, 0x00, // lea rcx, [rdi+0x144]
+        0xe8, 0x8b, 0x00, 0x00, 0x00, // call +0x23247b0
+    ],
+};
+
+/// `+0x232474a` inside `FUN_1423246d0`: passes cursor position to
+/// `FUN_142a7ebe0` (`map + 0x19a48`). Changed from `[rsi]` (UI coords) to
+/// `[rbx]` (physical pixels already on the stack).
+pub const MAP_CURSOR_PASS_PHYS: Site = Site {
+    at: 0x232474a,
+    what: "pause-map cursor physical handoff to map instance",
+    bytes: &[0xc5, 0xfb, 0x10, 0x06], // vmovsd xmm0, [rsi]
+};
+
+/// `+0x23240fa` inside `FUN_1423240d0`: reads cursor position for blip click /
+/// pan start. Patched to compute physical `[rdi + 0xa8] * (W, H)`.
+pub const MAP_CURSOR_GET_PHYS: Site = Site {
+    at: 0x23240fa,
+    what: "pause-map cursor physical getter",
+    bytes: &[0xc5, 0xfb, 0x10, 0x87, 0x40, 0x01, 0x00, 0x00], // vmovsd xmm0, [rdi+0x140]
+};
+
+/// `+0x2324f1d` inside `FUN_142324f00`: reads cursor position for screen-to-
+/// world unproject (street/zone name, waypoint, marker). Patched to compute
+/// physical `[rdi + 0xa8] * (W, H)`.
+pub const MAP_CURSOR_UNPROJECT_PHYS: Site = Site {
+    at: 0x2324f1d,
+    what: "pause-map cursor physical unproject",
+    bytes: &[0xc5, 0xfb, 0x10, 0x87, 0x40, 0x01, 0x00, 0x00], // vmovsd xmm0, [rdi+0x140]
+};
+
+/// `+0x2322fec` inside `FUN_142322ea0`: reads cursor position for per-frame
+/// blip hover picking (`FUN_142324d50`). Patched to compute physical
+/// `[rsi + 0xa8] * (W, H)`.
+pub const MAP_CURSOR_HOVER_PHYS: Site = Site {
+    at: 0x2322fec,
+    what: "pause-map cursor physical hover",
+    bytes: &[0xc5, 0xfb, 0x10, 0x86, 0x40, 0x01, 0x00, 0x00], // vmovsd xmm0, [rsi+0x140]
+};
+
+/// Affine transform `(inv_scale, off_x, off_y)` mapping physical map pixel
+/// coordinates `(px, py)` into the centered `3840x2160` `fwuiSafeZone` local
+/// coordinates `(ux, uy) = (px * inv_scale + off_x, py * inv_scale + off_y)`
+/// bound to the pause-menu map center reticle.
+///
+/// Returns `None` when the transform is the identity (`3840x2160`).
+pub fn map_cursor_ui_transform(width: u32, height: u32) -> Option<(f32, f32, f32)> {
+    let scale = ui_scale_for_output(width, height).unwrap_or(1.0);
+    let inv_scale = 1.0f32 / scale;
+    let off_x = 1920.0 - (width as f32) * 0.5 * inv_scale;
+    let off_y = 1080.0 - (height as f32) * 0.5 * inv_scale;
+    if (inv_scale - 1.0).abs() <= 1e-4 && off_x.abs() <= 1e-2 && off_y.abs() <= 1e-2 {
+        return None;
+    }
+    Some((inv_scale, off_x, off_y))
+}
+
+/// Code for [`MAP_CURSOR_NORM`] (`+0x2324330`, 80 bytes).
+pub fn map_cursor_norm_code(width: u32, height: u32) -> Vec<u8> {
+    let at = MAP_CURSOR_NORM.at;
+    let data_wh = at + MAP_CURSOR_DATA_WH_OFF;
+    let mut c = Vec::with_capacity(MAP_CURSOR_NORM.bytes.len());
+    // +0x00: FUN_142324330(rcx=this, rdx=out_norm) -> *rdx = *(rcx + 0xa8)
+    c.extend([0x48, 0x8b, 0x81, 0xa8, 0x00, 0x00, 0x00]); // mov rax, [rcx+0xa8]
+    c.extend([0x48, 0x89, 0x02]); // mov [rdx], rax
+    c.push(0xc3); // ret
+    assert_eq!(c.len(), MAP_CURSOR_RSI_HELPER_OFF);
+    // +0x0b: helper_rsi_phys: xmm0 = [rsi+0xa8] * (W, H)
+    c.extend([0xc5, 0xfb, 0x10, 0x86, 0xa8, 0x00, 0x00, 0x00]); // vmovsd xmm0, [rsi+0xa8]
+    c.extend([0xeb, 0x08]); // jmp +8 (skip helper_rdi_phys load)
+    assert_eq!(c.len(), MAP_CURSOR_RDI_HELPER_OFF);
+    // +0x15: helper_rdi_phys: xmm0 = [rdi+0xa8] * (W, H)
+    c.extend([0xc5, 0xfb, 0x10, 0x87, 0xa8, 0x00, 0x00, 0x00]); // vmovsd xmm0, [rdi+0xa8]
+    c.extend([0xc5, 0xf8, 0x59, 0x05]); // vmulps xmm0, xmm0, [rip+data_wh]
+    c.extend(rel(data_wh, at + c.len() + 4));
+    c.push(0xc3); // ret
+    assert!(c.len() <= MAP_CURSOR_DATA_WH_OFF);
+    c.resize(MAP_CURSOR_DATA_WH_OFF, 0xcc);
+    c.extend((width as f32).to_le_bytes());
+    c.extend((height as f32).to_le_bytes());
+    c.extend(0.0f32.to_le_bytes());
+    c.extend(0.0f32.to_le_bytes());
+    assert_eq!(c.len(), MAP_CURSOR_NORM.bytes.len());
+    c
+}
+
+/// Code for [`MAP_CURSOR_NORM_TO_PX`] (`+0x2324770`, 64 bytes) against the
+/// given `data_wh_target` (normally `MAP_CURSOR_NORM.at + MAP_CURSOR_DATA_WH_OFF`).
+pub fn map_cursor_norm_to_px_code_with_target(
+    inv_scale: f32,
+    off_x: f32,
+    off_y: f32,
+    data_wh_target: usize,
+) -> Vec<u8> {
+    let at = MAP_CURSOR_NORM_TO_PX.at;
+    let data_scale = at + 0x30;
+    let data_off = at + 0x38;
+    let mut c = Vec::with_capacity(MAP_CURSOR_NORM_TO_PX.bytes.len());
+    // +0x00: FUN_142324770(rcx, rdx=out_px, r8=in_norm) -> *rdx = *r8 * (W, H)
+    c.extend([0xc4, 0xc1, 0x7b, 0x10, 0x00]); // vmovsd xmm0, [r8]
+    c.extend([0xc5, 0xf8, 0x59, 0x05]); // vmulps xmm0, xmm0, [rip+data_wh_target]
+    c.extend(rel(data_wh_target, at + c.len() + 4));
+    c.extend([0xc5, 0xfb, 0x11, 0x02]); // vmovsd [rdx], xmm0
+    c.push(0xc3); // ret
+    assert_eq!(c.len(), MAP_CURSOR_PX_TO_UI_OFF);
+    // +0x12: helper_px_to_ui: [rbx-8] = [rbx] * inv_scale + (off_x, off_y), xmm1[0] = ux
+    c.extend([0xc5, 0xfb, 0x10, 0x0b]); // vmovsd xmm1, [rbx]
+    c.extend([0xc5, 0xf0, 0x59, 0x0d]); // vmulps xmm1, xmm1, [rip+data_scale]
+    c.extend(rel(data_scale, at + c.len() + 4));
+    c.extend([0xc5, 0xfb, 0x10, 0x15]); // vmovsd xmm2, [rip+data_off]
+    c.extend(rel(data_off, at + c.len() + 4));
+    c.extend([0xc5, 0xf0, 0x58, 0xca]); // vaddps xmm1, xmm1, xmm2
+    c.extend([0xc5, 0xfb, 0x11, 0x4b, 0xf8]); // vmovsd [rbx-8], xmm1
+    c.push(0xc3); // ret
+    assert_eq!(c.len(), 0x30);
+    c.extend(inv_scale.to_le_bytes());
+    c.extend(inv_scale.to_le_bytes());
+    c.extend(off_x.to_le_bytes());
+    c.extend(off_y.to_le_bytes());
+    assert_eq!(c.len(), MAP_CURSOR_NORM_TO_PX.bytes.len());
+    c
+}
+
+/// Code for [`MAP_CURSOR_NORM_TO_PX`] against the retail image's targets.
+pub fn map_cursor_norm_to_px_code(inv_scale: f32, off_x: f32, off_y: f32) -> Vec<u8> {
+    map_cursor_norm_to_px_code_with_target(inv_scale, off_x, off_y, MAP_CURSOR_NORM.at + MAP_CURSOR_DATA_WH_OFF)
+}
+
+/// Code for [`MAP_CURSOR_SET_UI`] (`+0x2324701`, 36 bytes) with custom targets.
+pub fn map_cursor_set_ui_code_with_targets(px_to_ui_target: usize, set_prop_target: usize) -> Vec<u8> {
+    let at = MAP_CURSOR_SET_UI.at;
+    let mut c = Vec::with_capacity(MAP_CURSOR_SET_UI.bytes.len());
+    c.push(0xe8); // call helper_px_to_ui
+    c.extend(rel(px_to_ui_target, at + c.len() + 4));
+    c.extend([0x48, 0x8d, 0xb7, 0x40, 0x01, 0x00, 0x00]); // lea rsi, [rdi+0x140]
+    c.extend([0x48, 0x89, 0xf1]); // mov rcx, rsi
+    c.push(0xe8); // call FUN_1423247b0 (m_cursorX)
+    c.extend(rel(set_prop_target, at + c.len() + 4));
+    c.extend([0xc5, 0xfa, 0x10, 0x4b, 0xfc]); // vmovss xmm1, [rbx-4]
+    c.extend([0x48, 0x8d, 0x4e, 0x04]); // lea rcx, [rsi+4]
+    c.push(0xe8); // call FUN_1423247b0 (m_cursorY)
+    c.extend(rel(set_prop_target, at + c.len() + 4));
+    assert!(c.len() <= MAP_CURSOR_SET_UI.bytes.len());
+    c.resize(MAP_CURSOR_SET_UI.bytes.len(), 0x90);
+    c
+}
+
+/// Code for [`MAP_CURSOR_SET_UI`] against the retail image's targets.
+pub fn map_cursor_set_ui_code() -> Vec<u8> {
+    map_cursor_set_ui_code_with_targets(MAP_CURSOR_NORM_TO_PX.at + MAP_CURSOR_PX_TO_UI_OFF, MAP_CURSOR_SET_PROP)
+}
+
+/// Code for [`MAP_CURSOR_PASS_PHYS`]: `vmovsd xmm0, qword ptr [rbx]`.
+pub fn map_cursor_pass_phys_code() -> Vec<u8> {
+    vec![0xc5, 0xfb, 0x10, 0x03]
+}
+
+/// 8-byte `call target ; nop ; nop ; nop` patch for the physical cursor readers.
+pub fn map_cursor_call_phys_code(site_at: usize, helper_target: usize) -> Vec<u8> {
+    let mut c = Vec::with_capacity(8);
+    c.push(0xe8);
+    c.extend(rel(helper_target, site_at + 5));
+    c.extend([0x90, 0x90, 0x90]);
+    c
+}
+
 /// The title's own upscaler, its method +0x28f1e70: `mov dword [rcx+90h],
 /// 2/3` (the scale +0x7e9440 renders at).
 pub const OWN_SCALE: Site = Site {
@@ -750,6 +975,32 @@ pub unsafe fn apply_asked(base: usize, size: usize, allow_upscaler_override: boo
                 }
             } else {
                 tracing::warn!("resolution: skipping UI scale patches (one or more fwui root sites differ)");
+            }
+        }
+        if let Some((inv_scale, off_x, off_y)) = map_cursor_ui_transform(w, h) {
+            // SAFETY: caller guarantees the image of `size` bytes at `base` is mapped.
+            let map_ok = unsafe {
+                matches(base, size, &MAP_CURSOR_NORM) == Patched::Done
+                    && matches(base, size, &MAP_CURSOR_NORM_TO_PX) == Patched::Done
+                    && matches(base, size, &MAP_CURSOR_SET_UI) == Patched::Done
+                    && matches(base, size, &MAP_CURSOR_PASS_PHYS) == Patched::Done
+                    && matches(base, size, &MAP_CURSOR_GET_PHYS) == Patched::Done
+                    && matches(base, size, &MAP_CURSOR_UNPROJECT_PHYS) == Patched::Done
+                    && matches(base, size, &MAP_CURSOR_HOVER_PHYS) == Patched::Done
+            };
+            if map_ok {
+                let label = format!("{w}x{h} (inv={inv_scale:.4}, off=({off_x:.1},{off_y:.1}))");
+                let rdi_helper = MAP_CURSOR_NORM.at + MAP_CURSOR_RDI_HELPER_OFF;
+                let rsi_helper = MAP_CURSOR_NORM.at + MAP_CURSOR_RSI_HELPER_OFF;
+                asked.push((&MAP_CURSOR_NORM, map_cursor_norm_code(w, h), label.clone()));
+                asked.push((&MAP_CURSOR_NORM_TO_PX, map_cursor_norm_to_px_code(inv_scale, off_x, off_y), label.clone()));
+                asked.push((&MAP_CURSOR_SET_UI, map_cursor_set_ui_code(), label.clone()));
+                asked.push((&MAP_CURSOR_PASS_PHYS, map_cursor_pass_phys_code(), label.clone()));
+                asked.push((&MAP_CURSOR_GET_PHYS, map_cursor_call_phys_code(MAP_CURSOR_GET_PHYS.at, rdi_helper), label.clone()));
+                asked.push((&MAP_CURSOR_UNPROJECT_PHYS, map_cursor_call_phys_code(MAP_CURSOR_UNPROJECT_PHYS.at, rdi_helper), label.clone()));
+                asked.push((&MAP_CURSOR_HOVER_PHYS, map_cursor_call_phys_code(MAP_CURSOR_HOVER_PHYS.at, rsi_helper), label));
+            } else {
+                tracing::warn!("resolution: skipping pause-map cursor patches (one or more sites differ)");
             }
         }
     }
@@ -1184,6 +1435,172 @@ mod tests {
             let far = Site { at: 0xffa, what: "test", bytes: OWN_SCALE.bytes };
             assert!(matches!(write(place as usize, 0x1000, &far, &own_scale_code(0.5)), Patched::Failed(_)));
             VirtualFree(place.cast(), 0, MEM_RELEASE);
+        }
+    }
+
+    #[test]
+    fn map_cursor_transform_and_site_targets_match() {
+        assert_eq!(map_cursor_ui_transform(3840, 2160), None);
+        let approx = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        // 5120x2160 (21:9 5K2K): scale=1, off=(-640, 0).
+        let (inv, ox, oy) = map_cursor_ui_transform(5120, 2160).unwrap();
+        assert!(approx(inv, 1.0) && approx(ox, -640.0) && approx(oy, 0.0));
+        // 3440x1440 (21:9): scale=2/3, inv=1.5, off=(-660, 0).
+        let (inv, ox, oy) = map_cursor_ui_transform(3440, 1440).unwrap();
+        assert!(approx(inv, 1.5) && approx(ox, -660.0) && approx(oy, 0.0));
+        // 1920x1080 (16:9): scale=0.5, inv=2.0, off=(0, 0).
+        let (inv, ox, oy) = map_cursor_ui_transform(1920, 1080).unwrap();
+        assert!(approx(inv, 2.0) && approx(ox, 0.0) && approx(oy, 0.0));
+        // 2560x1600 (16:10): scale=2/3, inv=1.5, off=(0, -120).
+        let (inv, ox, oy) = map_cursor_ui_transform(2560, 1600).unwrap();
+        assert!(approx(inv, 1.5) && approx(ox, 0.0) && approx(oy, -120.0));
+        // 5120x1440 (32:9): scale=2/3, inv=1.5, off=(-1920, 0).
+        let (inv, ox, oy) = map_cursor_ui_transform(5120, 1440).unwrap();
+        assert!(approx(inv, 1.5) && approx(ox, -1920.0) && approx(oy, 0.0));
+
+        // Verify exact byte lengths and RIP-relative call targets against retail offsets.
+        let norm = map_cursor_norm_code(5120, 2160);
+        assert_eq!(norm.len(), MAP_CURSOR_NORM.bytes.len());
+        let to_px = map_cursor_norm_to_px_code(1.0, -640.0, 0.0);
+        assert_eq!(to_px.len(), MAP_CURSOR_NORM_TO_PX.bytes.len());
+        let set_ui = map_cursor_set_ui_code();
+        assert_eq!(set_ui.len(), MAP_CURSOR_SET_UI.bytes.len());
+        let rel_target = |site_at: usize, buf: &[u8], op_end: usize| {
+            (site_at + op_end) as i64 + i64::from(i32::from_le_bytes(buf[op_end - 4..op_end].try_into().unwrap()))
+        };
+        // First call in MAP_CURSOR_SET_UI -> helper_px_to_ui; second & third -> MAP_CURSOR_SET_PROP.
+        assert_eq!(set_ui[0], 0xe8);
+        assert_eq!(rel_target(MAP_CURSOR_SET_UI.at, &set_ui, 5), (MAP_CURSOR_NORM_TO_PX.at + MAP_CURSOR_PX_TO_UI_OFF) as i64);
+        assert_eq!(set_ui[15], 0xe8);
+        assert_eq!(rel_target(MAP_CURSOR_SET_UI.at, &set_ui, 20), MAP_CURSOR_SET_PROP as i64);
+        assert_eq!(set_ui[29], 0xe8);
+        assert_eq!(rel_target(MAP_CURSOR_SET_UI.at, &set_ui, 34), MAP_CURSOR_SET_PROP as i64);
+        assert_eq!(map_cursor_pass_phys_code(), [0xc5, 0xfb, 0x10, 0x03]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn map_cursor_patches_execute_correctly() {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc, VirtualFree};
+
+        // SAFETY: allocates a single RWX page reproducing the exact relative offsets
+        // between MAP_CURSOR_NORM (+0x000), MAP_CURSOR_SET_UI (+0x3d1),
+        // MAP_CURSOR_NORM_TO_PX (+0x440), and a mock MAP_CURSOR_SET_PROP (+0x480),
+        // then executes every patched routine across ultrawide, 16:9, and 16:10 modes.
+        unsafe {
+            let page = VirtualAlloc(std::ptr::null(), 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
+            assert!(!page.is_null());
+
+            const BASE_IMG: usize = MAP_CURSOR_NORM.at; // 0x2324330
+            const NORM_OFF: usize = 0x000;
+            const SET_UI_OFF: usize = MAP_CURSOR_SET_UI.at - BASE_IMG; // 0x3d1
+            const NORM_TO_PX_OFF: usize = MAP_CURSOR_NORM_TO_PX.at - BASE_IMG; // 0x440
+            const SET_PROP_OFF: usize = MAP_CURSOR_SET_PROP - BASE_IMG; // 0x480
+            const HARNESS_SET_UI_OFF: usize = 0x600;
+            const HARNESS_RDI_OFF: usize = 0x680;
+            const HARNESS_RSI_OFF: usize = 0x700;
+
+            // Mock FUN_1423247b0(rcx: *mut f32, xmm1: f32): writes *rcx = xmm1; ret.
+            let mock_set_prop: [u8; 5] = [0xc5, 0xfa, 0x11, 0x09, 0xc3]; // vmovss [rcx], xmm1 ; ret
+            std::ptr::copy_nonoverlapping(mock_set_prop.as_ptr(), page.add(SET_PROP_OFF), mock_set_prop.len());
+
+            // Harness for SET_UI: fn(controller: *mut u8, stack_pair: *mut [f32; 4])
+            // Sets rdi = rcx, rbx = rdx + 8 (so [rbx] = phys (px, py) and [rbx-8] = scratch),
+            // runs MAP_CURSOR_SET_UI inline, restores rbx/rsi/rdi and returns.
+            let mut h_set = Vec::new();
+            h_set.extend([0x53, 0x56, 0x57, 0x48, 0x83, 0xec, 0x20]); // push rbx,rsi,rdi ; sub rsp, 0x20
+            h_set.extend([0x48, 0x89, 0xcf]); // mov rdi, rcx
+            h_set.extend([0x48, 0x8d, 0x5a, 0x08]); // lea rbx, [rdx+8]
+            let call_site = HARNESS_SET_UI_OFF + h_set.len();
+            // Jump into SET_UI block? SET_UI doesn't `ret`, so put a tiny wrapper or copy SET_UI inline!
+            // Better: run SET_UI directly at SET_UI_OFF by appending epilogue right after SET_UI_OFF + 36!
+            h_set.push(0xe9); // jmp SET_UI_OFF
+            h_set.extend(rel(SET_UI_OFF, call_site + 5));
+            std::ptr::copy_nonoverlapping(h_set.as_ptr(), page.add(HARNESS_SET_UI_OFF), h_set.len());
+            let set_ui_epilogue: [u8; 8] = [0x48, 0x83, 0xc4, 0x20, 0x5f, 0x5e, 0x5b, 0xc3];
+            std::ptr::copy_nonoverlapping(
+                set_ui_epilogue.as_ptr(),
+                page.add(SET_UI_OFF + MAP_CURSOR_SET_UI.bytes.len()),
+                set_ui_epilogue.len(),
+            );
+
+            // Harness for helper_rdi_phys: fn(controller: *const u8, out_px: *mut [f32; 2])
+            let mut h_rdi = Vec::new();
+            h_rdi.extend([0x57, 0x48, 0x83, 0xec, 0x20]); // push rdi ; sub rsp, 0x20
+            h_rdi.extend([0x48, 0x89, 0xcf]); // mov rdi, rcx
+            let c_rdi = HARNESS_RDI_OFF + h_rdi.len();
+            h_rdi.push(0xe8); // call helper_rdi_phys
+            h_rdi.extend(rel(NORM_OFF + MAP_CURSOR_RDI_HELPER_OFF, c_rdi + 5));
+            h_rdi.extend([0xc5, 0xfb, 0x11, 0x02]); // vmovsd [rdx], xmm0
+            h_rdi.extend([0x48, 0x83, 0xc4, 0x20, 0x5f, 0xc3]); // add rsp, 0x20 ; pop rdi ; ret
+            std::ptr::copy_nonoverlapping(h_rdi.as_ptr(), page.add(HARNESS_RDI_OFF), h_rdi.len());
+
+            // Harness for helper_rsi_phys: fn(controller: *const u8, out_px: *mut [f32; 2])
+            let mut h_rsi = Vec::new();
+            h_rsi.extend([0x56, 0x48, 0x83, 0xec, 0x20]); // push rsi ; sub rsp, 0x20
+            h_rsi.extend([0x48, 0x89, 0xce]); // mov rsi, rcx
+            let c_rsi = HARNESS_RSI_OFF + h_rsi.len();
+            h_rsi.push(0xe8); // call helper_rsi_phys
+            h_rsi.extend(rel(NORM_OFF + MAP_CURSOR_RSI_HELPER_OFF, c_rsi + 5));
+            h_rsi.extend([0xc5, 0xfb, 0x11, 0x02]); // vmovsd [rdx], xmm0
+            h_rsi.extend([0x48, 0x83, 0xc4, 0x20, 0x5e, 0xc3]); // add rsp, 0x20 ; pop rsi ; ret
+            std::ptr::copy_nonoverlapping(h_rsi.as_ptr(), page.add(HARNESS_RSI_OFF), h_rsi.len());
+
+            let fn_norm: extern "C" fn(*const u8, *mut [f32; 2]) = std::mem::transmute(page.add(NORM_OFF));
+            let fn_norm_to_px: extern "C" fn(usize, *mut [f32; 2], *const [f32; 2]) =
+                std::mem::transmute(page.add(NORM_TO_PX_OFF));
+            let fn_set_ui: extern "C" fn(*mut u8, *mut [f32; 4]) = std::mem::transmute(page.add(HARNESS_SET_UI_OFF));
+            let fn_rdi: extern "C" fn(*const u8, *mut [f32; 2]) = std::mem::transmute(page.add(HARNESS_RDI_OFF));
+            let fn_rsi: extern "C" fn(*const u8, *mut [f32; 2]) = std::mem::transmute(page.add(HARNESS_RSI_OFF));
+
+            let approx = |a: f32, b: f32| (a - b).abs() < 1e-2;
+            let cases = [
+                (5120u32, 2160u32, [0.5f32, 0.5], [2560.0f32, 1080.0], [1920.0f32, 1080.0]),
+                (5120, 2160, [0.25, 0.75], [1280.0, 1620.0], [640.0, 1620.0]),
+                (3440, 1440, [0.5, 0.5], [1720.0, 720.0], [1920.0, 1080.0]),
+                (1920, 1080, [0.5, 0.5], [960.0, 540.0], [1920.0, 1080.0]),
+                (2560, 1600, [0.5, 0.5], [1280.0, 800.0], [1920.0, 1080.0]),
+                (5120, 1440, [0.5, 0.5], [2560.0, 720.0], [1920.0, 1080.0]),
+            ];
+            for (w, h, norm_in, expected_px, expected_ui) in cases {
+                let (inv_s, ox, oy) = map_cursor_ui_transform(w, h).unwrap();
+                let norm_bytes = map_cursor_norm_code(w, h);
+                let to_px_bytes = map_cursor_norm_to_px_code(inv_s, ox, oy);
+                let set_ui_bytes = map_cursor_set_ui_code();
+                std::ptr::copy_nonoverlapping(norm_bytes.as_ptr(), page.add(NORM_OFF), norm_bytes.len());
+                std::ptr::copy_nonoverlapping(to_px_bytes.as_ptr(), page.add(NORM_TO_PX_OFF), to_px_bytes.len());
+                std::ptr::copy_nonoverlapping(set_ui_bytes.as_ptr(), page.add(SET_UI_OFF), set_ui_bytes.len());
+
+                let mut controller = [0u8; 0x180];
+                controller[0xa8..0xac].copy_from_slice(&norm_in[0].to_le_bytes());
+                controller[0xac..0xb0].copy_from_slice(&norm_in[1].to_le_bytes());
+
+                let mut out_norm = [0.0f32; 2];
+                fn_norm(controller.as_ptr(), &mut out_norm);
+                assert_eq!(out_norm, norm_in);
+
+                let mut out_px = [0.0f32; 2];
+                fn_norm_to_px(0, &mut out_px, &norm_in);
+                assert!(approx(out_px[0], expected_px[0]) && approx(out_px[1], expected_px[1]));
+
+                let mut stack_buf = [0.0f32, 0.0, out_px[0], out_px[1]];
+                fn_set_ui(controller.as_mut_ptr(), &mut stack_buf);
+                let ui_x = f32::from_le_bytes(controller[0x140..0x144].try_into().unwrap());
+                let ui_y = f32::from_le_bytes(controller[0x144..0x148].try_into().unwrap());
+                assert!(approx(ui_x, expected_ui[0]) && approx(ui_y, expected_ui[1]), "{w}x{h}: ui=({ui_x},{ui_y}) expected={expected_ui:?}");
+                // Physical [rbx] must remain intact for MAP_CURSOR_PASS_PHYS.
+                assert!(approx(stack_buf[2], expected_px[0]) && approx(stack_buf[3], expected_px[1]));
+
+                let mut rdi_px = [0.0f32; 2];
+                fn_rdi(controller.as_ptr(), &mut rdi_px);
+                assert!(approx(rdi_px[0], expected_px[0]) && approx(rdi_px[1], expected_px[1]));
+
+                let mut rsi_px = [0.0f32; 2];
+                fn_rsi(controller.as_ptr(), &mut rsi_px);
+                assert!(approx(rsi_px[0], expected_px[0]) && approx(rsi_px[1], expected_px[1]));
+            }
+
+            VirtualFree(page.cast(), 0, MEM_RELEASE);
         }
     }
 }
