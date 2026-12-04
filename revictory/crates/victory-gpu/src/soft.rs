@@ -693,6 +693,13 @@ pub fn soft_told() -> bool {
 /// many writes are under way, and their bits.
 static COMING: std::sync::Mutex<std::collections::BTreeMap<usize, u32>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 static COMING_BITS: Bits = Bits::new();
+/// Monotonic counter incremented on every [`title_memory_coming`] call so
+/// texture readers can detect a DirectStorage write that started and finished
+/// during a read without taking a lock on the common path.
+static COMING_SEQ: AtomicU64 = AtomicU64::new(0);
+/// Recent `(first_page, last_page, seq)` spans started by [`title_memory_coming`].
+static COMING_RECENT: std::sync::Mutex<([(usize, usize, u64); 64], usize)> =
+    std::sync::Mutex::new(([(0, 0, 0); 64], 0));
 
 /// Bytes are being written into title memory until this goes
 /// ([`title_memory_coming`]).
@@ -710,11 +717,20 @@ pub fn title_memory_coming(ranges: &[(usize, usize)]) -> Coming {
         .filter(|r| r.1 > 0)
         .map(|&(at, len)| (at / PAGE, at.saturating_add(len).div_ceil(PAGE)))
         .collect();
-    let mut coming = COMING.lock().unwrap_or_else(|e| e.into_inner());
-    for &(first, last) in &ranges {
-        for page in first..last {
-            *coming.entry(page).or_default() += 1;
-            COMING_BITS.set(page, true);
+    if !ranges.is_empty() {
+        let mut coming = COMING.lock().unwrap_or_else(|e| e.into_inner());
+        for &(first, last) in &ranges {
+            for page in first..last {
+                *coming.entry(page).or_default() += 1;
+                COMING_BITS.set(page, true);
+            }
+        }
+        let seq = COMING_SEQ.fetch_add(1, Ordering::AcqRel) + 1;
+        let mut recent = COMING_RECENT.lock().unwrap_or_else(|e| e.into_inner());
+        for &(first, last) in &ranges {
+            let slot = recent.1;
+            recent.0[slot] = (first, last, seq);
+            recent.1 = (slot + 1) & 63;
         }
     }
     Coming(ranges)
@@ -742,6 +758,29 @@ pub(crate) fn coming(start: usize, end: usize) -> bool {
     COMING_BITS.any_in(start / PAGE, end.div_ceil(PAGE))
 }
 
+/// Snapshot of [`COMING_SEQ`] before reading title memory for a texture upload.
+pub(crate) fn coming_seq() -> u64 {
+    COMING_SEQ.load(Ordering::Acquire)
+}
+
+/// Whether bytes are currently coming into `[start, end)` or began coming into
+/// any page of `[start, end)` after `before` ([`coming_seq`]).
+pub(crate) fn coming_since(start: usize, end: usize, before: u64) -> bool {
+    let (first, last) = (start / PAGE, end.div_ceil(PAGE));
+    if COMING_BITS.any_in(first, last) {
+        return true;
+    }
+    let now = COMING_SEQ.load(Ordering::Acquire);
+    if now == before {
+        return false;
+    }
+    if now.saturating_sub(before) > 64 {
+        return true;
+    }
+    let recent = COMING_RECENT.lock().unwrap_or_else(|e| e.into_inner());
+    recent.0.iter().any(|&(f, l, seq)| seq > before && f < last && l > first)
+}
+
 /// Since the start: uploads of textures that read their memory while bytes
 /// were coming into pages of it, and looks of the texture pass that waited for
 /// that (`VICTORY_COMING_WAITS`).
@@ -761,16 +800,11 @@ pub(crate) fn read_coming(at: usize, len: usize) {
     }
 }
 
-/// Whether the texture pass leaves a texture whose memory bytes are coming into
-/// for a later look, half a second at most, as one not all mapped
-/// (`VICTORY_COMING_WAITS=1`; off).
+/// Whether the texture pass and upload refresh defer a texture whose memory
+/// bytes are actively coming in from DirectStorage (`VICTORY_COMING_WAITS`;
+/// on by default, `0` turns it off).
 pub(crate) fn coming_waits() -> bool {
-    #[cfg(feature = "diagnostics")]
-    if let Some(on) = crate::ab::pick("VICTORY_COMING_WAITS") {
-        return on;
-    }
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| crate::switch::on("VICTORY_COMING_WAITS"))
+    crate::toggled!("VICTORY_COMING_WAITS")
 }
 
 /// A fault had the runtime map `[at, at + len)` (whole pages), a view of
@@ -2858,5 +2892,27 @@ mod tests {
             CloseHandle(section);
             VirtualFree(heap as *mut _, 0, MEM_RELEASE);
         }
+    }
+
+    #[test]
+    fn coming_since_catches_in_flight_and_completed_overlapping_writes() {
+        let base = 0x7_0000_0000usize;
+        let other = 0x7_1000_0000usize;
+        let before = coming_seq();
+        assert!(!coming_since(base, base + PAGE, before));
+
+        // Overlapping write that starts and finishes before `coming_since` checks.
+        let guard = title_memory_coming(&[(base, PAGE)]);
+        assert!(coming(base, base + PAGE));
+        assert!(coming_since(base, base + PAGE, before));
+        assert!(!coming_since(other, other + PAGE, before));
+        drop(guard);
+
+        assert!(!coming(base, base + PAGE));
+        assert!(coming_since(base, base + PAGE, before), "must catch write that finished during read");
+        assert!(!coming_since(other, other + PAGE, before), "unrelated range must not false-trigger");
+
+        let after = coming_seq();
+        assert!(!coming_since(base, base + PAGE, after));
     }
 }

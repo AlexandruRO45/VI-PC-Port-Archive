@@ -3982,6 +3982,21 @@ pub(crate) fn default_view_kind(this: This) -> Option<(u32, u32)> {
     Some((d.format, default_view_dimension(d.dimension, d.depth_or_array_size, d.sample_count)?))
 }
 
+/// A texture's width and height (`None` for buffers).
+#[cfg(windows)]
+pub(crate) fn texture_size(this: This) -> Option<(u64, u32)> {
+    let (_, d) = texture_memory(this)?;
+    Some((d.width, d.height))
+}
+
+/// [`texture_size`] of a texture placed with the description `desc`.
+#[cfg(windows)]
+pub(crate) fn placed_size(desc: &[u32; 14]) -> Option<(u64, u32)> {
+    // SAFETY: 56 bytes in the description's layout (as `placed_bytes`).
+    let d = unsafe { desc.as_ptr().cast::<ResourceDesc>().read_unaligned() };
+    (d.dimension != BUFFER).then_some((d.width, d.height))
+}
+
 /// [`default_view_kind`]'s dimension of a resource of `dimension` (1D 2, 2D
 /// 3, 3D 4), `layers` deep, of `samples`.
 fn default_view_dimension(dimension: u32, layers: u16, samples: u32) -> Option<u32> {

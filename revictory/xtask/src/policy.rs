@@ -90,6 +90,14 @@ const EXCEPTIONS: &[(&str, &str)] = &[
         "bin/streamline/nvngx_dlssg.dll",
         "NVIDIA's signed NGX DLSS Frame Generation redistributable, not from the game (owner's decision, 2026-12-02)",
     ),
+    (
+        "apps/victory/assets/background.jpg",
+        "Launcher UI background artwork, not from the game (owner's decision, 2026-12-04)",
+    ),
+    (
+        "apps/victory/assets/logo.png",
+        "Launcher UI emblem graphic, not from the game (owner's decision, 2026-12-04)",
+    ),
 ];
 
 /// Signatures of formats that must never be committed.

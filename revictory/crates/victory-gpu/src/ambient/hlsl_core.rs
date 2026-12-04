@@ -23,8 +23,9 @@ pub(super) const SOURCE: &str = r#"
 #define BINS 32
 #define TITLE_AT 192
 // Where in `stats` the scale of the cells as they are now to the slow mean
-// is (`mean`, `gather`).
+// is (`mean`, `gather`), plus the interior-only scale (`INT_SCALE_AT`).
 #define SCALE_AT 200
+#define INT_SCALE_AT 204
 // The title's own light against the screen's from which on it is out of doors.
 #define OUT_FROM 0.1
 #define OUT_TO 0.25
@@ -37,6 +38,9 @@ pub(super) const SOURCE: &str = r#"
 // Stats slot storing the room's bright-bounce floor (90th-percentile cell RGB
 // capped conservatively so sunlit floor patches / lamps feed indoor bounce).
 #define BOUNCE_AT 224
+// Stats slot storing the interior-only temporal mean RGB + slowly decaying
+// window/daylight portal memory (`w`) so camera rotation never darkens rooms.
+#define INT_MEAN_AT 240
 
 cbuffer Set : register(b0) {
     float level; float constant; float strength; float radius;
@@ -185,67 +189,102 @@ void keep(uint3 at : SV_DispatchThreadID) {
 }
 
 groupshared uint gs_mbins[BINS];
+groupshared uint gs_ibins[BINS];
 groupshared float gs_mcap;
 groupshared float gs_mmed;
+groupshared float gs_int_cap;
 groupshared float4 gs_msum[64];
 groupshared float4 gs_mbsum[64];
+groupshared float4 gs_isum[64];
+groupshared uint4 gs_icnt[64];
 
 [RootSignature(RS)]
 [numthreads(64, 1, 1)]
 void mean(uint3 gtid : SV_GroupThreadID) {
     uint tid = gtid.x;
     bool robust = strength >= 0.0;
-    if (tid < BINS) gs_mbins[tid] = 0u;
+    if (tid < BINS) {
+        gs_mbins[tid] = 0u;
+        gs_ibins[tid] = 0u;
+    }
     GroupMemoryBarrierWithGroupSync();
     for (uint i = tid; i < CELLS; i += 64u) {
+        uint oct = octave(energy(cells[i].rgb));
         uint ig;
-        InterlockedAdd(gs_mbins[octave(energy(cells[i].rgb))], 1u, ig);
+        InterlockedAdd(gs_mbins[oct], 1u, ig);
+        float4 prev_p = cells[CELLS + 1 + i];
+        if (robust && prev_p.w < 0.0 && prev_p.z <= 900.0) {
+            InterlockedAdd(gs_ibins[oct], 1u, ig);
+        }
     }
     GroupMemoryBarrierWithGroupSync();
     if (tid == 0u) {
         uint bins[BINS];
-        for (uint o = 0u; o < BINS; o++) bins[o] = gs_mbins[o];
+        uint ibins[BINS];
+        for (uint o = 0u; o < BINS; o++) {
+            bins[o] = gs_mbins[o];
+            ibins[o] = gs_ibins[o];
+        }
         float med = quantile(bins, 0.5);
         float p90 = quantile(bins, 0.9);
         gs_mmed = med;
         gs_mcap = robust ? max(max(p90, 4.0 * med), 1e-6) : 3.4e38;
+        float imed = quantile(ibins, 0.5);
+        float ip90 = quantile(ibins, 0.9);
+        gs_int_cap = max(max(ip90, 3.0 * imed), 0.04);
     }
     GroupMemoryBarrierWithGroupSync();
     float cap = gs_mcap;
+    float int_cap = gs_int_cap;
     float3 sum = 0;
     float wsum = 0;
     float3 bsum = 0;
     float bwsum = 0;
+    float3 isum = 0;
+    float iwsum = 0;
+    uint3 cnts = uint3(0u, 0u, 0u);
     for (uint j = tid; j < CELLS; j += 64u) {
         float3 c = cells[j].rgb;
         float l = energy(c);
-        float k = l > cap ? cap / l : 1.0;
-        cells[j] = float4(c * k, 1.0 / k);
-        float z_prev = cells[CELLS + 1 + j].z;
+        float4 prev_p = cells[CELLS + 1 + j];
+        float z_prev = prev_p.z;
         bool is_sky = robust && z_prev > 900.0;
+        bool is_int = robust && prev_p.w < 0.0 && !is_sky;
+        float cell_cap = is_int ? int_cap : cap;
+        float k = l > cell_cap ? cell_cap / l : 1.0;
+        cells[j] = float4(c * k, 1.0 / k);
         // Down-weight sky cells strongly so a bright blue window never tints
-        // the indoor room mean.
+        // the room mean.
         float w = is_sky ? 0.05 : 1.0;
         sum += c * k * w;
         wsum += w;
-        // Track a warm/neutral indoor multi-bounce estimate from non-sky
-        // surfaces (including sunlit floor patches and lit walls).
+        if (is_int) {
+            isum += c * k;
+            iwsum += 1.0;
+            cnts.x += 1u;
+        } else if (is_sky) {
+            cnts.z += 1u;
+        } else if (z_prev > 0.05) {
+            cnts.y += 1u;
+        }
+        // Track a warm/neutral multi-bounce estimate from non-sky surfaces.
         if (!is_sky && z_prev > 0.05) {
-            // Softly compress very blue sky-reflected patches so they don't
-            // bias the multi-bounce color blue.
-            float3 bc = c * min(1.0, (cap * 2.5) / max(l, 1e-6));
-            float bw = 1.0;
-            bsum += bc * bw;
-            bwsum += bw;
+            float3 bc = c * min(1.0, (cell_cap * 2.5) / max(l, 1e-6));
+            bsum += bc;
+            bwsum += 1.0;
         }
     }
     gs_msum[tid] = float4(sum, wsum);
     gs_mbsum[tid] = float4(bsum, bwsum);
+    gs_isum[tid] = float4(isum, iwsum);
+    gs_icnt[tid] = uint4(cnts, 0u);
     GroupMemoryBarrierWithGroupSync();
     for (uint stride = 32u; stride > 0u; stride >>= 1u) {
         if (tid < stride) {
             gs_msum[tid] += gs_msum[tid + stride];
             gs_mbsum[tid] += gs_mbsum[tid + stride];
+            gs_isum[tid] += gs_isum[tid + stride];
+            gs_icnt[tid] += gs_icnt[tid + stride];
         }
         GroupMemoryBarrierWithGroupSync();
     }
@@ -253,14 +292,56 @@ void mean(uint3 gtid : SV_GroupThreadID) {
     float4 tot = gs_msum[0];
     float4 was = cells[CELLS];
     float3 now = tot.rgb / max(tot.a, 1.0);
+    uint int_cnt = gs_icnt[0].x;
+    uint ext_cnt = gs_icnt[0].y;
+    uint sky_cnt = gs_icnt[0].z;
+    bool in_room = robust && int_cnt >= (CELLS / 8u);
     float a = max(dot(now, LUMA), 1e-5), b = max(dot(was.rgb, LUMA), 1e-5);
-    bool jumped = jump > 0.0 && max(a / b, b / a) > jump;
+    float eff_jump = in_room && jump > 0.0 ? max(jump, 12.0) : jump;
+    bool jumped = eff_jump > 0.0 && max(a / b, b / a) > eff_jump;
     float share = robust && a > b ? 1.0 - pow(1.0 - follow, 0.25) : follow;
     float age = was.a > 0.0 && !jumped ? was.a + dt : 0.001;
     float3 slow = was.a > 0.0 ? lerp(was.rgb, now, jumped ? 1.0 : share) : now;
     cells[CELLS] = float4(slow, age);
-    stats.Store(SCALE_AT, asuint(robust ? min(1.0, max(dot(slow, LUMA), 1e-9) / a) : 1.0));
-    float3 bounce = gs_mbsum[0].a > 1.0 ? (gs_mbsum[0].rgb / gs_mbsum[0].a) : slow;
+    float gscale = robust ? min(1.0, max(dot(slow, LUMA), 1e-9) / a) : 1.0;
+    if (in_room) gscale = max(gscale, 0.35);
+    stats.Store(SCALE_AT, asuint(gscale));
+
+    // Separate interior-only temporal mean (`INT_MEAN_AT`) + slowly decaying
+    // window/portal visibility memory (`w`) so turning toward or away from a
+    // sunlit window never swings indoor room brightness.
+    float4 prev_im = asfloat(stats.Load4(INT_MEAN_AT));
+    float prev_il = dot(prev_im.rgb, LUMA);
+    float step_dt = clamp(dt > 0.0 ? dt : 0.016, 0.001, 0.1);
+    float frame_portal = saturate(float(ext_cnt + sky_cnt) / (0.08 * float(CELLS)));
+    float3 slow_int = prev_im.rgb;
+    float wmem = prev_im.a;
+    float int_scale = 1.0;
+    if (int_cnt >= 64u) {
+        float3 now_int = gs_isum[0].rgb / max(gs_isum[0].a, 1.0);
+        float ai = max(dot(now_int, LUMA), 1e-5);
+        float bi = max(prev_il, 1e-5);
+        bool init_int = prev_il <= 1e-6;
+        bool cut_int = !init_int && max(ai / bi, bi / ai) > 16.0;
+        float tau = ai > bi ? 0.45 : 2.0;
+        float alpha_i = (init_int || cut_int) ? 1.0 : saturate(1.0 - exp(-step_dt / tau));
+        slow_int = lerp(prev_im.rgb, now_int, alpha_i);
+        float wtau = frame_portal > prev_im.a ? 0.35 : 12.0;
+        wmem = init_int ? frame_portal : lerp(prev_im.a, frame_portal, saturate(1.0 - exp(-step_dt / wtau)));
+        int_scale = clamp(max(dot(slow_int, LUMA), 1e-5) / ai, 0.55, 1.45);
+    } else {
+        float3 seed = min(now, 0.35);
+        float alpha_o = prev_il <= 1e-6 ? 1.0 : saturate(1.0 - exp(-step_dt / 1.5));
+        slow_int = lerp(prev_im.rgb, seed, alpha_o);
+        wmem = lerp(prev_im.a, 1.0, saturate(1.0 - exp(-step_dt / 0.5)));
+        int_scale = 1.0;
+    }
+    stats.Store4(INT_MEAN_AT, asuint(float4(slow_int, wmem)));
+    stats.Store(INT_SCALE_AT, asuint(int_scale));
+
+    float3 bounce = (int_cnt >= 64u)
+        ? slow_int
+        : (gs_mbsum[0].a > 1.0 ? (gs_mbsum[0].rgb / gs_mbsum[0].a) : slow);
     float4 prev_b = asfloat(stats.Load4(BOUNCE_AT));
     float3 smooth_b = prev_b.a > 0.0 ? lerp(prev_b.rgb, bounce, jumped ? 1.0 : share) : bounce;
     stats.Store4(BOUNCE_AT, asuint(float4(smooth_b, 1.0)));
@@ -304,7 +385,7 @@ void gather(uint3 at : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
                 float inv_dr = rcp(dd + r2);
                 bool is_sky = c.z > 900.0;
                 float3 L = cell.rgb * (1.0 + min(max(cell.a - 1.0, 0.0), 4.0) * (r2 * inv_dr));
-                float w_raw = c.w * inv_dr;
+                float w_raw = abs(c.w) * inv_dr;
                 // Strongly suppress distant sky cells in the room bounce SH so
                 // a bright doorway/window never turns indoor walls sky-blue.
                 float w = is_sky ? (w_raw * 0.04) : w_raw;

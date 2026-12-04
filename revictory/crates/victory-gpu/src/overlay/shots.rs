@@ -202,7 +202,8 @@ fn every_tab_is_drawn_and_written() {
         let front = egui::Context::default();
         ui::apply_style(&front);
         front.style_mut(|s| s.animation_time = 0.0);
-        let mut state = MenuState { tab, ..Default::default() };
+        let mut state = MenuState::default();
+        state.tab = tab;
         if tab == Tab::Graphics {
             state.title_edits.push(("directionalShadowQuality", 3));
         }

@@ -648,6 +648,8 @@ struct Pass {
     sky_local: ID3D12PipelineState,
     probe: ID3D12PipelineState,
     // Extended live-gameplay passes (`RS_EXT`)
+    place_ext: ID3D12PipelineState,
+    gather_ext: ID3D12PipelineState,
     raise_ext: ID3D12PipelineState,
     probe_raymiss: ID3D12PipelineState,
     mirror_ext: ID3D12PipelineState,
@@ -827,6 +829,8 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
     let (
         ext_root,
         [
+            place_ext,
+            gather_ext,
             raise_ext,
             probe_raymiss,
             mirror_ext,
@@ -844,6 +848,8 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
             particle,
         ],
     ) = pipelines_from(device, SOURCE_EXT, [
+        ("PLACE_EXT", s!("place_ext")),
+        ("GATHER_EXT", s!("gather_ext")),
         ("RAISE_EXT", s!("raise_ext")),
         ("PROBE_RAYMISS", s!("clean_probe_raymiss")),
         ("MIRROR_EXT", s!("mirror_ext")),
@@ -874,6 +880,8 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
         sky_bands,
         sky_local,
         probe,
+        place_ext,
+        gather_ext,
         raise_ext,
         probe_raymiss,
         mirror_ext,
@@ -1358,12 +1366,33 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
                     u0_synced = true;
                 }
                 bind_main();
-                // Phase 1: `place` (`cells`), `tally`/`tally_raw` (`skies[LOCAL_RAW..]` + `stats[TALLY..]`),
+                // Phase 1: `place`/`place_ext` (`cells`), `tally`/`tally_raw` (`skies[LOCAL_RAW..]` + `stats[TALLY..]`),
                 // and `cache_depth` (`extra` CamFrame + 640x360 signed depth+stencil).
+                let mut on_main = true;
                 if do_estimate || do_cache_depth {
                     if do_estimate {
-                        dispatch(&pass.place, 8, 9, 1);
+                        if has_stencil {
+                            let mut ewords = [0u32; 16];
+                            ewords[..15].copy_from_slice(&words);
+                            ewords[15] = 1;
+                            bind_ext(
+                                &ewords,
+                                views.depth,
+                                views.stencil.unwrap(),
+                                views.depth,
+                                views.image,
+                                views.image,
+                            );
+                            dispatch(&pass.place_ext, 8, 9, 1);
+                            on_main = false;
+                        } else {
+                            dispatch(&pass.place, 8, 9, 1);
+                        }
                         if !use_raw_tally {
+                            if !on_main {
+                                bind_main();
+                                on_main = true;
+                            }
                             dispatch(&pass.tally, px, py, pz);
                         }
                     }
@@ -1380,6 +1409,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
                             views.image,
                         );
                         dispatch(&pass.tally_raw, px, py, pz);
+                        on_main = false;
                     }
                     if do_cache_depth {
                         let mut ewords = [0u32; 16];
@@ -1395,6 +1425,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
                         );
                         dispatch(&pass.cache_depth, CACHED_W.div_ceil(8), CACHED_H.div_ceil(8), 1);
                         DEPTH_CACHED.store(true, Ordering::Relaxed);
+                        on_main = false;
                     }
                     match (do_estimate, do_cache_depth) {
                         (true, true) => uav_barriers(l, &[&pass.cells, &pass.stats, &pass.skies, &pass.extra]),
@@ -1402,13 +1433,22 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
                         (false, true) => uav_barriers(l, &[&pass.extra]),
                         (false, false) => {}
                     }
-                    if (use_raw_tally || do_cache_depth) && do_estimate {
-                        bind_main();
-                    }
                 }
-                // Phase 2: `gather` (`points` + `skies[0..PX*PY]`) and `typical` (`stats[TITLE_AT]`).
+                // Phase 2: `gather`/`gather_ext` (`points` + `skies[0..PX*PY]`) and `typical` (`stats[TITLE_AT]`).
                 if do_estimate {
-                    dispatch(&pass.gather, px, py, pz);
+                    if has_stencil && do_cache_depth {
+                        let mut ewords = [0u32; 16];
+                        ewords[..15].copy_from_slice(&words);
+                        ewords[15] = 1;
+                        bind_ext(&ewords, views.depth, views.depth, views.depth, views.image, views.image);
+                        dispatch(&pass.gather_ext, px, py, pz);
+                        bind_main();
+                    } else {
+                        if !on_main {
+                            bind_main();
+                        }
+                        dispatch(&pass.gather, px, py, pz);
+                    }
                     dispatch(&pass.typical, 1, 1, 1);
                     GATHERED.store(true, Ordering::Relaxed);
                     if let Ok(mut size) = GATHERED_SIZE.lock() {
@@ -1633,6 +1673,8 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{part}: {e}"));
         }
         for (part, entry) in [
+            ("PLACE_EXT", s!("place_ext")),
+            ("GATHER_EXT", s!("gather_ext")),
             ("RAISE_EXT", s!("raise_ext")),
             ("PROBE_RAYMISS", s!("clean_probe_raymiss")),
             ("MIRROR_EXT", s!("mirror_ext")),

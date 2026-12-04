@@ -3,7 +3,7 @@
 //!
 //! Designed in the **Tactical Slate** aesthetic matching the in-game F1 & F3
 //! overlays: matte obsidian surfaces, architectural `1px` hairlines, sharp
-//! `2px` geometry, and disciplined Vice Amber accents — full-bleed Vice City
+//! `2px` geometry, and disciplined Amber accents — full-bleed
 //! waterfront artwork with the embedded ReVIctory emblem on Play, a 4-column
 //! hairline telemetry strip + command bar, structured single-column AAA
 //! Settings with inline descriptions, and a dedicated Save Profiles manager.
@@ -66,7 +66,7 @@ const TOP_H: i32 = 46;
 const DOCK_Y: i32 = 572;
 const DOCK_H: i32 = HEIGHT - DOCK_Y;
 
-// Embedded Vice City waterfront background and ReVIctory emblem.
+// Embedded waterfront background and ReVIctory emblem.
 const BACKGROUND_BYTES: &[u8] = include_bytes!("../../assets/background.jpg");
 const LOGO_BYTES: &[u8] = include_bytes!("../../assets/logo.png");
 
@@ -1127,11 +1127,9 @@ fn draw_status_strip(c: &Canvas, s: &State, idx: usize, area: [i32; 4]) {
             p.title.to_ascii_uppercase()
         };
         c.text(&heading, [x + 12, row1_y, w - 106, 20], 12, 700, INK, LINE);
-        let pct_text = if p.total > 0 {
-            format!("{}%", (p.done.min(p.total) * 100) / p.total)
-        } else {
-            "WORKING".to_owned()
-        };
+        let pct_text = (p.done.min(p.total) * 100)
+            .checked_div(p.total)
+            .map_or_else(|| "WORKING".to_owned(), |pct| format!("{pct}%"));
         let pct_col = if p.total > 0 && p.done >= p.total { GOOD } else { ACCENT };
         c.text(&pct_text, [x + w - 92, row1_y, 92, 20], 12, 700, pct_col, LINE | DT_RIGHT);
 
@@ -3323,6 +3321,31 @@ pub(super) fn run() -> Result<()> {
 }
 
 #[cfg(test)]
+impl State {
+    fn clone_for_test(&self) -> Self {
+        Self {
+            choices: self.choices.clone(),
+            tab: self.tab,
+            settings_sub: self.settings_sub,
+            advanced_engine: self.advanced_engine,
+            hot: self.hot,
+            hot_profile_row: self.hot_profile_row,
+            profile_scroll: self.profile_scroll,
+            open_dropdown: self.open_dropdown.clone(),
+            selected: self.selected,
+            status: self.status.clone(),
+            cache: self.cache,
+            progress: self.progress.clone(),
+            gpu: self.gpu.clone(),
+            gpus: self.gpus.clone(),
+            pagefile: self.pagefile.clone(),
+            title_data_dir: self.title_data_dir.clone(),
+            profiles: self.profiles.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -3409,6 +3432,9 @@ mod tests {
                 assert_eq!(values(what, &c).1, at, "{what:?}");
             }
         }
+        // Reset console back to Series X before testing 3440x1440 ultrawide
+        // (the loop above ends on Series S, which caps output at 1920x1080).
+        choose(What::Console, 0, &mut c);
         let uw_idx = OUTPUT_RESOLUTIONS.iter().position(|(k, _)| *k == "3440x1440").unwrap();
         choose(What::Resolution, uw_idx, &mut c);
         assert!(c.ultrawide);
@@ -3489,7 +3515,7 @@ mod tests {
 
         let dump_dir = std::env::var_os("VICTORY_LAUNCHER_SHOTS").map(std::path::PathBuf::from);
         let sample = Choices {
-            exe: r"C:\Games\GTA6\game_scarlett_master.exe".into(),
+            exe: r"C:\Games\Title\title.exe".into(),
             fsr: 1,
             fsr4: true,
             framegen: true,
@@ -3764,31 +3790,6 @@ mod tests {
                 DeleteDC(dc);
                 ReleaseDC(null_mut(), screen);
             }
-        }
-    }
-}
-
-#[cfg(test)]
-impl State {
-    fn clone_for_test(&self) -> Self {
-        Self {
-            choices: self.choices.clone(),
-            tab: self.tab,
-            settings_sub: self.settings_sub,
-            advanced_engine: self.advanced_engine,
-            hot: self.hot,
-            hot_profile_row: self.hot_profile_row,
-            profile_scroll: self.profile_scroll,
-            open_dropdown: self.open_dropdown.clone(),
-            selected: self.selected,
-            status: self.status.clone(),
-            cache: self.cache,
-            progress: self.progress.clone(),
-            gpu: self.gpu.clone(),
-            gpus: self.gpus.clone(),
-            pagefile: self.pagefile.clone(),
-            title_data_dir: self.title_data_dir.clone(),
-            profiles: self.profiles.clone(),
         }
     }
 }

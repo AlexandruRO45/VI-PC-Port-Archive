@@ -672,6 +672,7 @@ fn vice_stepper(ui: &mut egui::Ui, value_text: &str, accent_value: bool, enabled
 }
 
 /// Crisp Tactical Slate setting row inside the F1 drawer.
+#[allow(clippy::too_many_arguments)]
 fn glass_row(
     ui: &mut egui::Ui,
     state: &mut MenuState,
@@ -2610,7 +2611,7 @@ fn dev_tab(ui: &mut egui::Ui, stats: &Stats, actions: &mut Vec<Action>, state: &
                     .inner_margin(Margin::symmetric(10, 6))
                     .show(ui, |ui| {
                         ui.set_width((ui.available_width() - 2.0).max(160.0));
-                        kv(ui, &name, format!("{age:.0}s ago"), FAINT);
+                        kv(ui, name, format!("{age:.0}s ago"), FAINT);
                         for (k, v) in &rows {
                             kv(ui, k, v.clone(), SUBTEXT);
                         }

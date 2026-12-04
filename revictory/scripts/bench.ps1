@@ -26,15 +26,15 @@
 
 .EXAMPLE
     # Bookmark heavy scenes interactively (aim down the street you want to fly and press F9):
-    scripts\bench.ps1 -Exe C:\Games\GTA6\game_scarlett_master.exe -Bookmark
+    scripts\bench.ps1 -Exe C:\path\to\your\title.exe -Bookmark
 
 .EXAMPLE
     # Run the full automated idle + noclip cruise benchmark across all saved spots:
-    scripts\bench.ps1 -Exe C:\Games\GTA6\game_scarlett_master.exe
+    scripts\bench.ps1 -Exe C:\path\to\your\title.exe
 
 .EXAMPLE
     # Run a custom TOML benchmark script with diag build and surgical recomp level 2:
-    scripts\bench.ps1 -Exe C:\Games\GTA6\game_scarlett_master.exe -Config C:\path\to\spots.toml -Build diag -Recomp 2
+    scripts\bench.ps1 -Exe C:\path\to\your\title.exe -Config C:\path\to\spots.toml -Build diag -Recomp 2
 
 .EXAMPLE
     # List detected GPUs:
@@ -42,7 +42,7 @@
 
 .EXAMPLE
     # Run benchmark on a specific GPU (name substring or DXGI index) with per-shader GPU timing:
-    scripts\bench.ps1 -Exe C:\Games\GTA6\game_scarlett_master.exe -Gpu nvidia -GpuTiming
+    scripts\bench.ps1 -Exe C:\path\to\your\title.exe -Gpu nvidia -GpuTiming
 
 .EXAMPLE
     # Parse the latest log without running the game:

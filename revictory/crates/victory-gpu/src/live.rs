@@ -322,6 +322,18 @@ pub(crate) static PIPELINE_WAIT_MS: LiveF32 = LiveF32::new("VICTORY_PIPELINE_WAI
     tracing::info!(millis, "host pipeline wait budget per frame");
     millis as f32
 });
+/// A view of the title's CPU occlusion image that would be null while its
+/// texture waits shows a far depth instead (`crate::descriptor::host`
+/// `neutral_for`; `VICTORY_OCCLUSION_FAR`, on unless 0; from VIda: most of the
+/// scene gone for a frame).
+pub(crate) static OCCLUSION_FAR: LiveBool =
+    LiveBool::new("VICTORY_OCCLUSION_FAR", || std::env::var_os("VICTORY_OCCLUSION_FAR").is_none_or(|v| v != "0"));
+/// Tables with unordered access views are copied when the draw or dispatch
+/// is recorded, not read from the title's slots when the card runs it
+/// (`crate::draw` `State::tables`; `VICTORY_SNAPSHOT_UAV_TABLES`, on unless 0;
+/// from VIda: trees vanishing for a frame).
+pub(crate) static SNAPSHOT_UAV_TABLES: LiveBool =
+    LiveBool::new("VICTORY_SNAPSHOT_UAV_TABLES", || std::env::var_os("VICTORY_SNAPSHOT_UAV_TABLES").is_none_or(|v| v != "0"));
 /// Texture refreshes (`crate::texture`): not waiting for the runtime's
 /// remapping, and hot textures.
 pub(crate) static TEXTURE_NO_WAIT: LiveBool =
@@ -667,7 +679,7 @@ const fn number(value: &'static LiveF32, min: f32, max: f32, decimals: usize, un
 
 /// The switches the menu can change, in the order shown.
 pub(crate) fn entries() -> &'static [Entry] {
-    static ENTRIES: [Entry; 37] = [
+    static ENTRIES: [Entry; 39] = [
         Entry {
             group: "Lighting",
             label: "Indirect light",
@@ -834,6 +846,20 @@ pub(crate) fn entries() -> &'static [Entry] {
             label: "Pipeline wait",
             description: "How long a title frame may wait for host pipelines being made (all threads together); past it the draw is skipped this frame.",
             kind: number(&PIPELINE_WAIT_MS, 0.0, 10000.0, 0, "ms"),
+            apply: None,
+        },
+        Entry {
+            group: "Pipelines",
+            label: "Occlusion image fallback",
+            description: "Fix for objects that vanish for a blink (trees, buildings, cars): when the game's small CPU occlusion image is not uploaded yet for a frame, the culling reads 'far away' instead of 'right at the camera', so nothing is hidden by it that frame.",
+            kind: Kind::Bool(&OCCLUSION_FAR),
+            apply: None,
+        },
+        Entry {
+            group: "Pipelines",
+            label: "Trees: copy culling tables",
+            description: "Copies UAV tables used by culling passes at record time so the game rewriting its slots for the next frame cannot send culling results into the wrong buffer or null (trees, terrain pieces and shadows vanishing for a frame).",
+            kind: Kind::Bool(&SNAPSHOT_UAV_TABLES),
             apply: None,
         },
         Entry {

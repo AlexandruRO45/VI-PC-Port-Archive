@@ -811,10 +811,10 @@ fn clean_gxt_text(raw: &str) -> Option<String> {
     while let Some(c) = chars.next() {
         if c == '~' {
             // Skip until the matching `~` (max 16 chars so literal `~` isn't eaten).
-            let mut look = chars.clone();
+            let look = chars.clone();
             let mut tag_len = 0usize;
             let mut closed = false;
-            while let Some(tc) = look.next() {
+            for tc in look {
                 if tc == '~' {
                     closed = true;
                     break;
@@ -1333,30 +1333,28 @@ fn periodic_tick(base: usize) {
         }
     }
 
-    if GOD.load(Relaxed) && ped != 0 {
-        if let Some(id) = peek(ped + ENTITY_ID, 4) {
-            type Guard = unsafe extern "system" fn(u32) -> u8;
-            if unsafe { game::<Guard>(base, HEAL_GUARD)(id as u32) } & 1 == 0
-                && let Some((was, most)) = health(base, ped)
-                && was < most
-            {
-                unsafe { game::<Entity>(base, REFILL_HEALTH)(ped) };
-                let n = GOD_REFILLS.fetch_add(1, Relaxed) + 1;
-                let now = health(base, ped).map_or(f32::NAN, |h| h.0);
-                if now_ms.saturating_sub(GOD_LOGGED.load(Relaxed)) >= 10_000 {
-                    GOD_LOGGED.store(now_ms, Relaxed);
-                    tracing::info!(refills = n, was, now, most, "title cheats: god mode refilled health");
-                }
-                feed::cheat_outcome(Cheat::GodMode(true), Outcome::Applied, format!("God mode on ({n} refills, {now:.0}/{most:.0} HP)."));
+    if GOD.load(Relaxed) && ped != 0
+        && let Some(id) = peek(ped + ENTITY_ID, 4)
+    {
+        type Guard = unsafe extern "system" fn(u32) -> u8;
+        if unsafe { game::<Guard>(base, HEAL_GUARD)(id as u32) } & 1 == 0
+            && let Some((was, most)) = health(base, ped)
+            && was < most
+        {
+            unsafe { game::<Entity>(base, REFILL_HEALTH)(ped) };
+            let n = GOD_REFILLS.fetch_add(1, Relaxed) + 1;
+            let now = health(base, ped).map_or(f32::NAN, |h| h.0);
+            if now_ms.saturating_sub(GOD_LOGGED.load(Relaxed)) >= 10_000 {
+                GOD_LOGGED.store(now_ms, Relaxed);
+                tracing::info!(refills = n, was, now, most, "title cheats: god mode refilled health");
             }
+            feed::cheat_outcome(Cheat::GodMode(true), Outcome::Applied, format!("God mode on ({n} refills, {now:.0}/{most:.0} HP)."));
         }
     }
 
-    if NEVER_WANTED.load(Relaxed) && ped != 0 {
-        if wanted_level(base, ped).is_some_and(|w| w > 0) {
-            type SetWanted = unsafe extern "system" fn(usize, i32, u8, u8, u8);
-            unsafe { game::<SetWanted>(base, SET_WANTED)(ped, 0, 1, 1, 1) };
-        }
+    if NEVER_WANTED.load(Relaxed) && ped != 0 && wanted_level(base, ped).is_some_and(|w| w > 0) {
+        type SetWanted = unsafe extern "system" fn(usize, i32, u8, u8, u8);
+        unsafe { game::<SetWanted>(base, SET_WANTED)(ped, 0, 1, 1, 1) };
     }
 
     if VEH_GOD.load(Relaxed) {
@@ -2053,7 +2051,7 @@ fn refresh_vehicle_catalog(base: usize) -> usize {
     };
 
     if out.len() > FALLBACK_VEHICLES.len() {
-        out.sort_by(|a, b| a.display_label().to_ascii_lowercase().cmp(&b.display_label().to_ascii_lowercase()));
+        out.sort_by_key(|a| a.display_label().to_ascii_lowercase());
     }
     let n = out.len();
     feed::publish_vehicles(out);
