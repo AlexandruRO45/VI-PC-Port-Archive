@@ -180,11 +180,12 @@ pub(super) struct Choices {
     pub extra: String,
 }
 
-pub(super) const PROFILES: [(&str, &str); 4] = [
+pub(super) const PROFILES: [(&str, &str); 5] = [
     ("off", "Game's own upscaler"),
     ("quality", "Quality (1440p to 4K)"),
     ("balanced", "Balanced (1270p to 4K)"),
     ("performance", "Performance (1080p to 4K)"),
+    ("ultra-performance", "Ultra Performance (720p to 4K)"),
 ];
 pub(super) const CAPS: [(&str, &str); 4] =
     [("33.333", "30 fps"), ("25.000", "40 fps"), ("16.667", "60 fps"), ("0.000", "Uncapped")];
@@ -370,6 +371,10 @@ impl Choices {
             Some(v) => v.is_nvidia(),
             None => on("nvidia", c.nvidia),
         };
+        if !c.nvidia {
+            c.dlss = false;
+            c.dlss_fg = 0;
+        }
         c.adapter = own.get("adapter").cloned().unwrap_or_default();
         if let Some(v) = own.get("inplace").and_then(|v| v.parse::<u8>().ok()) {
             c.inplace = v.min(2);
@@ -478,8 +483,8 @@ impl Choices {
         }
         put(if self.nvidia { NVIDIA } else { NO_NVIDIA });
         let fsr_on = self.fsr != 0 && !self.series_s;
-        let dlss_fg_on = self.framegen && fsr_on && self.dlss_fg >= 2;
-        let dlss_on = fsr_on && (self.dlss || dlss_fg_on);
+        let dlss_fg_on = self.nvidia && self.framegen && fsr_on && self.dlss_fg >= 2;
+        let dlss_on = self.nvidia && fsr_on && (self.dlss || dlss_fg_on);
         let fsr_fg_on = self.framegen && fsr_on && !dlss_fg_on;
         put(if dlss_on { DLSS } else { NO_DLSS });
         if dlss_fg_on {
@@ -662,11 +667,14 @@ mod tests {
         let amd_saved_on = Choices::read_for("nvidia=1\n", "", Some(GpuVendor::Amd));
         assert!(!amd_saved_on.nvidia);
         assert_eq!(amd_saved_on.settings(false)["VICTORY_NVIDIA"], "0");
-        // AMD defaults keep NVIDIA mode and DLSS off.
-        let amd = Choices::read_for("", "", Some(GpuVendor::Amd));
+        // AMD defaults keep NVIDIA mode and DLSS off, and saved DLSS flags are cleared on AMD.
+        let amd = Choices::read_for("dlss=1\ndlss_fg=4\n", "fsr_profile=ultra-performance\n", Some(GpuVendor::Amd));
         assert!(!amd.nvidia && amd.fsr4 && !amd.dlss && amd.dlss_fg == 0 && !amd.framegen_3 && amd.inplace == 1);
+        assert_eq!(amd.fsr, 4);
+        assert_eq!(amd.settings(false)["VICTORY_FSR_4K"], "ultra-performance");
         assert_eq!(amd.settings(false)["VICTORY_NVIDIA"], "0");
         assert_eq!(amd.settings(false)["VICTORY_DLSS"], "0");
+        assert_eq!(amd.settings(false)["VICTORY_DLSS_FRAMEGEN"], "0");
     }
 
     #[test]

@@ -22,7 +22,7 @@ if [ ! -d "${GAME:-}" ] && [ ! -f "$root/run.conf" ] && [ -t 0 ]; then
       # Based on run.conf.default: its settings come commented out, so nothing
       # changes until a line is uncommented.
       {
-        echo "GAME=$GAME"
+        printf 'GAME=%q\n' "$GAME"
         echo
         sed -E 's/^([A-Za-z0-9_]+=)/#\1/' "$root/run.conf.default" 2>/dev/null
       } > "$root/run.conf"

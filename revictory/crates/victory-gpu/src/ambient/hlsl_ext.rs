@@ -424,13 +424,14 @@ void tally_raw(uint3 at : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
 // directional room bounce from our 160x90 SH field BEFORE `Inject`, `Prefilter`,
 // `SpatialFilter`, `Upscale`, and `TemporalResolve`, stopping sky-blue diffuse/
 // rough-specular GI leaks and sun-disk white fireflies at the source!
-StructuredBuffer<uint3> probe_headers : register(t0);
+ByteAddressBuffer probe_headers : register(t0);
 Buffer<uint> probe_raydirs : register(t1);
 ByteAddressBuffer view_buf : register(t2);
 RWBuffer<uint> probe_rad : register(u0);
 RWBuffer<float> probe_dist : register(u6);
 groupshared CamFrame gs_pcf;
 groupshared float gs_sky_cap;
+groupshared uint gs_max_rays;
 
 [RootSignature(RS_EXT)]
 [numthreads(64, 1, 1)]
@@ -440,10 +441,17 @@ void clean_probe_raymiss(uint3 at : SV_DispatchThreadID, uint gi : SV_GroupIndex
         float4 sp = sky_probe_mean();
         float se = sp.w > 0.0 ? energy(sp.rgb) : 6.0;
         gs_sky_cap = clamp(6.0 * se, 12.0, 48.0);
+        uint rad_len = 0u, dist_len = 0u, dir_len = 0u, hdr_bytes = 0u;
+        probe_rad.GetDimensions(rad_len);
+        probe_dist.GetDimensions(dist_len);
+        probe_raydirs.GetDimensions(dir_len);
+        probe_headers.GetDimensions(hdr_bytes);
+        uint hdr_rays = (hdr_bytes / 12u) << 7u;
+        gs_max_rays = min(min(extra_u, rad_len), min(dist_len, min(dir_len, hdr_rays)));
     }
     GroupMemoryBarrierWithGroupSync();
     uint ray_idx = at.x;
-    if (ray_idx >= extra_u) return;
+    if (ray_idx >= gs_max_rays) return;
 
     float dist = probe_dist[ray_idx];
     uint packed_rad = probe_rad[ray_idx];
@@ -464,7 +472,7 @@ void clean_probe_raymiss(uint3 at : SV_DispatchThreadID, uint gi : SV_GroupIndex
 
     // Missed ray written by `CS_ScreenProbe_RayMiss` (`dist >= 50 m` or invalid).
     uint probe_idx = ray_idx >> 7u;
-    uint3 hdr = probe_headers[probe_idx];
+    uint3 hdr = probe_headers.Load3(probe_idx * 12u);
     uint px = hdr.x & 0x1fffu;
     uint py = (hdr.x >> 13u) & 0x1fffu;
     float probe_z = asfloat(hdr.y);

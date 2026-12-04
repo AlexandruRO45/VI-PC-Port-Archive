@@ -1093,6 +1093,9 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
             list.note_op(|| format!("copy resource {src:?} to {dst:?}"));
             // SAFETY: an open list and live textures.
             unsafe { list.list.CopyResource(to, from) };
+            if crate::resource::is_linear_2d_capture_rt(dst) {
+                list.texture_written(dst);
+            }
             // As for a region copy: every level.
             twin_copies(list, dst, None);
         } else if let (Some((to, a)), Some((from, b))) = (
@@ -1325,6 +1328,9 @@ extern "system" fn copy_texture_region(
                 host_box,
             )
         };
+        if crate::resource::is_linear_2d_capture_rt(dst.resource) {
+            list.texture_written(dst.resource);
+        }
         // The views placed over the destination have textures of their own:
         // they take the level too (`VICTORY_PLACED_COPIED`; else nothing).
         twin_copies(list, dst.resource, Some(dst.footprint.offset as u32));
@@ -1508,6 +1514,9 @@ extern "system" fn resolve(
                 );
             }
         }
+        if crate::resource::is_linear_2d_capture_rt(dst) {
+            list.texture_written(dst);
+        }
     }
     #[cfg(not(windows))]
     let _ = (this, dst, dst_sub, src, src_sub, format);
@@ -1615,7 +1624,8 @@ extern "system" fn clear_dsv(
 }
 
 /// `CopyMemoryToMemoryX(destination, source, size, flags)`: GPU addresses
-/// are title memory, copied at submission like buffer copies (if mapped).
+/// are title memory, copied at submission like buffer copies (if mapped), or
+/// read back from the host texture if `src` is a live GPU-rendered target.
 extern "system" fn copy_memory(this: This, dst: u64, src: u64, len: u64, _flags: u32) {
     #[cfg(windows)]
     if let Some(list) = host_list(this)
@@ -1624,6 +1634,12 @@ extern "system" fn copy_memory(this: This, dst: u64, src: u64, len: u64, _flags:
     {
         let len = len as usize;
         crate::bake::copied_into(dst as usize, len);
+        if let Some((tex, copy, layout, is_rt)) = crate::resource::target_copy_at(src)
+            && list.texture_copy_to_memory(tex, copy, layout, is_rt, dst as usize, len)
+        {
+            with_state(this, |_, state| state.copied());
+            return;
+        }
         if list.place_copy(dst as usize, src as usize, len) {
             with_state(this, |_, state| state.copied());
             return;

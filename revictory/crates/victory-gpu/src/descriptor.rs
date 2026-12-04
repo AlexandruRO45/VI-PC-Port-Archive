@@ -1345,11 +1345,12 @@ const fn inline() -> bool {
 }
 
 /// Whether the bounded placed-view shape cap and idle eviction are active
-/// (`VICTORY_VIEW_EVICT=0`: neither, as before). Resource-backed views and
+/// (`VICTORY_VIEW_EVICT=1`: enable; off by default because retiring static
+/// title slots can cause objects to flash/cull). Resource-backed views and
 /// samplers are never evicted.
 fn view_evict_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_VIEW_EVICT").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_VIEW_EVICT").is_some_and(|v| v == "1"))
 }
 
 /// Views named whole in their records since the start: constant buffer

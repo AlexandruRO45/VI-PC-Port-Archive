@@ -726,14 +726,15 @@ pub fn parse_dlss_preset(val: Option<&str>) -> u32 {
     }
 }
 
-/// Converts FFX quality mode (1 = Quality, 2 = Balanced, 3 = Performance, 0 = DLAA)
-/// into Streamline's `DLSSMode` discriminant.
+/// Converts FFX quality mode (0 = DLAA, 1 = Quality, 2 = Balanced,
+/// 3 = Performance, 4 = Ultra Performance) into Streamline's `DLSSMode`.
 pub fn dlss_mode_for(quality_mode: u8) -> u32 {
     match quality_mode {
         0 => ffi::DLSS_MODE_DLAA,
         1 => ffi::DLSS_MODE_MAX_QUALITY,
         2 => ffi::DLSS_MODE_BALANCED,
         3 => ffi::DLSS_MODE_MAX_PERFORMANCE,
+        4 => ffi::DLSS_MODE_ULTRA_PERFORMANCE,
         _ => ffi::DLSS_MODE_MAX_QUALITY,
     }
 }
@@ -2191,6 +2192,7 @@ mod tests {
         assert_eq!(dlss_mode_for(1), ffi::DLSS_MODE_MAX_QUALITY);
         assert_eq!(dlss_mode_for(2), ffi::DLSS_MODE_BALANCED);
         assert_eq!(dlss_mode_for(3), ffi::DLSS_MODE_MAX_PERFORMANCE);
+        assert_eq!(dlss_mode_for(4), ffi::DLSS_MODE_ULTRA_PERFORMANCE);
         assert_eq!(parse_fg_multiplier(None), 2);
         assert_eq!(parse_fg_multiplier(Some("2")), 2);
         assert_eq!(parse_fg_multiplier(Some("3x")), 3);

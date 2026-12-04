@@ -2589,6 +2589,9 @@ impl State {
         if self.targets_ready != Some((list_epoch, depth_target_state)) {
             for &t in &self.targets {
                 crate::list::ensure_state(list, t as This, RENDER_TARGET);
+                if crate::resource::is_linear_2d_capture_rt(t as This) {
+                    list.texture_written(t as This);
+                }
             }
             if self.depth != 0 {
                 // A depth texture shaders also write: what they wrote, first.
@@ -4376,29 +4379,35 @@ impl State {
         let handle = |kind: ResourceType, at: (u8, u32)| self.table_handle(t, true, kind, at);
         match role {
             Role::ProbeRayMiss => {
+                let rad = self.table_buffer(t, true, ResourceType::Uav, PROBE_RAY_RAD).filter(|(b, _)| *b >= 4);
+                let dist = self.table_buffer(t, true, ResourceType::Uav, PROBE_RAY_DIST).filter(|(b, _)| *b >= 2);
+                let hdr = self.table_buffer(t, true, ResourceType::Srv, PROBE_HEADERS).filter(|(b, _)| *b >= 12);
+                let dirs = handle(ResourceType::Srv, PROBE_RAYDIRS);
+                let view = handle(ResourceType::Srv, VIEW_PROBE_RAYMISS);
                 let (
-                    Some((rad_d, rad_h)),
-                    Some((dist_d, dist_h)),
-                    Some((hdr_d, hdr_h)),
+                    Some((rad_bytes, rad_h)),
+                    Some((dist_bytes, dist_h)),
+                    Some((hdr_bytes, hdr_h)),
                     Some(dirs_h),
                     Some(view_h),
-                ) = (
-                    entry(ResourceType::Uav, PROBE_RAY_RAD)
-                        .filter(|(d, _)| d.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && d.Width >= 4),
-                    entry(ResourceType::Uav, PROBE_RAY_DIST)
-                        .filter(|(d, _)| d.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && d.Width >= 4),
-                    entry(ResourceType::Srv, PROBE_HEADERS)
-                        .filter(|(d, _)| d.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && d.Width >= 12),
-                    handle(ResourceType::Srv, PROBE_RAYDIRS),
-                    handle(ResourceType::Srv, VIEW_PROBE_RAYMISS),
-                )
+                ) = (rad, dist, hdr, dirs, view)
                 else {
-                    once!("no probe raymiss buffers after CS_ScreenProbe_RayMiss");
+                    once!(
+                        rad = rad.is_some(),
+                        dist = dist.is_some(),
+                        hdr = hdr.is_some(),
+                        dirs = dirs.is_some(),
+                        view = view.is_some(),
+                        "no probe raymiss buffers after CS_ScreenProbe_RayMiss"
+                    );
                     return false;
                 };
-                let max_by_rad = rad_d.Width / 4;
-                let max_by_dist = dist_d.Width / 4;
-                let max_by_hdr = (hdr_d.Width / 12).saturating_mul(128);
+                // `probe_rad` is R32_UINT (4 B/ray); `probe_dist` may be R16_FLOAT
+                // (2 B/ray) or R32_FLOAT (4 B/ray), and `clean_probe_raymiss`
+                // clamps further to exact typed `GetDimensions()` on the GPU.
+                let max_by_rad = rad_bytes / 4;
+                let max_by_dist = dist_bytes / 2;
+                let max_by_hdr = (hdr_bytes / 12).saturating_mul(128);
                 let ray_count = max_by_rad.min(max_by_dist).min(max_by_hdr).min(2_097_152) as u32;
                 if ray_count == 0 {
                     return false;
@@ -4781,6 +4790,31 @@ impl State {
             None => self.user_value(compute, slot, RootType::Table, 0),
         };
         Some(heap.gpu_handle((start + offset * 4) / 32))
+    }
+
+    /// Byte length and bound view-heap handle of a buffer SRV/UAV at
+    /// `(slot, offset)` in the bound descriptor table.
+    fn table_buffer(
+        &self,
+        t: &crate::pipeline::Translated,
+        compute: bool,
+        kind: ResourceType,
+        (slot, offset): (u8, u32),
+    ) -> Option<(u64, D3D12_GPU_DESCRIPTOR_HANDLE)> {
+        let heap = (self.heaps[0] != 0).then(|| crate::descriptor::heap(self.heaps[0] as This).host()).flatten()?;
+        t.used.iter().find(|u| {
+            u.kind == kind && u.root == RootType::Table && (u.slot, u.table_offset_dwords) == (slot, offset)
+        })?;
+        let Some(Root::Table(table)) = self.roots_ref(compute).get(usize::from(slot)) else {
+            return None;
+        };
+        let view = crate::descriptor::view(table + u64::from(offset) * 4)?;
+        let (_, len) = crate::descriptor::host::buffer_range(&view)?;
+        let start = match self.ambient_tables.iter().find(|m| m.0 == slot) {
+            Some(m) => m.1,
+            None => self.user_value(compute, slot, RootType::Table, 0),
+        };
+        Some((len, heap.gpu_handle((start + offset * 4) / 32)))
     }
 
     /// The light probe after a draw or dispatch (`crate::lightprobe`).
