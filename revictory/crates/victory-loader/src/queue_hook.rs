@@ -159,6 +159,9 @@ mod tests {
             PHASE.store(phase as usize, SeqCst);
             CLOSURE.store(closure, SeqCst);
         }
+        // A function item casts straight to `usize` only through a pointer of
+        // its own type (clippy::fn_to_numeric_cast): bind one, once.
+        let ours: extern "system" fn(i32, usize) = ours;
         // A fake function of the same head that returns ecx + rdx after it
         // (`HEAD` up to `mov rdi, rdx`, then `lea eax, [rcx+rdi] ; add rsp,
         // 48h ; pop rbx ; pop rdi ; pop rsi ; pop r14 ; ret`; the head's

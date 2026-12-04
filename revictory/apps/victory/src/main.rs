@@ -22,6 +22,54 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
 
+/// D3D12 Agility SDK opt-in. Windows 10's in-box D3D12 runtime stops at
+/// shader model 6.5 and refuses the directly indexed descriptor heap root
+/// signature flags (6.6) every host pipeline uses. When the executable
+/// exports these two symbols, the system `d3d12.dll` loads the newer
+/// `D3D12Core.dll` from `D3D12SDKPath` (relative to this executable), so
+/// put the Agility SDK's x64 `D3D12Core.dll` (and `d3d12SDKLayers.dll`) of
+/// this version in a `D3D12` folder next to `victory.exe`. The exports are
+/// made by `build.rs`. Where the folder or a matching runtime is missing,
+/// D3D12 falls back to the in-box runtime, as before.
+#[cfg(windows)]
+mod agility {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// Must equal the minor version of the `D3D12Core.dll` shipped
+    /// (Microsoft.Direct3D.D3D12 1.621.0 → 621).
+    const SDK_VERSION: u32 = 621;
+
+    /// Exported to `d3d12.dll`. Starts at `0` so hosts without a local
+    /// `D3D12\D3D12Core.dll` keep using the OS in-box runtime instead of
+    /// failing with `D3D12_ERROR_INVALID_REDIST` (`0x887E0003`); [`init`]
+    /// raises it to [`SDK_VERSION`] when a local `D3D12\D3D12Core.dll` exists.
+    #[unsafe(no_mangle)]
+    #[used]
+    pub static D3D12SDKVersion: AtomicU32 = AtomicU32::new(0);
+
+    /// A `const char*` the runtime reads: the folder holding `D3D12Core.dll`.
+    #[repr(transparent)]
+    pub struct SdkPath(*const u8);
+    // SAFETY: points at an immutable, 'static, NUL-terminated byte string.
+    unsafe impl Sync for SdkPath {}
+
+    #[unsafe(no_mangle)]
+    #[used]
+    pub static D3D12SDKPath: SdkPath = SdkPath(c".\\D3D12\\".as_ptr().cast());
+
+    /// Opts into the app-local Agility SDK only when `D3D12\D3D12Core.dll` is
+    /// present next to `victory.exe`. Must run before the first D3D12 call.
+    pub fn init() {
+        let has_local = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join("D3D12").join("D3D12Core.dll")))
+            .is_some_and(|dll| dll.is_file());
+        if has_local {
+            D3D12SDKVersion.store(SDK_VERSION, Ordering::Release);
+        }
+    }
+}
+
 #[derive(Parser)]
 #[command(
     name = "victory",
@@ -241,6 +289,8 @@ fn parse_jobs(value: &str) -> Result<usize, &'static str> {
 }
 
 fn main() -> Result<()> {
+    #[cfg(windows)]
+    agility::init();
     victory_core::logging::init("info");
     // The audio recorder `run` starts for `VICTORY_AUDIO_CAPTURE`.
     #[cfg(all(windows, feature = "diagnostics"))]

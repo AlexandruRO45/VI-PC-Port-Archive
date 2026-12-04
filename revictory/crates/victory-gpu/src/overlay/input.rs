@@ -292,6 +292,15 @@ fn mods_async() -> Mods {
 }
 
 /// The foreground window if it is one of this process's.
+/// True once per unmodified F4 press while the game is foreground.
+pub(crate) fn performance_mark() -> bool {
+    static DOWN: AtomicBool = AtomicBool::new(false);
+    // SAFETY: plain key-state queries.
+    let down = unsafe { GetAsyncKeyState(i32::from(VK_F4)) } < 0;
+    let pressed = down && unsafe { GetAsyncKeyState(i32::from(VK_MENU)) } >= 0;
+    !DOWN.swap(down, Relaxed) && pressed && foreground().is_some()
+}
+
 fn foreground() -> Option<HWND> {
     let mut process = 0;
     // SAFETY: plain queries; room for the answer.

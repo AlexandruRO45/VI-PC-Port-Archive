@@ -8218,7 +8218,7 @@ fn loose_held(
             h.remember(address, len, at, gone, &shadow);
             if let Some((w_start, w_end, w_at)) = free_window {
                 let (s_start, s_len) = shadow.span();
-                if s_start as u64 == w_start && (s_start as u64).saturating_add(s_len as u64) == w_end {
+                if s_start == w_start && s_start.saturating_add(s_len) == w_end {
                     h.remember_recent(w_start, w_end, w_end, w_at, gone, unsized_ask, &shadow);
                 }
             }

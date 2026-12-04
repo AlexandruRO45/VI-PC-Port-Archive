@@ -765,12 +765,7 @@ pub fn find_streamline_dir(explicit: Option<&Path>) -> Option<PathBuf> {
         std::env::var_os("LOCALAPPDATA")
             .map(|l| PathBuf::from(l).join("revictory").join("streamline")),
     ];
-    for dir in candidates.into_iter().flatten() {
-        if dir.join(INTERPOSER_DLL).is_file() {
-            return Some(dir);
-        }
-    }
-    None
+    candidates.into_iter().flatten().find(|dir| dir.join(INTERPOSER_DLL).is_file())
 }
 
 /// Whether NVIDIA Streamline DLSS Super Resolution initialized and is supported.
@@ -984,22 +979,22 @@ fn init_api(device: &ID3D12Device) -> Option<Api> {
             tracing::warn!("sl.interposer.dll is missing slInit");
             return None;
         };
-        let Some(shutdown) = proc_addr::<ffi::SlShutdown>(module, b"slShutdown\0") else { return None };
-        let Some(is_supported) = proc_addr::<ffi::SlIsFeatureSupported>(module, b"slIsFeatureSupported\0") else { return None };
-        let Some(evaluate) = proc_addr::<ffi::SlEvaluateFeature>(module, b"slEvaluateFeature\0") else { return None };
+        let shutdown = proc_addr::<ffi::SlShutdown>(module, b"slShutdown\0")?;
+        let is_supported = proc_addr::<ffi::SlIsFeatureSupported>(module, b"slIsFeatureSupported\0")?;
+        let evaluate = proc_addr::<ffi::SlEvaluateFeature>(module, b"slEvaluateFeature\0")?;
         let set_tag_for_frame = proc_addr::<ffi::SlSetTagForFrame>(module, b"slSetTagForFrame\0");
         let set_tag = proc_addr::<ffi::SlSetTag>(module, b"slSetTag\0");
         if set_tag_for_frame.is_none() && set_tag.is_none() {
             tracing::warn!("sl.interposer.dll has neither slSetTagForFrame nor slSetTag");
             return None;
         }
-        let Some(set_constants) = proc_addr::<ffi::SlSetConstants>(module, b"slSetConstants\0") else { return None };
+        let set_constants = proc_addr::<ffi::SlSetConstants>(module, b"slSetConstants\0")?;
         let get_feature_version = proc_addr::<ffi::SlGetFeatureVersion>(module, b"slGetFeatureVersion\0");
-        let Some(upgrade_interface) = proc_addr::<ffi::SlUpgradeInterface>(module, b"slUpgradeInterface\0") else { return None };
+        let upgrade_interface = proc_addr::<ffi::SlUpgradeInterface>(module, b"slUpgradeInterface\0")?;
         let get_native_interface = proc_addr::<ffi::SlGetNativeInterface>(module, b"slGetNativeInterface\0");
-        let Some(get_feature_function) = proc_addr::<ffi::SlGetFeatureFunction>(module, b"slGetFeatureFunction\0") else { return None };
-        let Some(get_new_frame_token) = proc_addr::<ffi::SlGetNewFrameToken>(module, b"slGetNewFrameToken\0") else { return None };
-        let Some(set_d3d_device) = proc_addr::<ffi::SlSetD3DDevice>(module, b"slSetD3DDevice\0") else { return None };
+        let get_feature_function = proc_addr::<ffi::SlGetFeatureFunction>(module, b"slGetFeatureFunction\0")?;
+        let get_new_frame_token = proc_addr::<ffi::SlGetNewFrameToken>(module, b"slGetNewFrameToken\0")?;
+        let set_d3d_device = proc_addr::<ffi::SlSetD3DDevice>(module, b"slSetD3DDevice\0")?;
         (
             init,
             shutdown,
@@ -1237,7 +1232,7 @@ pub(crate) fn perspective_matrices(
     far: f32,
     depth_inverted: bool,
 ) -> ([[f32; 4]; 4], [[f32; 4]; 4]) {
-    let fov = if fov_y.is_finite() && fov_y > 0.05 && fov_y < 3.0 { fov_y } else { 1.047_197_6 };
+    let fov = if fov_y.is_finite() && fov_y > 0.05 && fov_y < 3.0 { fov_y } else { std::f32::consts::FRAC_PI_3 };
     let asp = if aspect.is_finite() && aspect > 0.1 { aspect } else { 16.0 / 9.0 };
     let n = if near.is_finite() && near > 1e-4 { near } else { 0.1 };
     let f = if far.is_finite() && far > n + 1e-3 { far } else { 10_000.0 };
@@ -1361,7 +1356,7 @@ pub fn evaluate_dlss(list: &crate::external::Recording<'_>, inputs: &DlssDispatc
         camera_fwd: [0.0, 0.0, 1.0],
         camera_near: near,
         camera_far: if far > near { far } else { near + 10_000.0 },
-        camera_fov: if inputs.fov > 0.05 { inputs.fov } else { 1.047_197_6 },
+        camera_fov: if inputs.fov > 0.05 { inputs.fov } else { std::f32::consts::FRAC_PI_3 },
         camera_aspect_ratio: aspect,
         motion_vectors_invalid_value: ffi::INVALID_FLOAT,
         depth_inverted: if depth_inverted { ffi::BOOL_TRUE } else { ffi::BOOL_FALSE },

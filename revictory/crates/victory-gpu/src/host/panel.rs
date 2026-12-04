@@ -368,6 +368,8 @@ impl StartupState {
 
 /// The panel of a presenter.
 pub(super) struct Panel {
+    log_hitches: bool,
+    previous_present: Option<(Instant, Counters)>,
     began: Instant,
     since: Instant,
     frames: u32,
@@ -440,6 +442,8 @@ impl Panel {
             since: now,
             frames: 0,
             last: now,
+            log_hitches: crate::switch::on("VICTORY_PANEL_LOG"),
+            previous_present: None,
             worst: 0.0,
             before: Counters::default(),
             history: VecDeque::new(),
@@ -469,6 +473,9 @@ impl Panel {
     /// this call.
     pub(super) fn frame(&mut self, line: bool) {
         input::poll();
+        if self.log_hitches {
+            self.log_present();
+        }
         self.line_frames += 1;
         let line_frames = self.line_frames;
         if line {
@@ -512,6 +519,29 @@ impl Panel {
         }
         let Some(host) = super::host() else { return };
         self.sample(host, now, elapsed);
+    }
+
+    fn log_present(&mut self) {
+        let now = Instant::now();
+        let frame = crate::frame::current();
+        if input::performance_mark() {
+            tracing::info!(target: "victory_gpu::perf", frame, "PLAYER_MARK");
+        }
+        let counters = Counters::now();
+        if let Some((before, previous)) = self.previous_present.replace((now, counters))
+            && now.duration_since(before) >= Duration::from_millis(150)
+        {
+            let delta = counters.since(previous, 1.0);
+            tracing::info!(
+                target: "victory_gpu::perf",
+                frame,
+                interval_ms = now.duration_since(before).as_secs_f64() * 1e3,
+                submit_work_ms = delta[0] / 1e3,
+                gpu_idle_ms = delta[1] / 1e3,
+                dropped_draws = delta[4] as u64,
+                "SLOW_PRESENT"
+            );
+        }
     }
 
     /// Takes the numbers: `elapsed` since the last time, over `self.frames`.

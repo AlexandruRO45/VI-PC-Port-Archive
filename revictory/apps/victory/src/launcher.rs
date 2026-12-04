@@ -636,6 +636,7 @@ impl Drop for JobGuard {
 /// Runs a headless shader-translation or pipeline-warming child process with
 /// piped output, streaming live `PROGRESS` lines into the launcher UI while
 /// mirroring normal output into `launcher-output.txt`.
+#[allow(clippy::too_many_arguments)] // the job's own settings, passed as they came
 fn run_with_progress(
     job: Job,
     step: usize,

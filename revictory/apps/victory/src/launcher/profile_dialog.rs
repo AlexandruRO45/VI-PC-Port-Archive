@@ -147,6 +147,7 @@ unsafe extern "system" fn dlg_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
 ///
 /// When `copy_label` is `Some(text)`, displays a checkbox (initially checked if
 /// `copy_default` is true) letting the user clone the current profile's saves.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn prompt(
     parent: HWND,
     title: &str,

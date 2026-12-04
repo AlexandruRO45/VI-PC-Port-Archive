@@ -454,6 +454,62 @@ pub extern "system" fn XMemFree(address: *mut c_void, attributes: u64) {
     }
 }
 
+/// The least size of a block [`XMemAllocDefault`] takes from write-watched
+/// virtual memory below 2^40 instead of the host heap, in bytes
+/// (`VICTORY_ALLOC_WATCHED_KB`; unset or 0: none, every block from the host
+/// heap as before).
+///
+/// The host heap's memory is not write-watched, so a title buffer in it is
+/// compared whole wherever a refresh looks for what the CPU wrote. The
+/// title's committed resources take their memory here (its allocation hook
+/// calls this for the graphics allocator): one buffer of 21 MB at
+/// 0x1caa1020000 was looked at 2.1 times a frame, 44 MB and 11.7 ms of the
+/// refreshing threads, for 0.15 MB that had changed, and was the longest
+/// refresh of the flushes the submitting thread waits for (13.5 of 16.4 ms;
+/// play-20261201-212630, a Xeon E5-2680 v4).
+fn watched_from() -> usize {
+    static FROM: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *FROM.get_or_init(|| {
+        std::env::var("VICTORY_ALLOC_WATCHED_KB")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(0)
+            .saturating_mul(1024)
+    })
+}
+
+/// The blocks [`XMemAllocDefault`] took from virtual memory ([`watched_from`]).
+static WATCHED_BLOCKS: std::sync::Mutex<std::collections::BTreeSet<usize>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Allocates a single write-watched block below 2^40 and tracks it in [`WATCHED_BLOCKS`].
+fn alloc_watched(size: usize, align: usize) -> *mut c_void {
+    let pages = if align > PAGE { PAGES_2M } else { 0 };
+    let at = XMemVirtualAlloc(
+        std::ptr::null_mut(),
+        size,
+        MEM_RESERVE | MEM_COMMIT | pages,
+        GRAPHICS,
+        PAGE_READWRITE,
+    );
+    if !at.is_null() {
+        WATCHED_BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).insert(at as usize);
+    }
+    at
+}
+
+/// Releases `address` if it was tracked in [`WATCHED_BLOCKS`].
+fn free_watched(address: *mut c_void) -> bool {
+    if !(address as usize).is_multiple_of(PAGE) {
+        return false;
+    }
+    if WATCHED_BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).remove(&(address as usize)) {
+        title_virtual_free(address, 0, MEM_RELEASE);
+        return true;
+    }
+    false
+}
+
 /// The system allocator behind [`XMemAlloc`].
 pub extern "system" fn XMemAllocDefault(size: usize, attributes: u64) -> *mut c_void {
     if attributes & ALLOC_32BIT != 0 {
@@ -468,6 +524,15 @@ pub extern "system" fn XMemAllocDefault(size: usize, attributes: u64) -> *mut c_
     let Some(layout) = layout(size, attributes) else {
         return std::ptr::null_mut();
     };
+    // A big block from write-watched memory below 2^40 (`watched_from`).
+    let from = watched_from();
+    let align = layout.align();
+    if from != 0 && size >= from && align <= 2 * MIB {
+        let at = alloc_watched(size, align);
+        if !at.is_null() {
+            return at;
+        }
+    }
     // shortcut: the host heap's addresses lie above 2^40, unlike the
     // console's; nothing seen builds ray-tracing structures in this memory
     // (the title uses its GPU heap). Sub-allocate from a
@@ -499,6 +564,9 @@ pub extern "system" fn XMemFreeDefault(address: *mut c_void, attributes: u64) {
     unsafe {
         if attributes & ALLOC_32BIT != 0 {
             VirtualFree(address, 0, MEM_RELEASE);
+            return;
+        }
+        if watched_from() != 0 && free_watched(address) {
             return;
         }
         let user = address.cast::<u8>();
@@ -4518,5 +4586,22 @@ mod tests {
         assert!(page_window(&[a[0], b[0]], 0, PAGE).is_some());
         assert_eq!(XMemFreePhysicalPages(3, a.as_ptr()), 1);
         assert_eq!(XMemFreePhysicalPages(1, b.as_ptr()), 1);
+    }
+
+    #[test]
+    fn watched_default_blocks_alloc_below_40bit_and_free() {
+        let at = alloc_watched(2 * PAGE, PAGE);
+        assert!(!at.is_null());
+        assert_eq!(at as usize % PAGE, 0);
+        assert!((at as usize) < (1usize << 40));
+        // SAFETY: `alloc_watched` committed `2 * PAGE` readable/writable bytes.
+        unsafe {
+            std::ptr::write_bytes(at.cast::<u8>(), 0xAB, 2 * PAGE);
+            assert_eq!(*at.cast::<u8>(), 0xAB);
+        }
+        assert!(free_watched(at));
+        assert!(!free_watched(at));
+        // Unaligned addresses bypass the lock and return false.
+        assert!(!free_watched((at as usize + 16) as *mut c_void));
     }
 }

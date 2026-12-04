@@ -89,7 +89,13 @@ skipping just the startup intro with `-SkipIntro`).
 
 ## Requirements
 
-- Windows 10 or 11, x64, a CPU with AVX2
+- Windows 10 or 11, x64, a CPU with AVX2. **On Windows 10** the in-box D3D12 runtime
+  stops at shader model 6.5 and refuses every pipeline (log: `the D3D12 runtime
+  refuses directly indexed descriptor heaps`). Get the
+  [D3D12 Agility SDK 1.621.0](https://www.nuget.org/packages/Microsoft.Direct3D.D3D12/1.621.0)
+  (a `.nupkg` is a zip), and copy `build\native\bin\x64\D3D12Core.dll` and
+  `d3d12SDKLayers.dll` into a `D3D12` folder next to `victory.exe`; `victory.exe`
+  exports `D3D12SDKVersion`/`D3D12SDKPath` so the system loads it from there.
 - A Direct3D 12 GPU with Shader Model 6.6 and Mesh Shaders:
   - **AMD (Primary):** Radeon RX 9070 XT (16 GB) / RDNA 3 & 4
   - **NVIDIA (Work in Progress):** RTX 20+ (12 GB+ VRAM recommended; DLSS requires RTX 20+,
@@ -435,6 +441,17 @@ trace (`VICTORY_AMBIENT`, `VICTORY_REFLECT_STANDIN`):
 2. Try `-NoSoftPages`.
 3. Delete `overlay.txt` to drop saved menu choices.
 4. Keep the log; it names the setting behind most lines.
+
+To mark a glitch and log individual present gaps, start with
+`-Log -More @{ VICTORY_PANEL_LOG = '1'; VICTORY_LOG = 'warn,victory_gpu::perf=info' }`.
+Press F4 while the game is focused for a `PLAYER_MARK`. Gaps of at least
+150 ms between successful presents produce a `SLOW_PRESENT` line. Both work
+with the HUD hidden.
+
+Run `scripts\shader-diff.ps1` to find the installed GDK and Windows SDK shader
+compilers, run the differential tests serially, and save the output under
+`target\diagnostics`. Use `-Warp` for the software adapter or `-List` to
+list tests without requiring either compiler.
 
 **Clearing the shader cache is not needed.** Translations are stored per translator
 version and settings, so an old build never picks up a new build's shaders or the

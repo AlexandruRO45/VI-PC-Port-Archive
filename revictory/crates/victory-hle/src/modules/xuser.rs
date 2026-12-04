@@ -280,16 +280,16 @@ fn spawn_picker_pad_poller() {
                 if unsafe { XInputGetState(slot, &mut state) } == 0 {
                     let btns = state.Gamepad.wButtons;
                     let ly = state.Gamepad.sThumbLY;
-                    if (btns & XINPUT_GAMEPAD_DPAD_UP as u16) != 0 || ly > 18_000 {
+                    if (btns & XINPUT_GAMEPAD_DPAD_UP) != 0 || ly > 18_000 {
                         up = true;
                     }
-                    if (btns & XINPUT_GAMEPAD_DPAD_DOWN as u16) != 0 || ly < -18_000 {
+                    if (btns & XINPUT_GAMEPAD_DPAD_DOWN) != 0 || ly < -18_000 {
                         down = true;
                     }
-                    if (btns & XINPUT_GAMEPAD_A as u16) != 0 {
+                    if (btns & XINPUT_GAMEPAD_A) != 0 {
                         a = true;
                     }
-                    if (btns & XINPUT_GAMEPAD_B as u16) != 0 {
+                    if (btns & XINPUT_GAMEPAD_B) != 0 {
                         b = true;
                     }
                 }
