@@ -137,10 +137,19 @@ pub(crate) static AMBIENT_SHADED: LiveBool = LiveBool::new("VICTORY_AMBIENT_SHAD
 /// The creases' shade: strength and radius in metres (`VICTORY_AMBIENT_SHADE`).
 pub(crate) static AMBIENT_STRENGTH: LiveF32 = LiveF32::new("VICTORY_AMBIENT_SHADE strength", || shade_set()[0]);
 pub(crate) static AMBIENT_RADIUS: LiveF32 = LiveF32::new("VICTORY_AMBIENT_SHADE radius", || shade_set()[1]);
-/// The most the air scatters, as a multiple of the light around (0: what the
-/// title has; `VICTORY_AMBIENT_AIR`).
-pub(crate) static AMBIENT_AIR: LiveF32 =
-    LiveF32::new("VICTORY_AMBIENT_AIR", || env_f32("VICTORY_AMBIENT_AIR").filter(|v| *v > 0.0).unwrap_or(0.0));
+/// The most the air scatters indoors, as a multiple of the light around
+/// (`VICTORY_AMBIENT_AIR`, default 2.5 indoors; `0` or `off`: what the title has).
+pub(crate) static AMBIENT_AIR: LiveF32 = LiveF32::new("VICTORY_AMBIENT_AIR", air_at_start);
+
+#[cfg(windows)]
+fn air_at_start() -> f32 {
+    crate::ambient::air_at_start()
+}
+
+#[cfg(not(windows))]
+fn air_at_start() -> f32 {
+    0.0
+}
 /// The most the alpha light froxels hold indoors (glass, smoke, particles and
 /// haze), as a multiple of the light around (`VICTORY_AMBIENT_ALPHA`, default 2;
 /// `0` or `off`: what the title has).

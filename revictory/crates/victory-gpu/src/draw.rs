@@ -4340,10 +4340,11 @@ impl State {
     /// (`crate::ambient`). Whether it recorded anything.
     fn ambient(&self, list: &HostList, p: &HostPipeline, role: crate::ambient::Role, groups: [u32; 3]) -> bool {
         use crate::ambient::{
-            AIR, ALPHA, DEPTH, LASER_LIST, LASER_MASK, LASER_OUT, LIGHT, LIGHT_CB, LIGHT_COLORS, LIGHT_LIST,
-            PARTICLE_COUNTS, PARTICLE_EMITTERS, PARTICLE_STATE, RADIANCE, RAW_LIGHT, RAW_LIGHT_CB, RAYMISS_DEPTH,
-            RAYMISS_META, RAYMISS_OUT, Role, SECONDARY_F32, SECONDARY_U32, SKY_PROBE, VIEW_LIGHTS, VIEW_RAYMISS,
-            VIEW_RESOLVE, VIEW_SECONDARY, Views,
+            AIR, ALPHA, DEPTH, GBUF_NORMAL, LASER_LIST, LASER_MASK, LASER_OUT, LIGHT, LIGHT_CB, LIGHT_COLORS,
+            LIGHT_LIST, PARTICLE_COUNTS, PARTICLE_EMITTERS, PARTICLE_STATE, PROBE_HEADERS, PROBE_RAY_DIST,
+            PROBE_RAY_RAD, PROBE_RAYDIRS, RADIANCE, RAW_LIGHT, RAW_LIGHT_CB, RAYMISS_DEPTH, RAYMISS_META,
+            RAYMISS_OUT, ROUGH_SPEC, ROUGH_SPEC_CB, Role, SECONDARY_F32, SECONDARY_U32, SKY_PROBE, STENCIL,
+            VIEW_LIGHTS, VIEW_PROBE_RAYMISS, VIEW_RAYMISS, VIEW_RESOLVE, VIEW_SECONDARY, Views,
         };
         let Some(t) = p.stages.first().map(|s| s.translated()) else {
             return false;
@@ -4351,6 +4352,53 @@ impl State {
         let entry = |kind: ResourceType, at: (u8, u32)| self.table_view(t, true, kind, at);
         let handle = |kind: ResourceType, at: (u8, u32)| self.table_handle(t, true, kind, at);
         match role {
+            Role::ProbeRayMiss => {
+                let (
+                    Some((rad_d, rad_h)),
+                    Some((dist_d, dist_h)),
+                    Some((hdr_d, hdr_h)),
+                    Some(dirs_h),
+                    Some(view_h),
+                ) = (
+                    entry(ResourceType::Uav, PROBE_RAY_RAD)
+                        .filter(|(d, _)| d.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && d.Width >= 4),
+                    entry(ResourceType::Uav, PROBE_RAY_DIST)
+                        .filter(|(d, _)| d.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && d.Width >= 4),
+                    entry(ResourceType::Srv, PROBE_HEADERS)
+                        .filter(|(d, _)| d.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && d.Width >= 12),
+                    handle(ResourceType::Srv, PROBE_RAYDIRS),
+                    handle(ResourceType::Srv, VIEW_PROBE_RAYMISS),
+                )
+                else {
+                    once!("no probe raymiss buffers after CS_ScreenProbe_RayMiss");
+                    return false;
+                };
+                let max_by_rad = rad_d.Width / 4;
+                let max_by_dist = dist_d.Width / 4;
+                let max_by_hdr = (hdr_d.Width / 12).saturating_mul(128);
+                let ray_count = max_by_rad.min(max_by_dist).min(max_by_hdr).min(2_097_152) as u32;
+                if ray_count == 0 {
+                    return false;
+                }
+                let camera = crate::live::AMBIENT_CAMERA
+                    .get()
+                    .then(|| self.table_camera(t, VIEW_PROBE_RAYMISS))
+                    .flatten();
+                return crate::ambient::after(list, role, &Views {
+                    image: rad_h,
+                    depth: hdr_h,
+                    aux0: Some(dirs_h),
+                    aux1: Some(view_h),
+                    stencil: None,
+                    normal: None,
+                    aux_uav: Some(dist_h),
+                    format: 0,
+                    size: [ray_count, 1],
+                    slices: 1,
+                    probe: None,
+                    camera,
+                });
+            }
             Role::RayMiss => {
                 let probe = entry(ResourceType::Srv, SKY_PROBE)
                     .filter(|(p, _)| {
@@ -4379,6 +4427,9 @@ impl State {
                         depth: dep_h,
                         aux0: Some(meta_h),
                         aux1: Some(view_h),
+                        stencil: None,
+                        normal: None,
+                        aux_uav: None,
                         format: out_d.Format.0 as u32,
                         size: [out_d.Width as u32, out_d.Height],
                         slices: 1,
@@ -4395,6 +4446,9 @@ impl State {
                     depth: probe,
                     aux0: None,
                     aux1: None,
+                    stencil: None,
+                    normal: None,
+                    aux_uav: None,
                     format: 0,
                     size: [0, 0],
                     slices: 6,
@@ -4433,6 +4487,9 @@ impl State {
                     depth,
                     aux0: None,
                     aux1: None,
+                    stencil: None,
+                    normal: None,
+                    aux_uav: None,
                     format: of.Format.0 as u32,
                     size: [of.Width as u32, of.Height],
                     slices: 1,
@@ -4454,6 +4511,9 @@ impl State {
                     depth: list_h,
                     aux0: Some(colors_h),
                     aux1: Some(view_h),
+                    stencil: None,
+                    normal: None,
+                    aux_uav: None,
                     format: 0,
                     size: [384, 1],
                     slices: 1,
@@ -4475,6 +4535,9 @@ impl State {
                     depth: list_h,
                     aux0: Some(mask_h),
                     aux1: None,
+                    stencil: None,
+                    normal: None,
+                    aux_uav: None,
                     format: 0,
                     size: [384, 1],
                     slices: 1,
@@ -4500,6 +4563,9 @@ impl State {
                     depth: counts_h,
                     aux0: Some(emitters_h),
                     aux1: None,
+                    stencil: None,
+                    normal: None,
+                    aux_uav: None,
                     format: 0,
                     size: [groups[0], emitter_idx],
                     slices: 1,
@@ -4516,13 +4582,23 @@ impl State {
             Role::Air => entry(ResourceType::Uav, AIR),
             Role::Alpha => entry(ResourceType::Uav, ALPHA),
             Role::Reflect(kind) => kind.slots.iter().find_map(|&at| entry(ResourceType::Uav, at)),
-            Role::RayMiss | Role::Secondary | Role::Lights | Role::Laser | Role::Particle => unreachable!(),
+            Role::ProbeRayMiss
+            | Role::RayMiss
+            | Role::Secondary
+            | Role::Lights
+            | Role::Laser
+            | Role::Particle => unreachable!(),
         };
         let depth = match role {
             Role::Resolve { .. } => entry(ResourceType::Srv, DEPTH),
             Role::Reflect(kind) => entry(ResourceType::Srv, kind.depth),
             Role::Radiance | Role::Air | Role::Alpha => image,
-            Role::RayMiss | Role::Secondary | Role::Lights | Role::Laser | Role::Particle => unreachable!(),
+            Role::ProbeRayMiss
+            | Role::RayMiss
+            | Role::Secondary
+            | Role::Lights
+            | Role::Laser
+            | Role::Particle => unreachable!(),
         };
         let (Some((of, image)), Some((seen, depth))) = (image, depth) else {
             once!(?role, "no stand-in for the indirect light: other tables");
@@ -4558,11 +4634,45 @@ impl State {
         let view_buf = matches!(role, Role::Resolve { .. })
             .then(|| handle(ResourceType::Srv, VIEW_RESOLVE))
             .flatten();
+        let stencil = matches!(role, Role::Resolve { .. })
+            .then(|| {
+                entry(ResourceType::Srv, STENCIL)
+                    .filter(|(d, _)| {
+                        d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+                            && matches!(d.Format.0, 19 | 20 | 21 | 44 | 45 | 47)
+                            && (d.Width, d.Height) == (of.Width, of.Height)
+                    })
+                    .map(|(_, h)| h)
+            })
+            .flatten();
+        let normal = matches!(role, Role::Resolve { .. })
+            .then(|| {
+                entry(ResourceType::Srv, GBUF_NORMAL)
+                    .filter(|(d, _)| {
+                        d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+                            && (d.Width, d.Height) == (of.Width, of.Height)
+                    })
+                    .map(|(_, h)| h)
+            })
+            .flatten();
+        let rough_spec = match role {
+            Role::Resolve { cb } => entry(ResourceType::Uav, if cb { ROUGH_SPEC_CB } else { ROUGH_SPEC })
+                .filter(|(d, _)| {
+                    d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+                        && d.Format.0 == 42
+                        && (d.Width, d.Height) == (of.Width, of.Height)
+                })
+                .map(|(_, h)| h),
+            _ => None,
+        };
         crate::ambient::after(list, role, &Views {
             image,
             depth,
             aux0: raw_light,
             aux1: view_buf,
+            stencil,
+            normal,
+            aux_uav: rough_spec,
             format: of.Format.0 as u32,
             size: [of.Width as u32, of.Height],
             slices: u32::from(of.DepthOrArraySize),

@@ -36,6 +36,30 @@
 //!   `+0x5e13216` with a hardcoded 4:3 / 16:9 table (`+0x617c1f8`). NOP-ing
 //!   that single 8-byte store preserves true Hor+ aspect ratio for 16:10, 21:9,
 //!   and 32:9 displays.
+//! - **UI scaling.** The title's `fwui` stylesheets and Scaleform movies are
+//!   authored in 4K pixel coordinates (2160p reference height), so running at a
+//!   lower output resolution (e.g. `1920x1080` or `2560x1440`) leaves HUD
+//!   widgets anchored to the right corners but drawn oversized (`2x` at 1080p,
+//!   `1.5x` at 1440p). `fwui` already propagates `rootElement+0x108`
+//!   (`m_layoutScale`) end-to-end: `FUN_14530e230`/`FUN_14530e9a0` scale screen
+//!   rects (feeding both C++ minimap NDC at `+0x23402d0` and hit-testing at
+//!   `+0x2a2e130`), `FUN_140593b70` (`fwuiMovieElement::vtable[+0x1c0]`) feeds
+//!   the Scaleform viewport & root `DisplayObject` scale matrix in
+//!   `+0x530df70`/`+0x102d470`, and `+0x0593c00` divides child offsets by the
+//!   cumulative scale to stay in local 4K units. Three coordinated patches make
+//!   this work cleanly without double-scaling or layout desync:
+//!   1. `+0x4f21be4` (`FUN_144f21b90`): for screen-space UIs (`rdi ==
+//!      DAT_14999abb0`, leaving offscreen render-target UIs untouched), writes
+//!      `scale = min(w/3840, h/2160)` to `root+0x108/+0x10c` and lays out into
+//!      the virtual rect `(x/s, y/s, w/s, h/s)` at `root+0x1f8`.
+//!   2. `+0x07bd072` (`FUN_1407bd050`, `fwuiRootElement::Measure`): NOPs the
+//!      `call +0x07bd0a0` that otherwise resets `root+0x108/+0x10c` back to
+//!      `(1.0, 1.0)` immediately after `FUN_144f21b90` on every Measure pass.
+//!   3. `+0x05c6230` + `+0x05c63c5` (`FUN_1405c61a0`, `fwuiSafeZone` layout):
+//!      for screen-space UIs (`r14 == DAT_14999abb0`), divides its queried
+//!      `(w, h)` by `scale` and normalizes its internal scale factor to `1.0`
+//!      so SafeZone containers lay out in virtual 4K space instead of
+//!      double-scaling under `root+0x108`.
 //! - **Render scale.** The upscaler the title picks (+0x7e93f0: 6, its own,
 //!   except on Series S with a flag, 7, AMD FidelityFX) gives the render
 //!   size from the output size (+0x7e92f0 → the upscaler's +0x50 method):
@@ -298,6 +322,235 @@ pub fn aspect_snap_nop() -> Vec<u8> {
     vec![0x90; ASPECT_SNAP.bytes.len()]
 }
 
+/// Global screen-space UI viewport provider (`DAT_14999abb0`, vtable `0x14619bd70`).
+/// Compared against `rdi` inside `FUN_144f21b90` so offscreen render-target UIs
+/// with custom viewport providers are left unscaled.
+pub const UI_SCREEN_PROVIDER: usize = 0x999abb0;
+
+/// `+0x4f21be4..+0x4f21c45` inside `FUN_144f21b90` (`fwuiRootElement` viewport
+/// rect update, called before every layout pass at `+0x0590c45` and on resize at
+/// `+0x2a81bac`): converts `[left, top, right, bottom]` to floats and stores
+/// `(x, y, w, h)` into `rootElement+0x1f8` via two trivial copy helpers.
+pub const UI_SCALE: Site = Site {
+    at: 0x4f21be4,
+    what: "fwui root viewport scale",
+    bytes: &[
+        0x41, 0x8b, 0x04, 0x24, // mov eax, [r12] (bottom)
+        0x41, 0x8b, 0x0e, // mov ecx, [r14] (top)
+        0x45, 0x8b, 0x07, // mov r8d, [r15] (right)
+        0x8b, 0x13, // mov edx, [rbx] (left)
+        0x48, 0x8d, 0x7c, 0x24, 0x68, // lea rdi, [rsp+0x68]
+        0x29, 0xc8, // sub eax, ecx
+        0x41, 0x29, 0xd0, // sub r8d, edx
+        0xc5, 0xfa, 0x2a, 0xc0, // vcvtsi2ss xmm0, xmm0, eax
+        0xc4, 0xc1, 0x72, 0x2a, 0xc8, // vcvtsi2ss xmm1, xmm1, r8d
+        0x4c, 0x8d, 0x44, 0x24, 0x48, // lea r8, [rsp+0x48]
+        0xc4, 0xc1, 0x7a, 0x11, 0x08, // vmovss [r8], xmm1
+        0xc4, 0xc1, 0x7a, 0x11, 0x40, 0x04, // vmovss [r8+4], xmm0
+        0xc5, 0xea, 0x2a, 0xc1, // vcvtsi2ss xmm0, xmm2, ecx
+        0x48, 0x89, 0xf9, // mov rcx, rdi
+        0xc5, 0xea, 0x2a, 0xca, // vcvtsi2ss xmm1, xmm2, edx
+        0x48, 0x8d, 0x54, 0x24, 0x50, // lea rdx, [rsp+0x50]
+        0xc4, 0xe3, 0x71, 0x21, 0xc0, 0x10, // vinsertps xmm0, xmm1, xmm0, 0x10
+        0xc5, 0xf8, 0x29, 0x02, // vmovaps [rdx], xmm0
+        0xe8, 0x2e, 0x00, 0x00, 0x00, // call +0x4f21c60
+        0x48, 0x81, 0xc6, 0xf8, 0x01, 0x00, 0x00, // add rsi, 0x1f8
+        0x48, 0x89, 0xfa, // mov rdx, rdi
+        0x48, 0x89, 0xf1, // mov rcx, rsi
+        0xe8, 0x3c, 0x00, 0x00, 0x00, // call +0x4f21c80
+        0x90, // nop
+    ],
+};
+
+/// UI scale factor relative to the title's 4K (`3840x2160`) authored UI space.
+///
+/// Uses `min(w / 3840, h / 2160)` so 16:9 and ultrawide resolutions match 4K
+/// vertical HUD proportions (`0.5` at 1080p, `2/3` at 1440p, `1.0` at 2160p /
+/// 5120x2160) while narrower aspects (e.g. 16:10) never squeeze the virtual
+/// canvas below 3840px wide. Returns `None` when `scale == 1.0`.
+pub fn ui_scale_for_output(width: u32, height: u32) -> Option<f32> {
+    let scale = (width as f32 / 3840.0).min(height as f32 / 2160.0);
+    ((scale - 1.0).abs() > 1e-4).then_some(scale)
+}
+
+/// What goes at [`UI_SCALE`] for `scale` (using `provider_rel_target` as the
+/// image offset of `DAT_14999abb0`, normally [`UI_SCREEN_PROVIDER`]).
+pub fn ui_scale_code_with_target(scale: f32, provider_target: usize) -> Vec<u8> {
+    let at = UI_SCALE.at;
+    let inv_scale = 1.0f32 / scale;
+    let mut c = Vec::with_capacity(UI_SCALE.bytes.len());
+    // Load [left, top, w, h] from [rbx], [r14], [r15], [r12].
+    c.extend([0x41, 0x8b, 0x04, 0x24]); // mov eax, [r12] (bottom)
+    c.extend([0x41, 0x8b, 0x0e]); // mov ecx, [r14] (top)
+    c.extend([0x45, 0x8b, 0x07]); // mov r8d, [r15] (right)
+    c.extend([0x8b, 0x13]); // mov edx, [rbx] (left)
+    c.extend([0x29, 0xc8]); // sub eax, ecx (h = bottom - top)
+    c.extend([0x41, 0x29, 0xd0]); // sub r8d, edx (w = right - left)
+    // Pack [left, top, w, h] into xmm0 and convert all 4 i32s to f32.
+    c.extend([0xc5, 0xf9, 0x6e, 0xc2]); // vmovd xmm0, edx
+    c.extend([0xc4, 0xe3, 0x79, 0x22, 0xc1, 0x01]); // vpinsrd xmm0, xmm0, ecx, 1
+    c.extend([0xc4, 0xc3, 0x79, 0x22, 0xc0, 0x02]); // vpinsrd xmm0, xmm0, r8d, 2
+    c.extend([0xc4, 0xe3, 0x79, 0x22, 0xc0, 0x03]); // vpinsrd xmm0, xmm0, eax, 3
+    c.extend([0xc5, 0xf8, 0x5b, 0xc0]); // vcvtdq2ps xmm0, xmm0
+    // Only scale screen-space UI (rdi == DAT_14999abb0).
+    c.extend([0x48, 0x3b, 0x3d]); // cmp rdi, [rip + rel32]
+    c.extend(rel(provider_target, at + c.len() + 4));
+    let jne_disp_idx = c.len() + 1;
+    c.extend([0x75, 0x00]); // jne skip_scale
+    let scaled_start = c.len();
+    // Write rootElement->m_layoutScale (+0x108, +0x10c) = (scale, scale).
+    c.push(0xb8); // mov eax, scale_bits
+    c.extend(scale.to_le_bytes());
+    c.extend([0x89, 0x86, 0x08, 0x01, 0x00, 0x00]); // mov [rsi+0x108], eax
+    c.extend([0x89, 0x86, 0x0c, 0x01, 0x00, 0x00]); // mov [rsi+0x10c], eax
+    // Scale [left, top, w, h] by 1/scale into virtual 2160p-referenced units.
+    c.push(0xb8); // mov eax, inv_scale_bits
+    c.extend(inv_scale.to_le_bytes());
+    c.extend([0xc5, 0xf9, 0x6e, 0xc8]); // vmovd xmm1, eax
+    c.extend([0xc5, 0xf9, 0x70, 0xc9, 0x00]); // vpshufd xmm1, xmm1, 0
+    c.extend([0xc5, 0xf8, 0x59, 0xc1]); // vmulps xmm0, xmm0, xmm1
+    // skip_scale:
+    c[jne_disp_idx] = (c.len() - scaled_start) as u8;
+    // Store [left, top, w, h] to rootElement+0x1f8 (unaligned: +0x1f8 is 8-byte aligned).
+    c.extend([0xc5, 0xf8, 0x11, 0x86, 0xf8, 0x01, 0x00, 0x00]); // vmovups [rsi+0x1f8], xmm0
+    assert!(c.len() <= UI_SCALE.bytes.len());
+    c.resize(UI_SCALE.bytes.len(), 0x90);
+    c
+}
+
+/// What goes at [`UI_SCALE`] for `scale` against [`UI_SCREEN_PROVIDER`].
+pub fn ui_scale_code(scale: f32) -> Vec<u8> {
+    ui_scale_code_with_target(scale, UI_SCREEN_PROVIDER)
+}
+
+/// `+0x07bd072` inside `FUN_1407bd050` (`fwuiRootElement::Measure`, referenced
+/// solely by `fwuiRootElement::vtable[+0x130]` at `+0x6310d00`): `call +0x07bd0a0`
+/// resets `rootElement->m_layoutScale` (`+0x108/+0x10c`) back to `(1.0, 1.0)`
+/// immediately after `FUN_144f21b90` sets it. NOP-ing this 5-byte call preserves
+/// the root scale set by [`UI_SCALE`] (while offscreen roots keep their
+/// constructor default `(1.0, 1.0)`).
+pub const UI_ROOT_MEASURE_SCALE_RESET: Site = Site {
+    at: 0x7bd072,
+    what: "fwui root measure layout-scale reset",
+    bytes: &[0xe8, 0x29, 0x00, 0x00, 0x00], // call +0x7bd0a0
+};
+
+/// What goes at [`UI_ROOT_MEASURE_SCALE_RESET`]: 5 NOP bytes.
+pub fn ui_root_measure_scale_reset_nop() -> Vec<u8> {
+    vec![0x90; UI_ROOT_MEASURE_SCALE_RESET.bytes.len()]
+}
+
+/// `.rdata` float constants read by `FUN_1405c61a0` (`fwuiSafeZone` layout).
+pub const UI_INV_3840: usize = 0x615a600;
+pub const UI_INV_2160: usize = 0x615a604;
+pub const UI_HALF_F32: usize = 0x5fc6edc;
+
+/// `+0x05c63c5..+0x05c63d0` (11 bytes of `int3` padding at the tail of
+/// `FUN_1405c61a0`): holds the 11-byte helper called by [`UI_SAFEZONE_SCALE`]
+/// (`vdivss xmm8, xmm8, xmm10 ; vdivss xmm9, xmm9, xmm10 ; ret`).
+pub const UI_SAFEZONE_HELPER: Site = Site {
+    at: 0x5c63c5,
+    what: "fwui safezone virtual-size helper",
+    bytes: &[0xcc; 11],
+};
+
+/// What goes at [`UI_SAFEZONE_HELPER`].
+pub fn ui_safezone_helper_code() -> Vec<u8> {
+    vec![
+        0xc4, 0x41, 0x3a, 0x5e, 0xc2, // vdivss xmm8, xmm8, xmm10
+        0xc4, 0x41, 0x32, 0x5e, 0xca, // vdivss xmm9, xmm9, xmm10
+        0xc3, // ret
+    ]
+}
+
+/// `+0x05c6230..+0x05c6291` inside `FUN_1405c61a0` (`fwuiSafeZone` layout):
+/// converts `(ebx=w, eax=h)` to floats, computes `scale = min(w/3840, h/2160)`,
+/// and derives safe-zone margins/dimensions. Under [`UI_SCALE`], screen-space
+/// SafeZone containers (`r14 == DAT_14999abb0`) must lay out in virtual 4K space
+/// `(w/scale, h/scale)` with internal scale `1.0` so `root+0x108` does not
+/// double-scale them.
+pub const UI_SAFEZONE_SCALE: Site = Site {
+    at: 0x5c6230,
+    what: "fwui safezone layout scale",
+    bytes: &[
+        0x89, 0xd9, // mov ecx, ebx
+        0x89, 0xc0, // mov eax, eax
+        0xc5, 0x7a, 0x10, 0x1d, 0xa0, 0x0c, 0xa0, 0x05, // vmovss xmm11, [+0x5fc6edc] (0.5f)
+        0x31, 0xdb, // xor ebx, ebx
+        0x4c, 0x8d, 0x74, 0x24, 0x20, // lea r14, [rsp+0x20]
+        0xc4, 0x61, 0xfa, 0x2a, 0xc8, // vcvtsi2ss xmm9, xmm0, rax
+        0xc4, 0x61, 0xfa, 0x2a, 0xc1, // vcvtsi2ss xmm8, xmm0, rcx
+        0xc5, 0xba, 0x59, 0x05, 0xab, 0x43, 0xb9, 0x05, // vmulss xmm0, xmm8, [+0x615a600] (1/3840)
+        0xc5, 0xb2, 0x59, 0x0d, 0xa7, 0x43, 0xb9, 0x05, // vmulss xmm1, xmm9, [+0x615a604] (1/2160)
+        0xc5, 0x7a, 0x5d, 0xd1, // vminss xmm10, xmm0, xmm1
+        0xc5, 0xfa, 0x10, 0x05, 0x6f, 0x0c, 0xa0, 0x05, // vmovss xmm0, [+0x5fc6ed8] (1.0f)
+        0xc5, 0xfa, 0x5c, 0x8f, 0xf0, 0x01, 0x00, 0x00, // vsubss xmm1, xmm0, [rdi+0x1f0]
+        0xc5, 0xfa, 0x5c, 0x87, 0xf4, 0x01, 0x00, 0x00, // vsubss xmm0, xmm0, [rdi+0x1f4]
+        0xc5, 0xba, 0x59, 0xc9, // vmulss xmm1, xmm8, xmm1
+        0xc5, 0xb2, 0x59, 0xc0, // vmulss xmm0, xmm9, xmm0
+        0xc5, 0x22, 0x59, 0xe1, // vmulss xmm12, xmm11, xmm1
+        0xc5, 0x22, 0x59, 0xe8, // vmulss xmm13, xmm11, xmm0
+        0xc5, 0x3a, 0x5c, 0xf1, // vsubss xmm14, xmm8, xmm1
+        0xc5, 0x32, 0x5c, 0xf8, // vsubss xmm15, xmm9, xmm0
+    ],
+};
+
+/// What goes at [`UI_SAFEZONE_SCALE`] for the given RIP-relative target offsets.
+pub fn ui_safezone_scale_code_with_targets(
+    provider_target: usize,
+    helper_target: usize,
+    inv_3840_target: usize,
+    inv_2160_target: usize,
+    half_target: usize,
+) -> Vec<u8> {
+    let at = UI_SAFEZONE_SCALE.at;
+    let mut c = Vec::with_capacity(UI_SAFEZONE_SCALE.bytes.len());
+    // Convert (ebx=w, eax=h) -> (xmm8, xmm9) and compute xmm10 = min(w/3840, h/2160).
+    c.extend([0xc5, 0x7a, 0x2a, 0xc3]); // vcvtsi2ss xmm8, xmm0, ebx
+    c.extend([0xc5, 0x7a, 0x2a, 0xc8]); // vcvtsi2ss xmm9, xmm0, eax
+    c.extend([0xc5, 0xba, 0x59, 0x05]); // vmulss xmm0, xmm8, [rip + rel32] (1/3840)
+    c.extend(rel(inv_3840_target, at + c.len() + 4));
+    c.extend([0xc5, 0xb2, 0x59, 0x0d]); // vmulss xmm1, xmm9, [rip + rel32] (1/2160)
+    c.extend(rel(inv_2160_target, at + c.len() + 4));
+    c.extend([0xc5, 0x7a, 0x5d, 0xd1]); // vminss xmm10, xmm0, xmm1
+    // Only normalize screen-space UI (r14 == DAT_14999abb0).
+    c.extend([0x4c, 0x3b, 0x35]); // cmp r14, [rip + rel32]
+    c.extend(rel(provider_target, at + c.len() + 4));
+    let jne_disp_idx = c.len() + 1;
+    c.extend([0x75, 0x00]); // jne skip_scale
+    let scaled_start = c.len();
+    c.push(0xe8); // call ui_safezone_helper (xmm8 /= xmm10; xmm9 /= xmm10)
+    c.extend(rel(helper_target, at + c.len() + 4));
+    c.extend([0xc4, 0x41, 0x2a, 0x5e, 0xd2]); // vdivss xmm10, xmm10, xmm10 (1.0f)
+    // skip_scale:
+    c[jne_disp_idx] = (c.len() - scaled_start) as u8;
+    // Derive safe-zone dimensions and half-margins directly from [rdi+0x1f0/+0x1f4].
+    c.extend([0xc5, 0x7a, 0x10, 0x1d]); // vmovss xmm11, [rip + rel32] (0.5f)
+    c.extend(rel(half_target, at + c.len() + 4));
+    c.extend([0xc5, 0x3a, 0x59, 0xb7, 0xf0, 0x01, 0x00, 0x00]); // vmulss xmm14, xmm8, [rdi+0x1f0]
+    c.extend([0xc5, 0x32, 0x59, 0xbf, 0xf4, 0x01, 0x00, 0x00]); // vmulss xmm15, xmm9, [rdi+0x1f4]
+    c.extend([0xc4, 0xc1, 0x3a, 0x5c, 0xce]); // vsubss xmm1, xmm8, xmm14
+    c.extend([0xc4, 0xc1, 0x32, 0x5c, 0xc7]); // vsubss xmm0, xmm9, xmm15
+    c.extend([0xc5, 0x22, 0x59, 0xe1]); // vmulss xmm12, xmm11, xmm1
+    c.extend([0xc5, 0x22, 0x59, 0xe8]); // vmulss xmm13, xmm11, xmm0
+    c.extend([0x31, 0xdb]); // xor ebx, ebx
+    c.extend([0x4c, 0x8d, 0x74, 0x24, 0x20]); // lea r14, [rsp+0x20]
+    assert!(c.len() <= UI_SAFEZONE_SCALE.bytes.len());
+    c.resize(UI_SAFEZONE_SCALE.bytes.len(), 0x90);
+    c
+}
+
+/// What goes at [`UI_SAFEZONE_SCALE`] against the retail image's targets.
+pub fn ui_safezone_scale_code() -> Vec<u8> {
+    ui_safezone_scale_code_with_targets(
+        UI_SCREEN_PROVIDER,
+        UI_SAFEZONE_HELPER.at,
+        UI_INV_3840,
+        UI_INV_2160,
+        UI_HALF_F32,
+    )
+}
+
 /// The title's own upscaler, its method +0x28f1e70: `mov dword [rcx+90h],
 /// 2/3` (the scale +0x7e9440 renders at).
 pub const OWN_SCALE: Site = Site {
@@ -476,6 +729,29 @@ pub unsafe fn apply_asked(base: usize, size: usize, allow_upscaler_override: boo
         if is_non_16_9(w, h) {
             patch_aspect = true;
         }
+        if let Some(ui_scale) = ui_scale_for_output(w, h) {
+            let label = format!("{ui_scale:.4}x for {w}x{h}");
+            // SAFETY: caller guarantees the image of `size` bytes at `base` is mapped.
+            let root_ok = unsafe {
+                matches(base, size, &UI_SCALE) == Patched::Done
+                    && matches(base, size, &UI_ROOT_MEASURE_SCALE_RESET) == Patched::Done
+            };
+            if root_ok {
+                asked.push((&UI_SCALE, ui_scale_code(ui_scale), label.clone()));
+                asked.push((&UI_ROOT_MEASURE_SCALE_RESET, ui_root_measure_scale_reset_nop(), label.clone()));
+                // SAFETY: same image mapping guarantee.
+                let safezone_ok = unsafe {
+                    matches(base, size, &UI_SAFEZONE_HELPER) == Patched::Done
+                        && matches(base, size, &UI_SAFEZONE_SCALE) == Patched::Done
+                };
+                if safezone_ok {
+                    asked.push((&UI_SAFEZONE_HELPER, ui_safezone_helper_code(), label.clone()));
+                    asked.push((&UI_SAFEZONE_SCALE, ui_safezone_scale_code(), label));
+                }
+            } else {
+                tracing::warn!("resolution: skipping UI scale patches (one or more fwui root sites differ)");
+            }
+        }
     }
     if patch_aspect {
         asked.push((&ASPECT_SNAP, aspect_snap_nop(), "true Hor+ aspect".into()));
@@ -536,6 +812,294 @@ mod tests {
         assert_eq!(parse_render_scale("1"), Some(1.0));
         assert_eq!(parse_render_scale("0.4"), None);
         assert_eq!(parse_render_scale("1.5"), None);
+        assert_eq!(ui_scale_for_output(3840, 2160), None);
+        assert_eq!(ui_scale_for_output(5120, 2160), None);
+        assert_eq!(ui_scale_for_output(1920, 1080), Some(0.5));
+        assert_eq!(ui_scale_for_output(2560, 1080), Some(0.5));
+        assert!((ui_scale_for_output(2560, 1440).unwrap() - (2.0 / 3.0)).abs() < 1e-6);
+        assert!((ui_scale_for_output(3440, 1440).unwrap() - (2.0 / 3.0)).abs() < 1e-6);
+        assert!((ui_scale_for_output(5120, 1440).unwrap() - (2.0 / 3.0)).abs() < 1e-6);
+        assert!((ui_scale_for_output(2560, 1600).unwrap() - (2.0 / 3.0)).abs() < 1e-6);
+        assert!((ui_scale_for_output(1280, 720).unwrap() - (1.0 / 3.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_ui_scale_code_matches_site_and_target() {
+        assert_eq!(UI_SCALE.bytes.len(), 97);
+        let c = ui_scale_code(0.5);
+        assert_eq!(c.len(), UI_SCALE.bytes.len());
+        // cmp rdi, [rip + rel32] starts at byte 43; rel32 ends at byte 50.
+        assert_eq!(c[43..46], [0x48, 0x3b, 0x3d]);
+        let disp = i32::from_le_bytes(c[46..50].try_into().unwrap());
+        assert_eq!((UI_SCALE.at + 50) as i64 + i64::from(disp), UI_SCREEN_PROVIDER as i64);
+        // jne skips the 35-byte scaled block to vmovups [rsi+0x1f8], xmm0 at byte 87.
+        assert_eq!(c[50], 0x75);
+        assert_eq!(52 + c[51] as usize, 87);
+        assert_eq!(c[87..95], [0xc5, 0xf8, 0x11, 0x86, 0xf8, 0x01, 0x00, 0x00]);
+        assert_eq!(c[95..97], [0x90, 0x90]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ui_scale_code_executes_correctly() {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc, VirtualFree};
+
+        #[repr(C)]
+        struct HarnessArgs {
+            root: *mut u8,
+            provider: usize,
+            left: *const i32,
+            top: *const i32,
+            right: *const i32,
+            bottom: *const i32,
+        }
+
+        // SAFETY: allocates a single RWX test page, writes a small Win64 ABI harness around
+        // `ui_scale_code_with_target`, runs it on stack-allocated mock structs, then frees it.
+        unsafe {
+            let page = VirtualAlloc(std::ptr::null(), 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
+            assert!(!page.is_null());
+
+            // Put the simulated global `DAT_14999abb0` slot at `page + 0x200`.
+            const CODE_OFF: usize = 0x40;
+            const PROVIDER_SLOT_OFF: usize = 0x200;
+            let provider_val: usize = 0x1234_5678_9abc_def0;
+            std::ptr::write(page.add(PROVIDER_SLOT_OFF) as *mut usize, provider_val);
+
+            // Harness at `page + 0`: save callee-saved regs, load regs from HarnessArgs (rcx),
+            // jump into `page + CODE_OFF` where `ui_scale_code_with_target` lives, then restore and ret.
+            let mut h = Vec::new();
+            h.extend([0x53, 0x56, 0x57, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57]); // push rbx,rsi,rdi,r12,r14,r15
+            h.extend([0x48, 0x8b, 0x31]); // mov rsi, [rcx+0x00] (root)
+            h.extend([0x48, 0x8b, 0x79, 0x08]); // mov rdi, [rcx+0x08] (provider)
+            h.extend([0x48, 0x8b, 0x59, 0x10]); // mov rbx, [rcx+0x10] (&left)
+            h.extend([0x4c, 0x8b, 0x71, 0x18]); // mov r14, [rcx+0x18] (&top)
+            h.extend([0x4c, 0x8b, 0x79, 0x20]); // mov r15, [rcx+0x20] (&right)
+            h.extend([0x4c, 0x8b, 0x61, 0x28]); // mov r12, [rcx+0x28] (&bottom)
+            assert!(h.len() <= CODE_OFF);
+            h.resize(CODE_OFF, 0x90);
+
+            let patch = ui_scale_code_with_target(0.5, UI_SCALE.at + (PROVIDER_SLOT_OFF - CODE_OFF));
+            h.extend_from_slice(&patch);
+            h.extend([0x41, 0x5f, 0x41, 0x5e, 0x41, 0x5c, 0x5f, 0x5e, 0x5b, 0xc3]); // pop r15,r14,r12,rdi,rsi,rbx ; ret
+            std::ptr::copy_nonoverlapping(h.as_ptr(), page, h.len());
+
+            let func: extern "C" fn(*const HarnessArgs) = std::mem::transmute(page);
+
+            // Case 1: screen-space UI (`provider == DAT_14999abb0`) at 1920x1080 -> scale=0.5, virtual rect=(0, 0, 3840, 2160).
+            let mut root = [0u8; 0x220];
+            root[0x108..0x10c].copy_from_slice(&1.0f32.to_le_bytes());
+            root[0x10c..0x110].copy_from_slice(&1.0f32.to_le_bytes());
+            let (left, top, right, bottom) = (10i32, 20i32, 1920i32, 1080i32);
+            let args = HarnessArgs {
+                root: root.as_mut_ptr(),
+                provider: provider_val,
+                left: &left,
+                top: &top,
+                right: &right,
+                bottom: &bottom,
+            };
+            func(&args);
+            let read_f32 = |buf: &[u8], off: usize| f32::from_le_bytes(buf[off..off + 4].try_into().unwrap());
+            assert_eq!(read_f32(&root, 0x108), 0.5);
+            assert_eq!(read_f32(&root, 0x10c), 0.5);
+            assert_eq!(read_f32(&root, 0x1f8), 20.0);
+            assert_eq!(read_f32(&root, 0x1fc), 40.0);
+            assert_eq!(read_f32(&root, 0x200), 3820.0);
+            assert_eq!(read_f32(&root, 0x204), 2120.0);
+
+            // Case 2: offscreen render-target UI (`provider != DAT_14999abb0`) -> scale untouched (1.0), rect unscaled.
+            let mut offscreen_root = [0u8; 0x220];
+            offscreen_root[0x108..0x10c].copy_from_slice(&1.0f32.to_le_bytes());
+            offscreen_root[0x10c..0x110].copy_from_slice(&1.0f32.to_le_bytes());
+            let (ol, ot, or, ob) = (0i32, 0i32, 512i32, 256i32);
+            let off_args = HarnessArgs {
+                root: offscreen_root.as_mut_ptr(),
+                provider: 0xdead_beef,
+                left: &ol,
+                top: &ot,
+                right: &or,
+                bottom: &ob,
+            };
+            func(&off_args);
+            assert_eq!(read_f32(&offscreen_root, 0x108), 1.0);
+            assert_eq!(read_f32(&offscreen_root, 0x10c), 1.0);
+            assert_eq!(read_f32(&offscreen_root, 0x1f8), 0.0);
+            assert_eq!(read_f32(&offscreen_root, 0x1fc), 0.0);
+            assert_eq!(read_f32(&offscreen_root, 0x200), 512.0);
+            assert_eq!(read_f32(&offscreen_root, 0x204), 256.0);
+
+            VirtualFree(page.cast(), 0, MEM_RELEASE);
+        }
+    }
+
+    #[test]
+    fn the_ui_root_measure_and_safezone_codes_match_sites() {
+        assert_eq!(UI_ROOT_MEASURE_SCALE_RESET.bytes.len(), 5);
+        assert_eq!(ui_root_measure_scale_reset_nop(), vec![0x90; 5]);
+        assert_eq!(UI_SAFEZONE_HELPER.bytes.len(), 11);
+        assert_eq!(ui_safezone_helper_code().len(), 11);
+        assert_eq!(UI_SAFEZONE_SCALE.bytes.len(), 97);
+        let c = ui_safezone_scale_code();
+        assert_eq!(c.len(), UI_SAFEZONE_SCALE.bytes.len());
+        let target = |op_end: usize| {
+            (UI_SAFEZONE_SCALE.at + op_end) as i64
+                + i64::from(i32::from_le_bytes(c[op_end - 4..op_end].try_into().unwrap()))
+        };
+        assert_eq!(target(16), UI_INV_3840 as i64);
+        assert_eq!(target(24), UI_INV_2160 as i64);
+        assert_eq!(target(35), UI_SCREEN_PROVIDER as i64);
+        assert_eq!(c[35], 0x75);
+        assert_eq!(37 + c[36] as usize, 47);
+        assert_eq!(c[37], 0xe8);
+        assert_eq!(target(42), UI_SAFEZONE_HELPER.at as i64);
+        assert_eq!(target(55), UI_HALF_F32 as i64);
+        assert_eq!(c[96], 0x90);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ui_safezone_scale_code_executes_correctly() {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc, VirtualFree};
+
+        #[repr(C)]
+        struct HarnessArgs {
+            safezone: *const u8,
+            provider: usize,
+            w: u32,
+            h: u32,
+            out_xmm: *mut [f32; 8], // xmm8..xmm15
+            out_rbx: *mut u64,
+            out_r14_delta: *mut isize, // r14 - rsp_at_entry
+        }
+
+        // SAFETY: allocates a single RWX test page, writes a Win64 ABI harness around
+        // `ui_safezone_scale_code_with_targets` + `ui_safezone_helper_code`, runs it, and frees it.
+        unsafe {
+            let page = VirtualAlloc(std::ptr::null(), 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
+            assert!(!page.is_null());
+
+            const CODE_OFF: usize = 0x60;
+            const HELPER_OFF: usize = 0x180;
+            const PROVIDER_OFF: usize = 0x200;
+            const INV_3840_OFF: usize = 0x208;
+            const INV_2160_OFF: usize = 0x20c;
+            const HALF_OFF: usize = 0x210;
+
+            let provider_val: usize = 0x1122_3344_5566_7788;
+            std::ptr::write(page.add(PROVIDER_OFF) as *mut usize, provider_val);
+            std::ptr::write(page.add(INV_3840_OFF) as *mut f32, 1.0f32 / 3840.0);
+            std::ptr::write(page.add(INV_2160_OFF) as *mut f32, 1.0f32 / 2160.0);
+            std::ptr::write(page.add(HALF_OFF) as *mut f32, 0.5f32);
+
+            let helper = ui_safezone_helper_code();
+            std::ptr::copy_nonoverlapping(helper.as_ptr(), page.add(HELPER_OFF), helper.len());
+
+            // Harness at `page + 0`:
+            // Save rbx, rdi, rsi, r14, r15 + xmm8..xmm15 on stack, load inputs, run patched block,
+            // dump xmm8..xmm15, rbx, and (r14 - rsp) into HarnessArgs outputs, restore and ret.
+            let mut h = Vec::new();
+            h.extend([0x53, 0x56, 0x57, 0x41, 0x56, 0x41, 0x57]); // push rbx,rsi,rdi,r14,r15 (5*8=40; +8 ret = 48 aligned)
+            h.extend([0x48, 0x81, 0xec, 0xa8, 0x00, 0x00, 0x00]); // sub rsp, 0xa8 (8-byte align + 8*16 xmm save + 0x28 scratch)
+            // Save xmm8..xmm15 at [rsp+0x28..+0xa8] (Wait: unaligned ok with vmovups)
+            for i in 0u8..8 {
+                let off = 0x28u8 + i * 16;
+                // vmovups [rsp + disp8], xmm(8+i): c5 78 11 (mod=01, reg=i, rm=4) 24 disp8
+                h.extend([0xc5, 0x78, 0x11, 0x44 | (i << 3), 0x24, off]);
+            }
+            h.extend([0x49, 0x89, 0xcf]); // mov r15, rcx (save args ptr)
+            h.extend([0x48, 0x8b, 0x39]); // mov rdi, [rcx+0x00] (safezone)
+            h.extend([0x4c, 0x8b, 0x71, 0x08]); // mov r14, [rcx+0x08] (provider)
+            h.extend([0x8b, 0x59, 0x10]); // mov ebx, [rcx+0x10] (w)
+            h.extend([0x8b, 0x41, 0x14]); // mov eax, [rcx+0x14] (h)
+            assert!(h.len() <= CODE_OFF, "harness prologue too long: {}", h.len());
+            h.resize(CODE_OFF, 0x90);
+
+            let patch = ui_safezone_scale_code_with_targets(
+                UI_SAFEZONE_SCALE.at + (PROVIDER_OFF - CODE_OFF),
+                UI_SAFEZONE_SCALE.at + (HELPER_OFF - CODE_OFF),
+                UI_SAFEZONE_SCALE.at + (INV_3840_OFF - CODE_OFF),
+                UI_SAFEZONE_SCALE.at + (INV_2160_OFF - CODE_OFF),
+                UI_SAFEZONE_SCALE.at + (HALF_OFF - CODE_OFF),
+            );
+            h.extend_from_slice(&patch);
+
+            // Store xmm8..xmm15 scalars into [r15+0x18] (out_xmm).
+            h.extend([0x49, 0x8b, 0x47, 0x18]); // mov rax, [r15+0x18]
+            for i in 0u8..8 {
+                // vmovss [rax + i*4], xmm(8+i): c5 7a 11 (mod=01, reg=i, rm=0) (i*4)
+                h.extend([0xc5, 0x7a, 0x11, 0x40 | (i << 3), i * 4]);
+            }
+            h.extend([0x49, 0x8b, 0x47, 0x20]); // mov rax, [r15+0x20]
+            h.extend([0x48, 0x89, 0x18]); // mov [rax], rbx
+            h.extend([0x49, 0x8b, 0x47, 0x28]); // mov rax, [r15+0x28]
+            h.extend([0x49, 0x29, 0xe6]); // sub r14, rsp
+            h.extend([0x4c, 0x89, 0x30]); // mov [rax], r14
+            // Restore xmm8..xmm15
+            for i in 0u8..8 {
+                let off = 0x28u8 + i * 16;
+                h.extend([0xc5, 0x78, 0x10, 0x44 | (i << 3), 0x24, off]);
+            }
+            h.extend([0x48, 0x81, 0xc4, 0xa8, 0x00, 0x00, 0x00]); // add rsp, 0xa8
+            h.extend([0x41, 0x5f, 0x41, 0x5e, 0x5f, 0x5e, 0x5b, 0xc3]); // pop r15,r14,rdi,rsi,rbx ; ret
+            assert!(h.len() <= HELPER_OFF, "harness overlaps helper: {}", h.len());
+            std::ptr::copy_nonoverlapping(h.as_ptr(), page, h.len());
+
+            let func: extern "C" fn(*const HarnessArgs) = std::mem::transmute(page);
+
+            let mut safezone = [0u8; 0x200];
+            safezone[0x1f0..0x1f4].copy_from_slice(&0.9f32.to_le_bytes()); // safeX = 0.9
+            safezone[0x1f4..0x1f8].copy_from_slice(&0.8f32.to_le_bytes()); // safeY = 0.8
+
+            let approx = |a: f32, b: f32| (a - b).abs() < 1e-2;
+
+            // Case 1: screen-space 1920x1080 -> normalized to virtual 3840x2160, internal scale=1.0.
+            let mut xmm = [0.0f32; 8];
+            let mut rbx_out = 99u64;
+            let mut r14_delta = 0isize;
+            let args = HarnessArgs {
+                safezone: safezone.as_ptr(),
+                provider: provider_val,
+                w: 1920,
+                h: 1080,
+                out_xmm: &mut xmm,
+                out_rbx: &mut rbx_out,
+                out_r14_delta: &mut r14_delta,
+            };
+            func(&args);
+            assert_eq!(rbx_out, 0);
+            assert_eq!(r14_delta, 0x20);
+            assert!(approx(xmm[0], 3840.0), "xmm8={}", xmm[0]);
+            assert!(approx(xmm[1], 2160.0), "xmm9={}", xmm[1]);
+            assert!(approx(xmm[2], 1.0), "xmm10={}", xmm[2]);
+            assert!(approx(xmm[3], 0.5), "xmm11={}", xmm[3]);
+            assert!(approx(xmm[4], 192.0), "xmm12={}", xmm[4]); // 0.5 * 3840 * 0.1
+            assert!(approx(xmm[5], 216.0), "xmm13={}", xmm[5]); // 0.5 * 2160 * 0.2
+            assert!(approx(xmm[6], 3456.0), "xmm14={}", xmm[6]); // 3840 * 0.9
+            assert!(approx(xmm[7], 1728.0), "xmm15={}", xmm[7]); // 2160 * 0.8
+
+            // Case 2: screen-space 3440x1440 ultrawide -> virtual 5160x2160, internal scale=1.0.
+            let uw_args = HarnessArgs { w: 3440, h: 1440, ..args };
+            func(&uw_args);
+            assert!(approx(xmm[0], 5160.0), "xmm8={}", xmm[0]);
+            assert!(approx(xmm[1], 2160.0), "xmm9={}", xmm[1]);
+            assert!(approx(xmm[2], 1.0), "xmm10={}", xmm[2]);
+            assert!(approx(xmm[6], 4644.0), "xmm14={}", xmm[6]);
+            assert!(approx(xmm[7], 1728.0), "xmm15={}", xmm[7]);
+
+            // Case 3: offscreen 512x256 -> untouched (no division by scale).
+            let off_args = HarnessArgs { provider: 0xdead_beef, w: 512, h: 256, ..args };
+            func(&off_args);
+            assert!(approx(xmm[0], 512.0), "xmm8={}", xmm[0]);
+            assert!(approx(xmm[1], 256.0), "xmm9={}", xmm[1]);
+            assert!(approx(xmm[2], 256.0 / 2160.0), "xmm10={}", xmm[2]);
+            assert!(approx(xmm[4], 25.6), "xmm12={}", xmm[4]);
+            assert!(approx(xmm[5], 25.6), "xmm13={}", xmm[5]);
+            assert!(approx(xmm[6], 460.8), "xmm14={}", xmm[6]);
+            assert!(approx(xmm[7], 204.8), "xmm15={}", xmm[7]);
+
+            VirtualFree(page.cast(), 0, MEM_RELEASE);
+        }
     }
 
     /// The calls and loads in the bytes compared are the ones the

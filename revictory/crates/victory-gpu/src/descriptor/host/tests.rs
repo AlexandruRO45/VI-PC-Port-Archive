@@ -1067,9 +1067,14 @@ fn a_raw_view_is_moved_only_where_its_descriptor_says_where_it_is() {
     assert_eq!(words(), before);
     if move_raw(at, start, 400, 8) {
         let moved = words();
-        assert_eq!(moved[..8], (start + 8).to_le_bytes());
-        assert_eq!(moved[8..12], 392u32.to_le_bytes());
-        assert_eq!(moved[12..], before[12..]);
+        if before[..8] == start.to_le_bytes() && before[8..12] == 400u32.to_le_bytes() {
+            assert_eq!(moved[..8], (start + 8).to_le_bytes());
+            assert_eq!(moved[8..12], 392u32.to_le_bytes());
+            assert_eq!(moved[12..], before[12..]);
+        } else {
+            // (Another layout, found by `raw_layout`.)
+            assert_ne!(moved, before);
+        }
     } else {
         assert_eq!(words(), before);
     }
@@ -1820,4 +1825,58 @@ fn dynamic_search_can_find_a_run_across_the_cursor() {
     let last = first + heap.dynamic - 1;
     heap.release(last, 1);
     assert_eq!(heap.dynamic(2), None);
+}
+
+/// Descriptors of three raw views as [`raw_layout_of`] is given them.
+fn raw_three(make: impl Fn(u64, u32) -> Vec<u8>, start: u64, bytes: u32) -> [Vec<u8>; 3] {
+    [make(start, bytes), make(start + 16, bytes), make(start, bytes - 16)]
+}
+
+#[test]
+fn raw_layouts_are_found_or_left_alone() {
+    let (start, bytes) = (0x12_3456_7840u64, 1024u32);
+    // The one `move_raw` knows: the address, the bytes, flags.
+    let known = |address: u64, bytes: u32| {
+        let mut d = vec![0u8; 32];
+        d[..8].copy_from_slice(&address.to_le_bytes());
+        d[8..12].copy_from_slice(&bytes.to_le_bytes());
+        d[12..16].copy_from_slice(&0x3000_7fac_u32.to_le_bytes());
+        d
+    };
+    let [a, b, c] = raw_three(known, start, bytes);
+    assert_eq!(raw_layout_of(&a, &b, &c, start, bytes), Some(RawLayout { len: 32, through: None, address: 0, size: 8, unit: 1 }));
+    // A stride above the address's 48 bits, the length in dwords, further on.
+    let other = |address: u64, bytes: u32| {
+        let mut d = vec![0u8; 64];
+        d[4..8].copy_from_slice(&0xdead_beef_u32.to_le_bytes());
+        d[16..24].copy_from_slice(&(address | 4 << 48).to_le_bytes());
+        d[28..32].copy_from_slice(&(bytes / 4).to_le_bytes());
+        d
+    };
+    let [a, b, c] = raw_three(other, start, bytes);
+    assert_eq!(raw_layout_of(&a, &b, &c, start, bytes), Some(RawLayout { len: 64, through: None, address: 16, size: 28, unit: 4 }));
+    // Its end as well as its length: not understood.
+    let ended = |address: u64, bytes: u32| {
+        let mut d = known(address, bytes);
+        d[16..24].copy_from_slice(&(address + u64::from(bytes)).to_le_bytes());
+        d
+    };
+    let [a, b, c] = raw_three(ended, start, bytes);
+    assert_eq!(raw_layout_of(&a, &b, &c, start, bytes), None);
+    // No address at all (an index into something of the driver's).
+    let index = |address: u64, bytes: u32| {
+        let mut d = vec![0u8; 32];
+        d[..4].copy_from_slice(&((address >> 4) as u32 ^ bytes).to_le_bytes());
+        d
+    };
+    let [a, b, c] = raw_three(index, start, bytes);
+    assert_eq!(raw_layout_of(&a, &b, &c, start, bytes), None);
+    // The address twice.
+    let twice = |address: u64, bytes: u32| {
+        let mut d = known(address, bytes);
+        d[16..24].copy_from_slice(&address.to_le_bytes());
+        d
+    };
+    let [a, b, c] = raw_three(twice, start, bytes);
+    assert_eq!(raw_layout_of(&a, &b, &c, start, bytes), None);
 }
