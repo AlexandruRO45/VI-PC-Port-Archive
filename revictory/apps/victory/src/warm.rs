@@ -325,6 +325,9 @@ pub fn run(
     }
     let state = Mutex::new((Vec::<f64>::new(), 0usize, 0usize, 0usize));
     let last_emit_ms = AtomicUsize::new(0);
+    // A fresh install has no pipelines folder yet: without it the three files
+    // below cannot be made ("The system cannot find the path specified", os error 3).
+    std::fs::create_dir_all(&dir)?;
     let done_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&done_file)?);
     // (Read back by the runs: these are made beside the others, not before.)
     let slow_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(dir.join("slow-pipelines.txt"))?);

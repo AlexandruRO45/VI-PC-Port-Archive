@@ -1,4 +1,6 @@
-//! Series X SDR 4K profiles for the title's PC FidelityFX dispatch.
+//! SDR profiles for the title's PC FidelityFX dispatch: at the Series X
+//! 4K output, and on Series S at the output size the run writes
+//! (`run.rs`, `series_s_output`).
 use anyhow::{Context, Result, ensure};
 use victory_loader::PreparedImage;
 
@@ -77,6 +79,8 @@ impl FsrPreset {
         }
     }
 
+    /// The size the scene is drawn at for an output of `output`: the
+    /// title's own arithmetic (single precision, cut off).
     pub(super) fn render_size_for(self, output: [u32; 2]) -> [u32; 2] {
         output.map(|size| (size as f32 * self.render_scale()) as u32)
     }
@@ -151,16 +155,13 @@ pub(super) fn prepare_fsr_4k(image: &mut PreparedImage, preset: FsrPreset) -> Re
         let displacement = local_scale as i32 - (QUALITY_LOAD as i32 + 8);
         *field::<4>(image, QUALITY_LOAD + 4)? = displacement.to_le_bytes();
     }
-    let output = victory_loader::resolution::asked_output()
-        .map(|(w, h)| [w, h])
-        .unwrap_or([3840, 2160]);
+    // (The sizes are said by the caller, which knows the console mode.)
     tracing::info!(
         renderer = 7,
         preset = preset.name(),
         quality = preset.mode(),
-        expected_render = ?preset.render_size_for(output),
-        ?output,
-        "Selected Series X FSR with the stock frontend"
+        scale = preset.render_scale(),
+        "Selected the PC FSR renderer and profile in the title's image"
     );
     Ok(())
 }
@@ -181,6 +182,19 @@ fn field<const N: usize>(image: &mut PreparedImage, rva: u32) -> Result<&mut [u8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn render_sizes_follow_the_output_size() {
+        for (output, quality, balanced, performance) in [
+            ([3840, 2160], [2560, 1440], [2258, 1270], [1920, 1080]),
+            ([2560, 1440], [1706, 960], [1505, 847], [1280, 720]),
+            ([1920, 1080], [1280, 720], [1129, 635], [960, 540]),
+        ] {
+            assert_eq!(FsrPreset::Quality.render_size_for(output), quality);
+            assert_eq!(FsrPreset::Balanced.render_size_for(output), balanced);
+            assert_eq!(FsrPreset::Performance.render_size_for(output), performance);
+        }
+    }
 
     #[test]
     fn fsr_presets_leave_the_stock_scanout_and_settings_viewport() {

@@ -275,7 +275,39 @@ impl Default for Choices {
 
 impl Choices {
     /// Resolved `(width, height)` output resolution for display & render-size estimates.
+    /// (Series S mode: the console's own 1920x1080 if none smaller is chosen.)
     pub(super) fn effective_output(&self) -> (u32, u32) {
+        let (w, h) = self.chosen_output();
+        if self.series_s && (self.output.trim().is_empty() || w > 1920 || h > 1080) {
+            return (1920, 1080);
+        }
+        (w, h)
+    }
+
+    /// What the output preset `key` (of [`OUTPUT_RESOLUTIONS`]) is called in
+    /// Series S mode where it is not what a start gets there: the stock
+    /// entry, the monitor's own size and every size above 1920x1080 give
+    /// the console's own 1920x1080 ([`Self::effective_output`]). `None`:
+    /// the preset's usual name stands (always, outside Series S mode).
+    pub(super) fn series_s_output_label(&self, key: &str) -> Option<String> {
+        if !self.series_s {
+            return None;
+        }
+        let held = "1920\u{00d7}1080 on Series S";
+        let key = key.trim();
+        if key.is_empty() {
+            return Some("1920\u{00d7}1080 (Series S \u{00b7} Default)".to_owned());
+        }
+        if key.eq_ignore_ascii_case("native") {
+            let (w, h) = victory_loader::resolution::primary_monitor_size()?;
+            return (w > 1920 || h > 1080).then(|| format!("Native ({held})"));
+        }
+        let (w, h) = victory_loader::resolution::parse_output(key)?;
+        (w > 1920 || h > 1080).then(|| format!("{w}\u{00d7}{h} ({held})"))
+    }
+
+    /// The output resolution chosen, whatever the console mode.
+    fn chosen_output(&self) -> (u32, u32) {
         let trimmed = self.output.trim();
         if trimmed.eq_ignore_ascii_case("native") {
             return victory_loader::resolution::primary_monitor_size().unwrap_or((3840, 2160));
@@ -482,7 +514,7 @@ impl Choices {
             }
         }
         put(if self.nvidia { NVIDIA } else { NO_NVIDIA });
-        let fsr_on = self.fsr != 0 && !self.series_s;
+        let fsr_on = self.fsr != 0;
         let dlss_fg_on = self.nvidia && self.framegen && fsr_on && self.dlss_fg >= 2;
         let dlss_on = self.nvidia && fsr_on && (self.dlss || dlss_fg_on);
         let fsr_fg_on = self.framegen && fsr_on && !dlss_fg_on;
@@ -511,7 +543,7 @@ impl Choices {
             set(DRED, if self.fast { "faults" } else { "light" });
         }
         // (Named always, so what the menu saved for a next start does not
-        // go before what is chosen here. FSR/DLSS 4K is Series X only.)
+        // go before what is chosen here.)
         set("VICTORY_FSR_4K", if fsr_on { PROFILES[self.fsr].0 } else { "0" });
         set("VICTORY_FSR_VERSION", if self.fsr4 { "4" } else { "3" });
         if !fsr_fg_on {
@@ -538,6 +570,11 @@ impl Choices {
             set("VICTORY_ULTRAWIDE", "1");
         }
         set("VICTORY_FRAME_INTERVAL_MS", &self.cap);
+        // Series S mode at the console's own output size, whatever the
+        // settings a Series X run saved: larger ones do not start there.
+        if self.series_s && (eff_w, eff_h) != self.chosen_output() {
+            set("VICTORY_OUTPUT", "1920x1080");
+        }
         out.extend(extra(&self.extra));
         out
     }
@@ -740,9 +777,18 @@ mod tests {
         assert!(!s.contains_key("VICTORY_SKIP_BINK"));
         let skipped = Choices { skip_intro: true, ..Choices::default() }.settings(false);
         assert_eq!(skipped["VICTORY_SKIP_BINK"], "intro");
-        // Series S mode forces FSR 4K and frame generation off (FSR 4K is Series X only).
+        // Series S mode keeps the PC upscaler and frame generation, at the console's own output size.
         let ss = Choices { series_s: true, fsr: 1, framegen: true, ..Choices::default() }.settings(false);
-        assert_eq!((ss["VICTORY_FSR_4K"].as_str(), ss["VICTORY_FSR_FRAMEGEN"].as_str()), ("0", "0"));
+        assert_eq!((ss["VICTORY_FSR_4K"].as_str(), ss["VICTORY_FSR_FRAMEGEN"].as_str()), ("quality", "1"));
+        assert_eq!(ss["VICTORY_OUTPUT"], "1920x1080");
+        // (And the output list says so for the entries that do not stand there.)
+        let s_mode = Choices { series_s: true, ..Choices::default() };
+        assert_eq!(s_mode.series_s_output_label("").as_deref(), Some("1920\u{00d7}1080 (Series S \u{00b7} Default)"));
+        assert_eq!(s_mode.series_s_output_label("2560x1440").as_deref(), Some("2560\u{00d7}1440 (1920\u{00d7}1080 on Series S)"));
+        assert_eq!(s_mode.series_s_output_label("1280x720"), None);
+        assert_eq!(s_mode.series_s_output_label("1920x1080"), None);
+        assert_eq!(Choices::default().series_s_output_label("2560x1440"), None);
+        assert!(!Choices::default().settings(false).contains_key("VICTORY_OUTPUT"));
         // Frame generation needs the upscaler.
         let s = Choices { framegen: true, ..Choices::default() }.settings(true);
         assert_eq!((s["VICTORY_FSR_4K"].as_str(), s["VICTORY_FSR_FRAMEGEN"].as_str()), ("0", "0"));

@@ -1460,19 +1460,40 @@ impl Swap {
         at: Option<(u32, u32)>,
         buffer: (u32, u32),
         format: DXGI_FORMAT,
+        base: Option<(&ID3D12Resource, D3D12_RESOURCE_STATES)>,
     ) -> Resource {
-        if CAPTURES.swap(0, Relaxed) == 0 || !hudless_on() {
+        let captured = CAPTURES.swap(0, Relaxed) != 0;
+        if !hudless_on() {
             return Resource::EMPTY;
         }
         let Some(ffx_format) = surface_format(format) else {
             return Resource::EMPTY;
         };
-        let title = HUDLESS.lock().unwrap_or_else(|e| e.into_inner()).clone();
         // (Without a place in the buffer the picture is the buffer.)
-        let Some((title, size, _)) =
-            title.filter(|(_, size, _)| *size == picture && (at.is_some() || picture == buffer))
-        else {
-            return Resource::EMPTY;
+        let fits = |size: (u32, u32)| size == picture && (at.is_some() || picture == buffer);
+        // Series S lays its UI on a display plane of its own over the
+        // picture (the presenter composes the two): the base plane is the
+        // picture without the UI, every frame. Otherwise, the copy taken
+        // before the title's UI composite ([`capture_hudless`]).
+        let base = base.filter(|(t, _)| {
+            // SAFETY: a plain query of a live texture.
+            let d = unsafe { t.GetDesc() };
+            fits((d.Width as u32, d.Height))
+                && family(d.Format.0).is_some()
+                && family(d.Format.0) == family(format.0)
+        });
+        let (title, size, from_state) = if let Some((t, state)) = base {
+            once!(info, ?picture, "FidelityFX frame generation: the HUD-less picture is the base display plane (the UI is on the overlay plane)");
+            (t.clone(), picture, state)
+        } else {
+            if !captured {
+                return Resource::EMPTY;
+            }
+            let title = HUDLESS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let Some((title, size, _)) = title.filter(|(_, size, _)| fits(*size)) else {
+                return Resource::EMPTY;
+            };
+            (title, size, D3D12_RESOURCE_STATE_COMMON)
         };
         if self
             .hudless_full
@@ -1492,11 +1513,13 @@ impl Swap {
         // SAFETY: an open list; our two textures, the title's copy kept in
         // the common state between uses and ours in `read`.
         unsafe {
-            l.ResourceBarrier(&[crate::host::transition(
-                &title,
-                D3D12_RESOURCE_STATE_COMMON,
-                D3D12_RESOURCE_STATE_COPY_SOURCE,
-            )]);
+            if from_state != D3D12_RESOURCE_STATE_COPY_SOURCE {
+                l.ResourceBarrier(&[crate::host::transition(
+                    &title,
+                    from_state,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                )]);
+            }
             match at {
                 Some((x, y)) => {
                     // Black around the picture, as the buffer has it.
@@ -1540,14 +1563,14 @@ impl Swap {
                     l.CopyResource(full, &title);
                 }
             }
-            l.ResourceBarrier(&[
-                crate::host::transition(full, D3D12_RESOURCE_STATE_COPY_DEST, read),
-                crate::host::transition(
+            l.ResourceBarrier(&[crate::host::transition(full, D3D12_RESOURCE_STATE_COPY_DEST, read)]);
+            if from_state != D3D12_RESOURCE_STATE_COPY_SOURCE {
+                l.ResourceBarrier(&[crate::host::transition(
                     &title,
                     D3D12_RESOURCE_STATE_COPY_SOURCE,
-                    D3D12_RESOURCE_STATE_COMMON,
-                ),
-            ]);
+                    from_state,
+                )]);
+            }
         }
         once!(info, picture = ?size, buffer = ?buffer, "FidelityFX frame generation: the HUD-less picture (taken before the title's UI composite) goes with the generated frames; the title's UI is kept out of interpolation");
         Resource {

@@ -43,6 +43,9 @@ mod agility {
     /// `D3D12\D3D12Core.dll` keep using the OS in-box runtime instead of
     /// failing with `D3D12_ERROR_INVALID_REDIST` (`0x887E0003`); [`init`]
     /// raises it to [`SDK_VERSION`] when a local `D3D12\D3D12Core.dll` exists.
+    /// `build.rs` links `d3d12.dll` with `/DELAYLOAD:d3d12.dll` so `d3d12.dll`
+    /// is not loaded until the first D3D12 call — after [`init`] has already
+    /// written [`SDK_VERSION`].
     #[unsafe(no_mangle)]
     #[used]
     pub static D3D12SDKVersion: AtomicU32 = AtomicU32::new(0);

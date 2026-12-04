@@ -39,11 +39,54 @@ fn check_cpu_features() -> Result<()> {
     check_cpu_features_with(has_avx2, skip.as_deref())
 }
 
+/// The largest output size of a Series S run, the console's own (it draws
+/// 1280x720 and upscales to this). The title's Series S memory pools hold
+/// no larger pictures: runs at 3840x2160, 2560x1440 and 2560x1080 died
+/// while starting; 1920x1080, 1664x936, 1600x900 and 1280x720 run.
+#[cfg(any(windows, test))]
+const SERIES_S_OUTPUT: (u32, u32) = (1920, 1080);
+
+/// Why a Series S run cannot have the output size `asked`
+/// (`VICTORY_OUTPUT`); `None` if it can.
+#[cfg(any(windows, test))]
+fn series_s_output_refused(asked: Option<(u32, u32)>) -> Option<String> {
+    let (w, h) = asked?;
+    (w > SERIES_S_OUTPUT.0 || h > SERIES_S_OUTPUT.1).then(|| {
+        format!(
+            "VICTORY_OUTPUT={w}x{h} is too large for Series S mode: the title's Series S memory pools hold pictures of \
+             {}x{} at most, and it dies while starting with more. Leave VICTORY_OUTPUT out ({}x{} is used), \
+             or set a smaller size such as 1280x720; a larger output needs Series X mode.",
+            SERIES_S_OUTPUT.0, SERIES_S_OUTPUT.1, SERIES_S_OUTPUT.0, SERIES_S_OUTPUT.1
+        )
+    })
+}
+
+/// The output size a Series S run asks for in place of `asked`
+/// (`VICTORY_OUTPUT`), if another: [`SERIES_S_OUTPUT`] where none is asked
+/// for with the PC upscaler (`pc_upscaler`), so the settings another console
+/// mode saved (3840x2160 by Series X) do not decide it, and where the
+/// monitor's own size was asked for (`native`) and is larger. `Err`: why
+/// the run cannot start ([`series_s_output_refused`]). However a run is
+/// started (`play.ps1`, the launcher, which names the size itself), it has
+/// the one size from here on: the display mode said to the title and the
+/// size [`victory_loader::resolution::apply_asked`] writes.
+#[cfg(any(windows, test))]
+fn series_s_output(asked: Option<(u32, u32)>, native: bool, pc_upscaler: bool) -> Result<Option<(u32, u32)>, String> {
+    match series_s_output_refused(asked) {
+        Some(_) if native => Ok(Some(SERIES_S_OUTPUT)),
+        Some(why) => Err(why),
+        None => Ok((asked.is_none() && pc_upscaler).then_some(SERIES_S_OUTPUT)),
+    }
+}
+
 /// Patches `prepared` for the PC FSR upscaler at 4K with `preset` and loads
 /// AMD's DLL (and frame generation's, if asked for); the image cache folder
 /// of the patched image. `from_menu`: the profile is the menu's choice, so
-/// Applies the Series X 4K profile to `prepared` and selects either NVIDIA
-/// DLSS (when `VICTORY_DLSS=1`) or the PC FidelityFX FSR upscaler.
+/// Applies the profile to `prepared` and selects either NVIDIA
+/// DLSS (when `VICTORY_DLSS=1`) or the PC FidelityFX FSR upscaler. The
+/// image's changes are the same in both console modes (the renderer and the
+/// profile's scale no longer follow the console); on Series S an output
+/// size is always asked for by then ([`series_s_output`]).
 #[cfg(windows)]
 fn use_fsr(
     prepared: &mut victory_loader::PreparedImage,
@@ -52,14 +95,22 @@ fn use_fsr(
     cfg: &victory_core::Config,
     from_menu: bool,
 ) -> Result<std::path::PathBuf> {
-    anyhow::ensure!(
-        matches!(console, Console::SeriesX),
-        "4K PC upscaling (FSR / DLSS) requires Series X mode"
-    );
     fsr_4k::prepare_fsr_4k(prepared, preset)?;
-    let display_mode = victory_loader::resolution::asked_output()
+    let asked = victory_loader::resolution::asked_output();
+    let display_mode = asked
         .map(|(w, h)| format!("{w}x{h}"))
         .unwrap_or_else(|| "3840x2160".to_owned());
+    let output = asked.unwrap_or((3840, 2160));
+    tracing::info!(
+        console = match console {
+            Console::SeriesX => "Series X",
+            Console::SeriesS => "Series S",
+        },
+        preset = preset.name(),
+        expected_render = ?preset.render_size_for([output.0, output.1]),
+        output = ?[output.0, output.1],
+        "PC upscaler: the sizes this profile gives (VICTORY_OUTPUT if set; else the stock 4K frontend on Series X and 1920x1080, written, on Series S)"
+    );
     if victory_hle::modules::fidelityfx::dlss_requested() {
         match victory_hle::modules::fidelityfx::use_dlss(cfg.streamline_dir.as_deref(), preset.mode()) {
             Ok(()) => {
@@ -137,6 +188,25 @@ pub fn run(
     };
     if fsr.is_none() && victory_hle::modules::fidelityfx::dlss_requested() {
         fsr = Some(fsr_4k::FsrPreset::Quality);
+    }
+    // Series S mode: the output size it runs at, or why it cannot start
+    // (said, not started).
+    if matches!(console, Console::SeriesS) {
+        let native = std::env::var("VICTORY_OUTPUT")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "native" | "auto"));
+        match series_s_output(victory_loader::resolution::asked_output(), native, fsr.is_some()) {
+            Ok(Some((w, h))) => {
+                tracing::info!(output = ?(w, h), native, "Series S mode: the output size asked for is the console's own");
+                // SAFETY: no title code has run yet and nothing else reads
+                // the environment at this point of the start.
+                unsafe { std::env::set_var("VICTORY_OUTPUT", format!("{w}x{h}")) };
+            }
+            Ok(None) => {}
+            Err(why) => {
+                tracing::error!("{why}");
+                anyhow::bail!(why);
+            }
+        }
     }
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
     let mut prepared = victory_loader::prepare(&original)?;
@@ -480,7 +550,9 @@ pub fn run(
     if execute {
         let size = image.info().size_of_image as usize;
         // SAFETY: the image stays mapped and nothing of it has run yet.
-        unsafe { victory_loader::resolution::apply_asked(image.base(), size, fsr.is_none()) };
+        // (Series S: the title fits its interface to the output itself.)
+        let own_interface = matches!(console, Console::SeriesS);
+        unsafe { victory_loader::resolution::apply_asked(image.base(), size, fsr.is_none(), own_interface) };
     }
     // Experimental glass screen-space reflections (VICTORY_GLASS_SSR=1):
     // widens the reflection pre-pass SSR mask from opaque+water (0x05) to
@@ -850,6 +922,37 @@ mod absent_tests {
 #[cfg(all(test, windows))]
 mod tests {
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn series_s_takes_no_output_above_its_own() {
+        assert!(super::series_s_output_refused(None).is_none());
+        for fits in [(1920, 1080), (1664, 936), (1280, 720)] {
+            assert!(super::series_s_output_refused(Some(fits)).is_none());
+        }
+        for larger in [(2560, 1440), (2560, 1080), (3840, 2160)] {
+            let why = super::series_s_output_refused(Some(larger)).unwrap();
+            assert!(why.contains("Series S") && why.contains("1920x1080"), "{why}");
+        }
+    }
+
+    #[test]
+    fn series_s_asks_for_one_output_size_however_it_is_started() {
+        use super::series_s_output;
+        // None asked for: the console's own with the PC upscaler (play.ps1),
+        // as the launcher names it; the title's own choice without.
+        assert_eq!(series_s_output(None, false, true), Ok(Some((1920, 1080))));
+        assert_eq!(series_s_output(None, false, false), Ok(None));
+        // One that fits stays as asked for.
+        for fits in [(1920, 1080), (1664, 936), (1280, 720)] {
+            assert_eq!(series_s_output(Some(fits), false, true), Ok(None));
+            assert_eq!(series_s_output(Some(fits), true, false), Ok(None));
+        }
+        // A larger monitor's own size becomes the console's; a larger size
+        // by name is refused.
+        assert_eq!(series_s_output(Some((3840, 2160)), true, true), Ok(Some((1920, 1080))));
+        assert_eq!(series_s_output(Some((2560, 1440)), true, false), Ok(Some((1920, 1080))));
+        assert!(series_s_output(Some((2560, 1440)), false, true).is_err());
+    }
 
     #[test]
     fn loader_lock_is_reentrant_and_exclusive() {

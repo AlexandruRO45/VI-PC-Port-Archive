@@ -552,7 +552,10 @@ fn values_for(what: What, c: &Choices, save_profiles: &[ProfileInfo]) -> (Vec<St
             let mut names: Vec<String> = OUTPUT_RESOLUTIONS
                 .iter()
                 .map(|(k, label)| {
-                    if *k == "native"
+                    if let Some(held) = c.series_s_output_label(k) {
+                        // (Series S mode: what a start gets in place of this entry.)
+                        held
+                    } else if *k == "native"
                         && let Some((mw, mh)) = victory_loader::resolution::primary_monitor_size()
                     {
                         format!("Native ({mw}\u{00d7}{mh})")
@@ -731,9 +734,8 @@ fn is_play(what: What) -> bool {
 
 fn usable(what: What, c: &Choices, cache: CacheHealth, has_progress: bool) -> bool {
     match what {
-        What::Fsr => !c.series_s,
-        What::FsrVersion | What::Framegen => !c.series_s && c.fsr != 0,
-        What::FramegenVersion => !c.series_s && c.fsr != 0 && c.framegen,
+        What::FsrVersion | What::Framegen => c.fsr != 0,
+        What::FramegenVersion => c.fsr != 0 && c.framegen,
         What::Threads => c.fast,
         What::GpuSelect => !BUSY.load(Ordering::Acquire),
         What::HomeProfile | What::ProfileNew | What::ProfileDuplicate => !BUSY.load(Ordering::Acquire),
@@ -1342,8 +1344,8 @@ fn draw_play_hub(c: &Canvas, s: &State, a: &Assets) {
         };
         c.text(&res_line, [w.at[0] + 22, w.at[1] + 36, w.at[2] - 44, 22], 14, 700, INK, LINE);
 
-        let fsr_on = s.choices.fsr != 0 && !s.choices.series_s;
-        let up_line = if s.choices.series_s {
+        let fsr_on = s.choices.fsr != 0;
+        let up_line = if s.choices.series_s && !fsr_on {
             "Xbox Series S mode".to_owned()
         } else if !fsr_on {
             format!("Native / Game Upscaler{}", if s.choices.ray_tracing { " \u{00b7} Ray Tracing" } else { "" })
@@ -1627,9 +1629,7 @@ fn draw_settings_help(c: &Canvas, s: &State, active_idx: Option<usize>) {
             ("ASPECT", format!("{} ({:.2}:1)", aspect_label(ow, oh), ow as f64 / oh.max(1) as f64), GOOD)
         }
         What::Fsr | What::FsrVersion | What::Framegen | What::FramegenVersion => {
-            if s.choices.series_s {
-                ("NOTE", "Requires Series X".into(), AMBER)
-            } else if let Some((rw, rh)) = upscaler_render_size(s.choices.fsr, s.choices.effective_output()) {
+            if let Some((rw, rh)) = upscaler_render_size(s.choices.fsr, s.choices.effective_output()) {
                 ("RENDER", format!("{rw}\u{00d7}{rh}"), GOOD)
             } else {
                 ("SYNC", "Shared with F1 menu".into(), ACCENT)
@@ -1676,9 +1676,7 @@ fn draw_settings(c: &Canvas, s: &State) {
             let (out_w, out_h) = s.choices.effective_output();
             let non_16_9 = victory_loader::resolution::is_non_16_9(out_w, out_h);
             let uw_on = s.choices.ultrawide || non_16_9;
-            let render_str = if !s.choices.series_s
-                && let Some((rw, rh)) = upscaler_render_size(s.choices.fsr, (out_w, out_h))
-            {
+            let render_str = if let Some((rw, rh)) = upscaler_render_size(s.choices.fsr, (out_w, out_h)) {
                 format!("{rw}\u{00d7}{rh}")
             } else {
                 "Native / Dynamic".into()
@@ -1691,7 +1689,7 @@ fn draw_settings(c: &Canvas, s: &State) {
                     if non_16_9 { "Auto-enabled" } else if uw_on { "Manual override" } else { "16:9 stock" },
                     if uw_on { GOOD } else { DIM },
                 ),
-                ("RENDER TARGET", render_str, if s.choices.fsr != 0 && !s.choices.series_s { "Upscaler input" } else { "Title controlled" }, GOOD),
+                ("RENDER TARGET", render_str, if s.choices.fsr != 0 { "Upscaler input" } else { "Title controlled" }, GOOD),
                 ("SHADER CACHE", "No rebuild".into(), "Resolution safe", SUBTEXT),
             ];
             let col_w = info_box[2] / 4;
@@ -1714,9 +1712,7 @@ fn draw_settings(c: &Canvas, s: &State) {
             c.slate_panel(sync_box, PANEL_BG_ARGB, HAIRLINE_ARGB);
             c.fill_rect_argb([sync_box[0], sync_box[1], 2, sync_box[3]], 0xff00_0000 | ACCENT);
             c.text("IN-GAME F1 OVERLAY SYNC", [sync_box[0] + 16, sync_box[1] + 14, 300, 16], 10, 700, ACCENT, LINE);
-            let sync_note = if s.choices.series_s {
-                "PC upscaling and frame generation are disabled while Console Target is set to Xbox Series S."
-            } else if s.choices.dlss {
+            let sync_note = if s.choices.dlss {
                 "NVIDIA DLSS via Streamline 2.14 active. Frame cap, upscaler profile, and frame generation stay synced with the in-game F1 drawer."
             } else {
                 "Upscaler tier, FSR 3.1 / FSR 4 version, frame generation, and frame cap stay synced live with the in-game F1 drawer."

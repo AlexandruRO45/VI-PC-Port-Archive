@@ -923,11 +923,19 @@ pub unsafe fn write(base: usize, size: usize, site: &Site, code: &[u8]) -> Patch
 /// Output resolution (`VICTORY_OUTPUT`) and the ultrawide aspect-ratio patch
 /// (`VICTORY_ULTRAWIDE`) are always applied regardless of upscaler mode.
 ///
+/// `own_interface`: the title fits its interface to the output itself, so
+/// the interface scale ([`ui_scale_for_output`]) is not written, nor the
+/// pause-map cursor's move into that scale's space. That is
+/// Series S mode, where the interface is on a display plane of its own:
+/// with the 4K-relative scale it filled a quarter of the picture at
+/// 1920x1080 and less at 1664x936 and 1280x720, and was right without it
+/// at each of them (runs of 4 December 2026).
+///
 /// # Safety
 /// The image of `size` bytes at `base` stays mapped and no thread runs its
 /// code yet.
 #[cfg(windows)]
-pub unsafe fn apply_asked(base: usize, size: usize, allow_upscaler_override: bool) {
+pub unsafe fn apply_asked(base: usize, size: usize, allow_upscaler_override: bool, own_interface: bool) {
     let mut asked: Vec<(&Site, Vec<u8>, String)> = Vec::new();
     let mut patch_aspect = asked_ultrawide();
     if let Some((w, h)) = asked_output() {
@@ -954,7 +962,9 @@ pub unsafe fn apply_asked(base: usize, size: usize, allow_upscaler_override: boo
         if is_non_16_9(w, h) {
             patch_aspect = true;
         }
-        if let Some(ui_scale) = ui_scale_for_output(w, h) {
+        if !own_interface
+            && let Some(ui_scale) = ui_scale_for_output(w, h)
+        {
             let label = format!("{ui_scale:.4}x for {w}x{h}");
             // SAFETY: caller guarantees the image of `size` bytes at `base` is mapped.
             let root_ok = unsafe {
@@ -977,7 +987,9 @@ pub unsafe fn apply_asked(base: usize, size: usize, allow_upscaler_override: boo
                 tracing::warn!("resolution: skipping UI scale patches (one or more fwui root sites differ)");
             }
         }
-        if let Some((inv_scale, off_x, off_y)) = map_cursor_ui_transform(w, h) {
+        if !own_interface
+            && let Some((inv_scale, off_x, off_y)) = map_cursor_ui_transform(w, h)
+        {
             // SAFETY: caller guarantees the image of `size` bytes at `base` is mapped.
             let map_ok = unsafe {
                 matches(base, size, &MAP_CURSOR_NORM) == Patched::Done

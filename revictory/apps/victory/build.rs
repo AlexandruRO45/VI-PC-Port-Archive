@@ -1,7 +1,9 @@
 //! Build script for `victory`:
 //! 1. Exports the D3D12 Agility SDK opt-in symbols (`D3D12SDKVersion`,
-//!    `D3D12SDKPath`, defined in `src/main.rs`) from `victory.exe`, so the
-//!    system D3D12 loader picks up a newer `D3D12Core.dll` on Windows 10.
+//!    `D3D12SDKPath`, defined in `src/main.rs`) from `victory.exe` and
+//!    delay-loads `d3d12.dll`, so `agility::init()` runs before `d3d12.dll`
+//!    loads and picks up a local `D3D12\D3D12Core.dll` on Windows 10 without
+//!    breaking Windows 11 hosts where the folder is absent.
 //! 2. Compresses the bundled FidelityFX and Streamline DLLs with `zlib-rs`
 //!    (level 9) into `OUT_DIR` and generates `bundled_dlls.rs`, shrinking the
 //!    standalone single-file executable while verifying integrity via BLAKE3.
@@ -98,6 +100,10 @@ fn main() {
     if windows && msvc {
         println!("cargo:rustc-link-arg-bin=victory=/EXPORT:D3D12SDKVersion,DATA");
         println!("cargo:rustc-link-arg-bin=victory=/EXPORT:D3D12SDKPath,DATA");
+        // Delay-load `d3d12.dll` so `agility::init()` at the top of `main()`
+        // runs BEFORE `d3d12.dll` loads and reads `D3D12SDKVersion`.
+        println!("cargo:rustc-link-arg-bin=victory=/DELAYLOAD:d3d12.dll");
+        println!("cargo:rustc-link-arg-bin=victory=delayimp.lib");
     }
 
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());

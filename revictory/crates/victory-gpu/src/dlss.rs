@@ -1984,7 +1984,12 @@ impl DlssSwap {
 
     /// Copies the captured HUD-less texture into a backbuffer-sized texture kept
     /// in `Swap::OVERLAY_STATE` so DLSS-G can read it at `Present` without racing
-    /// the next frame's `capture_hudless`.
+    /// the next frame's `capture_hudless`. `base`: the base display plane
+    /// and its state where the presenter composed two planes (Series S: the
+    /// title's UI is on a plane of its own, so the base plane is the picture
+    /// without it and no capture is ever taken), as for FidelityFX
+    /// ([`crate::framegen::Swap::hudless`]).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn hudless_buffer(
         &mut self,
         host: &crate::host::Host,
@@ -1993,11 +1998,33 @@ impl DlssSwap {
         at: Option<(u32, u32)>,
         buffer: (u32, u32),
         format: DXGI_FORMAT,
+        base: Option<(&ID3D12Resource, D3D12_RESOURCE_STATES)>,
     ) -> Option<ID3D12Resource> {
-        let (src, src_size, src_fmt) = crate::framegen::take_hudless_resource()?;
-        if src_size != picture || (at.is_none() && picture != buffer) || src_fmt != format {
-            return None;
-        }
+        let fits = |size: (u32, u32), of: DXGI_FORMAT| {
+            size == picture && (at.is_some() || picture == buffer) && of == format
+        };
+        let base = base.filter(|(t, _)| {
+            // SAFETY: a plain query of a live texture.
+            let d = unsafe { t.GetDesc() };
+            let fit = fits((d.Width as u32, d.Height), d.Format);
+            if !fit {
+                once!(info, size = ?(d.Width, d.Height), plane_format = d.Format.0, buffer_format = format.0, ?picture, "DLSS frame generation: the base display plane does not fit as the HUD-less picture");
+            }
+            fit && crate::framegen::hudless_on()
+        });
+        let (src, from_state) = match base {
+            Some((t, state)) => {
+                once!(info, ?picture, "DLSS frame generation: the HUD-less picture is the base display plane (the UI is on the overlay plane)");
+                (t.clone(), state)
+            }
+            None => {
+                let (src, src_size, src_fmt) = crate::framegen::take_hudless_resource()?;
+                if !fits(src_size, src_fmt) {
+                    return None;
+                }
+                (src, D3D12_RESOURCE_STATE_COMMON)
+            }
+        };
         let read_state = crate::framegen::Swap::OVERLAY_STATE;
         if !self.hudless_full.as_ref().is_some_and(|(_, s, f)| *s == buffer && *f == format) {
             self.hudless_full = None;
@@ -2037,14 +2064,16 @@ impl DlssSwap {
         copy.keep(&src);
         copy.keep(&dst);
         let l = &copy.list;
-        // SAFETY: `copy` is an open list; `src` is kept in COMMON between frames
-        // and `dst` is kept in `read_state`.
+        // SAFETY: `copy` is an open list; `src` is in `from_state` (the capture
+        // is kept in COMMON between frames) and `dst` is kept in `read_state`.
         unsafe {
-            l.ResourceBarrier(&[crate::host::transition(
-                &src,
-                D3D12_RESOURCE_STATE_COMMON,
-                D3D12_RESOURCE_STATE_COPY_SOURCE,
-            )]);
+            if from_state != D3D12_RESOURCE_STATE_COPY_SOURCE {
+                l.ResourceBarrier(&[crate::host::transition(
+                    &src,
+                    from_state,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                )]);
+            }
             match at {
                 Some((dx, dy)) => {
                     l.ResourceBarrier(&[crate::host::transition(
@@ -2083,14 +2112,14 @@ impl DlssSwap {
                     l.CopyResource(&dst, &src);
                 }
             }
-            l.ResourceBarrier(&[
-                crate::host::transition(&dst, D3D12_RESOURCE_STATE_COPY_DEST, read_state),
-                crate::host::transition(
+            l.ResourceBarrier(&[crate::host::transition(&dst, D3D12_RESOURCE_STATE_COPY_DEST, read_state)]);
+            if from_state != D3D12_RESOURCE_STATE_COPY_SOURCE {
+                l.ResourceBarrier(&[crate::host::transition(
                     &src,
                     D3D12_RESOURCE_STATE_COPY_SOURCE,
-                    D3D12_RESOURCE_STATE_COMMON,
-                ),
-            ]);
+                    from_state,
+                )]);
+            }
         }
         Some(dst)
     }

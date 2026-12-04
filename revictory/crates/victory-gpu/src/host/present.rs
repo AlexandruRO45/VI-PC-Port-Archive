@@ -911,7 +911,11 @@ impl Host {
                 let at = boxed.map(|(_, at)| at);
                 let (x, y) = at.unwrap_or((0, 0));
                 let (w, h) = if boxed.is_some() { (width, height) } else { buffer_size };
-                let hudless = fg.hudless(self, copy, (width, height), at, buffer_size, format);
+                // Two planes composed (Series S: the title's UI is on a display
+                // plane of its own): the base plane is the picture without the
+                // UI, back in `state` after the composite.
+                let base = composed.then_some((texture, state));
+                let hudless = fg.hudless(self, copy, (width, height), at, buffer_size, format, base);
                 fg.before_present(frame, (x, y, w, h), hudless, || settle_now(WHY_SYNC))
             });
             let dlss_generated = if let Some(dlss_fg) = p.dlss_fg.as_mut() {
@@ -919,7 +923,9 @@ impl Host {
                 let at = boxed.map(|(_, at)| at);
                 let (x, y) = at.unwrap_or((0, 0));
                 let (w, h) = if boxed.is_some() { (width, height) } else { buffer_size };
-                let hudless = dlss_fg.hudless_buffer(self, copy, (width, height), at, buffer_size, format);
+                // (The base plane as the HUD-less picture, as for FidelityFX above.)
+                let base = composed.then_some((texture, state));
+                let hudless = dlss_fg.hudless_buffer(self, copy, (width, height), at, buffer_size, format, base);
                 let ui_tex = if hudless.is_none() && p.panel.showing() {
                     dlss_fg.overlay_texture(&self.device, buffer_size, format)
                 } else {
