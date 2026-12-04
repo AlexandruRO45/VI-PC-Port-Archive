@@ -324,7 +324,13 @@ pub(crate) fn plan(budget: u64, used: u64, usable: u64, kept: u64, pending: u64,
     let line = budget / 100 * percent;
     let wanted = used.saturating_add(kept);
     if wanted > line {
-        let idle_ms = if u128::from(used) * 100 >= u128::from(budget) * 95 { 1_000 } else { 2_500 };
+        let idle_ms = if u128::from(used) * 100 >= u128::from(budget) * 95 {
+            1_000
+        } else if u128::from(used) * 100 >= u128::from(budget) * 90 {
+            2_500
+        } else {
+            6_000
+        };
         return Plan { idle_ms, most: (wanted - line).saturating_sub(pending), drain: true, empties_only: false };
     }
     let (idle_ms, most) = crate::host::vram_keep(budget, used.saturating_sub(usable).saturating_add(kept));
@@ -1111,8 +1117,9 @@ mod tests {
         assert_eq!(q.most, p.most - 512 * MB);
         // Pending past what is over: nothing more goes.
         assert_eq!(plan(budget, 10_300 * MB, 0, 0, 4_096 * MB, 90).most, 0);
-        // Over the line but under 95 %: 2.5 s unused.
+        // Over the line: 90–94 % -> 2.5 s unused, under 90 % -> 6.0 s unused.
         assert_eq!(plan(budget, 10_500 * MB, 0, 0, 0, 90).idle_ms, 2_500);
+        assert_eq!(plan(budget, 9_500 * MB, 0, 500 * MB, 0, 85).idle_ms, 6_000);
     }
 
     #[test]

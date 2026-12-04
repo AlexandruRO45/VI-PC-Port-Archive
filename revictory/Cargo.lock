@@ -860,6 +860,7 @@ dependencies = [
  "victory-shader",
  "walkdir",
  "windows-sys",
+ "zlib-rs",
 ]
 
 [[package]]

@@ -3271,17 +3271,53 @@ impl State {
                 return;
             }
         }
+        // Fast path for exact decoration bakes (`Picks::These`): flip any
+        // already-completed upload-ahead slots non-blockingly and check if all
+        // sampled slots are already shown & up to date. Avoids blocking every
+        // bake draw on `texture_pass_here()` and `ahead::wait_idle()` (waiting
+        // for unrelated world texture uploads) when this draw's own slots are
+        // ready — which previously stacked up to 100+ ms inside a single list.
+        let slots_ready = |slots: &[u32]| {
+            slots.iter().all(|&s| heap.handle(s).is_some_and(|h| host.texture_slot_made_from(s, h)))
+        };
+        if let crate::bake::Picks::These(ref slots, _) = picks {
+            host.texture_slots_flip();
+            if slots_ready(slots)
+                && host.texture_slots_due_of(slots, frame + BAKE_AHEAD[0]).is_empty()
+                && !host.texture_news().1
+            {
+                if let crate::bake::Picks::These(_, read) = picks {
+                    list.defer_host(move || crate::bake::submitted(&read));
+                }
+                if bake {
+                    let elapsed = began.elapsed();
+                    BAKED_MS.fetch_add(elapsed.as_millis() as u64, Ordering::Relaxed);
+                    crate::bake::took(true, elapsed);
+                }
+                if first {
+                    crate::host::aside::texture_pass(std::ptr::from_ref(heap) as usize);
+                }
+                return;
+            }
+        }
         // A bake samples what it picks now: the pass beside the lists ends
-        // its piece and waits until this one is done, the uploads ahead on
-        // their way land (within the bake's time) and their slots show them,
-        // and this pass serves the rest, its uploads in this list.
+        // its piece and waits until this one is done, any pending uploads ahead
+        // needed by this bake land (within the bake's time) and their slots
+        // show them, and this pass serves the rest, its uploads in this list.
         let held = (aside && bake).then(|| {
             let held = crate::host::aside::texture_pass_here();
-            let until = began + std::time::Duration::from_millis(budget.0);
-            let landed = crate::texture::ahead::wait_idle(until);
             host.texture_slots_flip();
-            if !landed {
-                once!("a draw of the title's decoration bake went on before every upload ahead had landed");
+            let need_ahead = match &picks {
+                crate::bake::Picks::These(slots, _) => !slots_ready(slots) && crate::texture::ahead::busy(),
+                _ => crate::texture::ahead::busy(),
+            };
+            if need_ahead {
+                let until = began + std::time::Duration::from_millis(budget.0);
+                let landed = crate::texture::ahead::wait_idle(until);
+                host.texture_slots_flip();
+                if !landed {
+                    once!("a draw of the title's decoration bake went on before every upload ahead had landed");
+                }
             }
             held
         });
