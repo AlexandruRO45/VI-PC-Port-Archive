@@ -3845,6 +3845,11 @@ impl HostHeap {
             let Some(view) = view_at(key as u32, (key >> 32) as u32) else {
                 continue;
             };
+            // (A sampler's record in a heap of views is not made:
+            // [`sampler_in_views`].)
+            if !self.sampler && sampler_in_views(&view, "a slot made again") {
+                continue;
+            }
             if let Some(kept) = make(&view, self.at(slot)) {
                 self.put(slot);
                 self.keep(slot, kept);
@@ -5072,7 +5077,13 @@ impl HostHeap {
     /// Makes slot `index` (a dynamic one) from `view`; a null view if the
     /// host cannot.
     pub(crate) fn make_at(&self, index: u32, view: &View) {
-        let kept = make_twinned(view, self.at(index), self.twin(index));
+        // (A sampler's record in a heap of views: a null view,
+        // [`sampler_in_views`].)
+        let kept = if !self.sampler && sampler_in_views(view, "a slot made for a draw") {
+            None
+        } else {
+            make_twinned(view, self.at(index), self.twin(index))
+        };
         let stand = match &kept {
             Some(_) => None,
             None if waits_gray(view) => neutral_for(view, self.at(index)),
@@ -5114,6 +5125,11 @@ impl HostHeap {
             let twins = self.twins.get(index as usize).is_some();
             if !views.made.contains_key(&words) {
                 let view = super::view_at(words[1], words[2])?;
+                // (Not kept so: `make_at` gives its slot a null view,
+                // [`sampler_in_views`].)
+                if sampler_in_views(&view, "a list's views") {
+                    return None;
+                }
                 let mut at = 2 * views.made.len() as u32;
                 // (A constant buffer's bytes are copied for each draw.)
                 if matches!(view, View::Constant(..)) {
@@ -6362,7 +6378,9 @@ impl HostHeap {
             // (What the slot keeps, kept as soon as it is made: lent by this
             // thread's cache of made views where it can be, `keep_lent`.)
             let dst_twin = (index < self.twins.len() as u32).then(|| self.cpu(self.raw + index));
-            let made_in = if later {
+            // (A sampler's record in a heap of views is not made, and the
+            // slot gets a null view below: [`sampler_in_views`].)
+            let made_in = if later || (!self.sampler && sampler_in_views(&view, "a title slot mirrored")) {
                 MadeIn::None
             } else {
                 made_view_keep(key, &view, self.sampler, self.cpu(index), dst_twin, |kept| match kept {
@@ -7876,6 +7894,46 @@ fn constant_twinned(
 /// views, or `None` if it cannot.
 fn make(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<Kept> {
     make_twinned(view, at, None)
+}
+
+/// Whether `view` is a sampler's, asked where a slot of a heap of views is
+/// about to be made from it (`place`: on which path), and said in the log
+/// (the first 16 times, then at each doubling).
+///
+/// Why it is asked: the title's heap of views lies in its frame allocator's
+/// memory, and a slot of it can hold the record of a sampler (left there
+/// from an earlier use of the memory, or put there by the title: which is
+/// not known). Nothing else tells a record's kind from its heap's, and
+/// [`make_twinned`] calls `CreateSampler` at whatever slot it is given.
+///
+/// What that does in a heap of views: D3D12 allows `CreateSampler` only at
+/// a slot of a sampler heap. On the AMD driver (RX 9070 XT; as read from a
+/// crash dump, not from the driver's source) a CPU handle of a heap the
+/// card does not see points at a 32-byte entry that begins with the address
+/// of the descriptor's bytes, and `CreateSampler` writes its 16 bytes of
+/// sampler state over that entry. The `CopyDescriptorsSimple` that then
+/// takes the slot to the heap the card sees reads the state as an address
+/// and faults inside the driver (amdxc64.dll+0x361d946, a read of
+/// 0xffffffffffffffff, on a `victory-views` thread; the bad entry held
+/// `0180000008000800 8000000028f00000` between sound neighbours, and its
+/// first qword was the pointer the driver followed). That was 17 of the 48
+/// crashes in one machine's log.
+///
+/// What is done: such a slot is not made and gets a null view, as one the
+/// host cannot make. A sampler is never read through a slot of a heap of
+/// views, so nothing drawn changes. With the check at the four places that
+/// make a view slot from a record, that log's next eleven hours hold other
+/// crashes and none of this kind.
+fn sampler_in_views(view: &View, place: &'static str) -> bool {
+    if !matches!(view, View::Sampler(_) | View::ConsoleSampler(_)) {
+        return false;
+    }
+    static SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seen = SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if seen <= 16 || seen.is_power_of_two() {
+        tracing::warn!(seen, place, "a sampler's record in a heap of views: a null view there instead");
+    }
+    true
 }
 
 /// [`make_twinned`], lending the host resource to `keep` without cloning for

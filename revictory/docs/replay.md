@@ -179,10 +179,18 @@ The `--diverge` family runs the recorded copies without the merge.
 
 ## Limits
 
-- Not recorded, but reported when used: reserved (tiled) resources, bundles,
-  ray tracing, render passes, predication, stream output,
-  `ClearUnorderedAccessView`, shading rate, newer creation methods
-  (`CreateCommittedResource1` and on).
+- Not recorded, but reported when used: bundles, ray tracing, render passes,
+  predication, stream output, `ClearUnorderedAccessView`, shading rate, newer
+  creation methods (`CreateCommittedResource1` and on), `CopyTileMappings`.
+- Reserved (tiled) resources are recorded with the tiles mapped into them by
+  the time the frame is written (`UpdateTileMappings`, each region once, in
+  order); the replay maps each mapped region to a heap of its own in the
+  card's memory. Of a reserved buffer only the mapped tiles' contents are
+  kept: the ray tracing arenas' pool (`VICTORY_BVH_ONE_ARENA`, on) is 2 GB of
+  addresses of which a part has tiles. Captures made before this lack the
+  pool: their traces read nothing (0.1-0.2 ms each instead of milliseconds).
+  Not followed: ranges that skip or reuse tiles (reported), mappings made
+  without start coordinates (reported).
 - Enhanced barriers (`ID3D12GraphicsCommandList7::Barrier`; the host layer
   makes global ones) are recorded and replayed as they were; layouts they give
   textures are not followed as states are. Captures made before this have

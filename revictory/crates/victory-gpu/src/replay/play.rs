@@ -752,6 +752,8 @@ pub struct Player {
     frequency: f64,
     objects: HashMap<u32, Object>,
     _heaps: HashMap<u32, ID3D12Heap>,
+    /// The heaps whose tiles reserved resources have ([`map_tiles`]).
+    _tile_heaps: Vec<ID3D12Heap>,
     roots: HashMap<u32, ID3D12RootSignature>,
     pipelines: HashMap<u32, ID3D12PipelineState>,
     signatures: HashMap<u32, ID3D12CommandSignature>,
@@ -856,6 +858,7 @@ impl Player {
             frequency,
             objects: HashMap::new(),
             _heaps: HashMap::new(),
+            _tile_heaps: Vec::new(),
             roots: HashMap::new(),
             pipelines: HashMap::new(),
             signatures: HashMap::new(),
@@ -1190,10 +1193,29 @@ impl Player {
                             &mut made,
                         )
                     }
+                    Place::Reserved { .. } => self.device.CreateReservedResource(
+                        &desc,
+                        D3D12_RESOURCE_STATE_COMMON,
+                        clear,
+                        &mut made,
+                    ),
                 }
             };
             match (result, made) {
                 (Ok(()), Some(res)) => {
+                    if let Place::Reserved { regions } = &r.place {
+                        match map_tiles(&self.device, &self.worker.queue, &res, regions, is_buffer)
+                        {
+                            Ok(heaps) => self._tile_heaps.extend(heaps),
+                            Err(e) => {
+                                tracing::warn!(
+                                    "tiles of reserved resource {} not mapped: {e:?}",
+                                    r.id
+                                );
+                                failed += 1;
+                            }
+                        }
+                    }
                     // SAFETY: a live resource.
                     let va = if is_buffer {
                         unsafe { res.GetGPUVirtualAddress() }
@@ -4419,6 +4441,106 @@ fn heap_flags(recorded: i32) -> D3D12_HEAP_FLAGS {
         | D3D12_HEAP_FLAG_CREATE_NOT_RESIDENT.0
         | D3D12_HEAP_FLAG_CREATE_NOT_ZEROED.0;
     D3D12_HEAP_FLAGS(recorded & !drop)
+}
+
+/// Maps the tiles of a reserved resource as the capture has them
+/// (`Place::Reserved`): each region in the order the host mapped it, a
+/// mapped one to a heap of its own (in the card's memory, as the host's are),
+/// an unmapped one to none. The queue then has the mappings ahead of the
+/// copies of the capture's contents. The heaps, to be kept while the
+/// resource lives.
+fn map_tiles(
+    device: &ID3D12Device,
+    queue: &ID3D12CommandQueue,
+    res: &ID3D12Resource,
+    regions: &[[u32; 10]],
+    is_buffer: bool,
+) -> Result<Vec<ID3D12Heap>> {
+    const TILE: u64 = 65536;
+    // SAFETY: a live resource.
+    let flags = unsafe { res.GetDesc() }.Flags;
+    let only = if is_buffer {
+        D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS
+    } else if (flags.0
+        & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET.0 | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL.0))
+        != 0
+    {
+        D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES
+    } else {
+        D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES
+    };
+    let mut heaps = Vec::new();
+    for &[sub, x, y, z, tiles, use_box, width, height, depth, unmapped] in regions {
+        if tiles == 0 {
+            continue;
+        }
+        let at = D3D12_TILED_RESOURCE_COORDINATE {
+            X: x,
+            Y: y,
+            Z: z,
+            Subresource: sub,
+        };
+        let size = D3D12_TILE_REGION_SIZE {
+            NumTiles: tiles,
+            UseBox: (use_box != 0).into(),
+            Width: width,
+            Height: height as u16,
+            Depth: depth as u16,
+        };
+        if unmapped != 0 {
+            let null = D3D12_TILE_RANGE_FLAG_NULL;
+            // SAFETY: a live reserved resource; one region, one range.
+            unsafe {
+                queue.UpdateTileMappings(
+                    res,
+                    1,
+                    Some(&at),
+                    Some(&size),
+                    None::<&ID3D12Heap>,
+                    1,
+                    Some(&null),
+                    None,
+                    None,
+                    D3D12_TILE_MAPPING_FLAG_NONE,
+                );
+            }
+            continue;
+        }
+        let desc = D3D12_HEAP_DESC {
+            SizeInBytes: u64::from(tiles) * TILE,
+            Properties: D3D12_HEAP_PROPERTIES {
+                Type: D3D12_HEAP_TYPE_DEFAULT,
+                ..Default::default()
+            },
+            Alignment: TILE,
+            Flags: only,
+        };
+        let mut heap: Option<ID3D12Heap> = None;
+        // SAFETY: plain creation.
+        unsafe { device.CreateHeap(&desc, &mut heap) }
+            .with_context(|| format!("a heap of {tiles} tiles"))?;
+        let heap = heap.ok_or_else(|| anyhow!("no heap of {tiles} tiles"))?;
+        let none = D3D12_TILE_RANGE_FLAG_NONE;
+        let start = 0u32;
+        // SAFETY: a live reserved resource and a heap of `tiles` tiles; one
+        // region, one range that covers it.
+        unsafe {
+            queue.UpdateTileMappings(
+                res,
+                1,
+                Some(&at),
+                Some(&size),
+                Some(&heap),
+                1,
+                Some(&none),
+                Some(&start),
+                Some(&tiles),
+                D3D12_TILE_MAPPING_FLAG_NONE,
+            );
+        }
+        heaps.push(heap);
+    }
+    Ok(heaps)
 }
 
 /// Copies a resource into its copy to restore from (`save`), or back. A

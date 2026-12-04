@@ -103,6 +103,12 @@ skipping just the startup intro with `-SkipIntro`).
 
 ## Quick start
 
+> **Before you start.** By following these steps you agree to use only copies of
+> the program that you obtained lawfully, and you confirm that you own or are
+> otherwise authorised to use the copy you point this build at. The project does
+> not help you obtain it and does not support unlawfully obtained copies. If
+> that is not the case, do not continue.
+
 1. **Get the code.**
 
    ```powershell
@@ -492,6 +498,16 @@ offline, DirectStorage, audio) and translates its graphics:
 | [docs/findings.md](docs/findings.md) | What was learned on the RX 7900 XTX fork this one came from |
 | [docs/README-fxceless.md](docs/README-fxceless.md) | Upstream commands and debugging switches |
 | [docs/asset-policy.md](docs/asset-policy.md) | What may and may not be in the repository |
+
+## Repacks and third-party distributions
+
+This project does not collaborate with, endorse or support groups that
+repackage it with proprietary code, assets, keys or cracks. A package that
+bundles any of those is not this project, and problems caused by one are out of
+scope. Do not ask for, link to or distribute such packages here.
+
+If you share a build, share this repository's source and let each user supply
+their own copy. Do not put proprietary files in a release archive.
 
 ## Credits
 
